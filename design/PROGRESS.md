@@ -2,6 +2,21 @@
 
 _Running log of what's decided and what's built. Newest entries on top._
 
+## 2026-12-05 — Playtest #2b: separate missions, 10-kill Elimination, gun tuning (TAKOAI-133)
+
+- Wei decided Elimination and the Fissure Guardian are two separate missions
+  the player picks (BATTLE.md B5, DESIGN.md § Elimination / § Guardian
+  Hunt): Elimination is won at the kill target with no boss; **Guardian
+  Hunt** (working name) is the boss fight on its own, with only the
+  Guardian's summons as adds. Picked with M in the Berth's launch panel.
+- Wei decided the kill target never exceeds 50 (B7: Threat included), and
+  every Elimination is 10 kills until Wei says otherwise (READINESS.md
+  § Elimination mission). Replaces the TAKOAI-128 1–100 roll, which stays in
+  the code behind one switch.
+- Main guns retuned after Wei found them too short, slow and weak:
+  semi-auto 6 dmg / 0.15 s / 420 px, heavy 12–40 dmg / 0.25 s recovery /
+  520 px. Playtest-tuned proposals for Wei to try, not decisions.
+
 ## 2026-11-08 — Playtest #2 component direction (TAKOAI-120)
 
 - Recorded Wei's accepted six replaceable component categories at the existing

@@ -24,7 +24,7 @@ crates/
     src/state.rs        SimState (all rolled-back state), step() and its phases
     src/event.rs        SimEvent: hits, kills, ship damage, Bloater bursts, shots, skills, pickups, mission end (last step only; client feedback)
     src/entity.rs       plain-data entities: Ship (+ ShipKind, Loadout, ShipSheet, ShipStats), Enemy (+ EnemyKind: Swarmer, Spitter, Lancer, Bloater, Brood, Warden, Guardian; Elite + Affix, elite_name; Boss + BossAttack cycles), Blast, Patch, Projectile, Pickup, Fissure
-    src/mission.rs      Elimination bookkeeping: spawn-director (pack pulse) timer, roles introduced, kills, MissionStage (kills → Fissure Guardian → outro), loot totals, MissionStatus/MissionOutcome
+    src/mission.rs      mission bookkeeping: MissionKind (Elimination / Guardian Hunt), spawn-director (pack pulse) timer, roles introduced, kills and kill target (`kill_target_for`), MissionStage (Kills → Guardian → Outro), loot totals, MissionStatus/MissionOutcome
     src/tuning.rs       Demo Spec numbers (design/READINESS.md) + unit conversion (px/s -> sub-px/tick)
     src/collision.rs    integer circle overlap + separation
     src/fixed.rs        fixed-point: SUB (1 px = 256), FxVec2 (+ scale_to), mul_q16
@@ -409,15 +409,21 @@ of the full-size pixels (e.g. `empty_rows`) are unaffected.
   handle (1..=4, `MAX_PLAYERS`); single-player is `num_players = 1`.
 - The first-playable single-player flow launches missions through
   `client::mission::MissionConfig`, which carries a list of ship loadouts even
-  when that list currently has one entry, plus the mission's `kill_target`
-  (normal play rolls it from the mission seed with
-  `sim::mission::rolled_kill_target`, in `KILL_TARGET_MIN..=KILL_TARGET_MAX`
-  = 1..=100, on its own `SimRng` stream so the mission's RNG sequence is
+  when that list currently has one entry, plus the mission's
+  `mission_type` (`sim::MissionKind`: Elimination or Guardian Hunt, picked
+  with M in the Berth's launch panel and kept in `SaveGame::mission_kind`;
+  `--mission elimination|guardian-hunt` sets it for `--autoplay`, synctest
+  and p2p) and `kill_target` (normal play takes
+  `sim::mission::kill_target_for(seed)`: `KILL_TARGET_FIXED` = `Some(10)`
+  for now, Wei 2026-12-05; set it to `None` and the seeded
+  `rolled_kill_target` in `KILL_TARGET_MIN..=KILL_TARGET_MAX` = 1..=50
+  comes back, on its own `SimRng` stream so the mission's RNG sequence is
   untouched; `AUTOPLAY_KILL_TARGET` = 10 under `--autoplay`, or
   `--kill-target N`; the run's override is the `flow::KillTarget` resource,
-  `None` = rolled). `SimState::with_loadouts` starts with the rolled value
-  and `launch_sim` applies the config's with `SimState::with_kill_target`,
-  which caps it at 100 (later Threat levels go through it too); it lives in `Mission::kill_target`, so it is
+  `None` = the seed's). `SimState::with_loadouts` starts an Elimination with
+  the seed's value and `launch_sim` applies the config's with
+  `SimState::with_kill_target`, which caps it at 50 (later Threat levels go
+  through it too), and `SimState::with_kind`; both live in `Mission`, so they are
   rolled back, hashed and identical on every peer, and the sim, HUD and Result
   screen all read it from there. The demo battle path steps the same
   `SimWorld` resource at a fixed rate without opening a network session; the
@@ -788,9 +794,10 @@ Bulwark, from a per-player `Loadout` with Workshop upgrade levels and a
 main gun, design/BATTLE.md B8) with a cursor-aimed main gun that fires only
 when the player shoots and two skills on 1/2, packs of void monsters (Swarmers,
 Spitters and, from TAKOAI-116, Lancers, Bloaters, Broods and Wardens)
-spawned continuously from 1–2 void fissures in open space (no arena edge), loot pickups, and a win (the kill target
-brings out the Fissure Guardian, TAKOAI-118; its death wins) / lose (every
-ship destroyed) result. The structure is what new gameplay should
+spawned continuously from 1–2 void fissures in open space (no arena edge), loot pickups, and a win (the kill target) /
+lose (every ship destroyed) result; plus the Guardian Hunt mission
+(`MissionKind::GuardianHunt`, TAKOAI-133), where the Fissure Guardian
+(TAKOAI-118) is the whole fight and its death wins. The structure is what new gameplay should
 follow:
 
 - **Entities are plain data** (`entity.rs`), one `Vec` per kind inside
@@ -941,13 +948,21 @@ follow:
   (`render::elite_labels`) that follow each elite. `--autoplay` shoots
   `15e-battle-elite`, `-elite-blink` and `-elite-loot` the first time each
   is on screen.
-- **Fissure Guardian** (TAKOAI-118, design/BATTLE.md #7, decision B5).
-  `Mission::stage` (`MissionStage`) runs Kills → Guardian → Outro. When
-  `check_end` sees the kill target, `spawn_guardian` draws the packs still
-  out back into the fissures (`SimEvent::Recalled`: no kill, no loot; their
-  shots go too), puts the Guardian on the fissure nearest a living ship and
-  records its ID and frame (`Mission::guardian`, `guardian_frame`);
-  `direct_spawns` stays quiet from then on. The Guardian is an ordinary
+- **Two missions** (decision B5, Wei 2026-12-05, TAKOAI-133):
+  `Mission::kind` (`MissionKind`) is set at launch (`SimState::with_kind`)
+  and is part of the rolled-back state. An **Elimination** stays in
+  `MissionStage::Kills`; `check_end` ends it with Success on the tick the
+  kills reach `Mission::kill_target` (pickups still out are collected) and
+  never brings out the Guardian. A **Guardian Hunt** has no packs
+  (`direct_spawns` returns at once) and ignores the kill target.
+- **Fissure Guardian** (TAKOAI-118, design/BATTLE.md #7, Guardian Hunt).
+  `Mission::stage` (`MissionStage`) runs Kills (the quiet wait) → Guardian →
+  Outro. When `check_end` sees frame `GUARDIAN_HUNT_EMERGE` (3 s),
+  `spawn_guardian` draws anything still out back into the fissures
+  (`SimEvent::Recalled`: no kill, no loot; their shots go too), puts the
+  Guardian on the fissure nearest a living ship and records its ID and
+  frame (`Mission::guardian`, `guardian_frame`). Its own summons are the
+  only adds. The Guardian is an ordinary
   `Enemy` of `EnemyKind::Guardian` with `boss: Some(Boss)` (max HP scaled by
   ship count, phase, attack cycle step, the attack being wound up, the
   ring's gap angle, the phase-2 frame), so hits, Warden shields, Bloater

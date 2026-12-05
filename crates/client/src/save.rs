@@ -35,6 +35,10 @@ pub struct SaveGame {
     /// (design/BATTLE.md B8). Older saves default to the semi-auto.
     #[serde(default)]
     pub main_gun: sim::MainGun,
+    /// The mission the next launch flies, picked at the Berth (decision B5:
+    /// Elimination or Guardian Hunt). Older saves default to Elimination.
+    #[serde(default)]
+    pub mission_kind: sim::MissionKind,
     /// Missions played (also seeds the next mission).
     pub mission_count: u32,
     /// Outcome of the most recent mission; drives the crew's reaction lines.
@@ -95,6 +99,7 @@ impl Default for SaveGame {
             purchased_upgrades: BTreeSet::new(),
             selected_battleship: crate::mission::KITE_ID.to_string(),
             main_gun: sim::MainGun::SemiAuto,
+            mission_kind: sim::MissionKind::Elimination,
             mission_count: 0,
             last_result: LastResult::None,
             missions_won: 0,
