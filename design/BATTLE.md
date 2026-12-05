@@ -131,16 +131,27 @@ design/OPEN_QUESTIONS.md._
   missions by rarity; unwanted ones salvage into materials that craft or
   upgrade modules, so no drop is useless. Later the Manufacturing Module
   becomes the crafting bench.
-- **B5. Mission rhythm → kill N, then the Fissure Guardian.** Elimination
-  becomes: reach the kill count, the Fissure Guardian comes out, and the
-  mission succeeds when it dies. "Close the fissures" is the next mission
-  type (§ Prioritised change list #12).
+- **B5. Mission rhythm → Elimination and Guardian Hunt are separate
+  missions the player chooses (decided by Wei, 2026-12-05, Playtest #2b,
+  TAKOAI-133).** Elimination is won as soon as the kill count is reached;
+  no boss follows it. **Guardian Hunt** (working name) is its own mission,
+  picked in the same place: the Fissure Guardian comes out of a fissure a
+  few seconds in, its own summons are the only adds, and the mission
+  succeeds when it dies. This replaces the provisional "kill N, then the
+  Fissure Guardian". "Close the fissures" is the next mission type
+  (§ Prioritised change list #12).
+  _Playtest #2b also retuned the two main guns (Wei: range too short, fire
+  rate too slow, damage too low). These are **playtest-tuned proposals for
+  Wei to try, not decisions**: semi-auto 6 damage every 0.15 s (~40 DPS),
+  420 px; heavy 12–40 damage (30%→100% charge), 0.25 s recovery after a
+  shot, 520 px. Both outrange the Spitter (360 px) and still kill a Swarmer
+  in one hit (`crates/sim/src/tuning.rs`)._
 - **B6. Sound in the demo → placeholder CC0 pack.** A placeholder pack
   (CC0, or licensed if CC0 has gaps) goes in now and is replaced once audio
   direction is done (OPEN_QUESTIONS.md § Not yet started).
 - **B7. Difficulty → Threat levels at the mission-selection station.** The player picks Threat
   1–5 before launching: more enemy HP and damage, more elites and affixes,
-  better loot. Threat never raises the kill target above 100 (TAKOAI-128).
+  better loot. Threat never raises the kill target above 50 (Wei, 2026-12-05).
 
 ## Build order
 

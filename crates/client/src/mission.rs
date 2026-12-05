@@ -17,10 +17,8 @@ pub const BULWARK_ID: &str = "bulwark";
 /// Stable resource ID for Void Crystal in the save file.
 pub const VOID_CRYSTAL_ID: &str = "void_crystal";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MissionType {
-    Elimination,
-}
+/// Elimination or Guardian Hunt (decision B5): the sim's own mission kind.
+pub use sim::MissionKind as MissionType;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShipLoadout {
@@ -37,9 +35,10 @@ pub struct MissionConfig {
     pub mission_type: MissionType,
     pub ship_loadouts: Vec<ShipLoadout>,
     pub seed: u64,
-    /// Kills that win the Elimination: rolled from `seed` in normal play
-    /// (1..=100), `AUTOPLAY_KILL_TARGET` under `--autoplay`, or
-    /// `--kill-target N`; never above `KILL_TARGET_MAX`.
+    /// Kills that win an Elimination (unused by a Guardian Hunt):
+    /// `mission::kill_target_for(seed)` in normal play (10 while
+    /// `KILL_TARGET_FIXED` is set), `AUTOPLAY_KILL_TARGET` under
+    /// `--autoplay`, or `--kill-target N`; never above `KILL_TARGET_MAX`.
     pub kill_target: u32,
 }
 
@@ -76,6 +75,9 @@ pub const VOID_CRYSTAL_REWARD: RewardRule = RewardRule {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionResult {
+    /// Elimination or Guardian Hunt.
+    #[serde(default)]
+    pub mission_type: MissionType,
     pub outcome: MissionOutcome,
     pub kills: u32,
     /// The mission's kill target (shown as `kills/kill_target`).
@@ -149,15 +151,16 @@ pub fn upgrade_ids(save: &SaveGame) -> Vec<String> {
     ids
 }
 
-/// The next mission's config. `kill_target` overrides the seed's roll
-/// (`--autoplay`, `--kill-target N`); either way it is capped at 100.
+/// The next mission's config: the mission picked at the Berth, and
+/// `kill_target` overriding the seed's (`--autoplay`, `--kill-target N`);
+/// either way it is capped at `KILL_TARGET_MAX`.
 pub fn config_from_save(save: &SaveGame, kill_target: Option<u32>) -> MissionConfig {
     let seed = 10_000 + save.mission_count as u64;
     let kill_target = kill_target
         .map(|n| n.min(sim::tuning::KILL_TARGET_MAX))
-        .unwrap_or_else(|| sim::mission::rolled_kill_target(seed));
+        .unwrap_or_else(|| sim::mission::kill_target_for(seed));
     MissionConfig {
-        mission_type: MissionType::Elimination,
+        mission_type: save.mission_kind,
         ship_loadouts: vec![ShipLoadout {
             player_handle: 0,
             battleship_id: save.selected_battleship.clone(),
@@ -183,7 +186,9 @@ pub fn sim_loadouts(config: &MissionConfig) -> Vec<Loadout> {
 }
 
 pub fn launch_sim(config: &MissionConfig) -> SimState {
-    SimState::with_loadouts(config.seed, &sim_loadouts(config)).with_kill_target(config.kill_target)
+    SimState::with_loadouts(config.seed, &sim_loadouts(config))
+        .with_kill_target(config.kill_target)
+        .with_kind(config.mission_type)
 }
 
 /// The mission's result. `outcome` comes from the sim when it ended there
@@ -218,6 +223,7 @@ pub fn result_from_sim(sim: &SimState, outcome: MissionOutcome) -> MissionResult
         m.end_frame
     };
     MissionResult {
+        mission_type: m.kind,
         outcome,
         kills: m.kills,
         kill_target: m.kill_target,
@@ -313,19 +319,37 @@ mod tests {
     }
 
     #[test]
-    fn normal_play_rolls_each_missions_kill_target_from_its_seed() {
+    fn normal_play_takes_each_missions_kill_target_from_its_seed() {
         let mut save = SaveGame::default();
         for count in 0..200 {
             save.mission_count = count;
             let config = config_from_save(&save, None);
             let n = config.kill_target;
-            assert!((1..=sim::tuning::KILL_TARGET_MAX).contains(&n), "{n}");
-            assert_eq!(n, sim::mission::rolled_kill_target(config.seed));
-            assert_eq!(n, config_from_save(&save, None).kill_target);
+            // Fixed at 10 for now (KILL_TARGET_FIXED).
+            assert_eq!(n, 10);
+            assert_eq!(n, sim::mission::kill_target_for(config.seed));
             assert_eq!(launch_sim(&config).mission.kill_target, n);
         }
         // An override is capped too.
-        assert_eq!(config_from_save(&save, Some(500)).kill_target, 100);
+        assert_eq!(config_from_save(&save, Some(500)).kill_target, 50);
+    }
+
+    #[test]
+    fn the_mission_picked_at_the_berth_reaches_the_sim_and_result() {
+        let mut save = SaveGame::default();
+        assert_eq!(
+            config_from_save(&save, None).mission_type,
+            MissionType::Elimination
+        );
+        save.mission_kind = MissionType::GuardianHunt;
+        let config = config_from_save(&save, None);
+        assert_eq!(config.mission_type, MissionType::GuardianHunt);
+        let mut sim = launch_sim(&config);
+        assert_eq!(sim.mission.kind, MissionType::GuardianHunt);
+        sim.mission.status = MissionStatus::Success;
+        let r = result_from_sim(&sim, sim_outcome(&sim).unwrap());
+        assert_eq!(r.mission_type, MissionType::GuardianHunt);
+        assert!(crate::flow::result_text(&r, (0, 0), (0, 0)).starts_with("Guardian Hunt"));
     }
 
     #[test]
@@ -338,7 +362,9 @@ mod tests {
         sim.mission.status = MissionStatus::Success;
         let r = result_from_sim(&sim, sim_outcome(&sim).unwrap());
         assert_eq!((r.kills, r.kill_target), (10, 10));
-        assert!(crate::flow::result_text(&r, (0, 0), (0, 0)).starts_with("Kills 10/10"));
+        assert!(
+            crate::flow::result_text(&r, (0, 0), (0, 0)).starts_with("Elimination    Kills 10/10")
+        );
     }
 
     #[test]

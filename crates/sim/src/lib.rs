@@ -36,6 +36,6 @@ pub use entity::{
 pub use event::{Attack, SimEvent, Skill};
 pub use fixed::{FxVec2, SUB};
 pub use input::NetInput;
-pub use mission::{Mission, MissionOutcome, MissionStage, MissionStatus};
+pub use mission::{Mission, MissionKind, MissionOutcome, MissionStage, MissionStatus};
 pub use rng::SimRng;
 pub use state::{SimParams, SimState, MAX_PLAYERS};

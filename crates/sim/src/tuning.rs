@@ -55,21 +55,25 @@ pub const BULWARK_RADIUS: i32 = 20;
 // --- Main guns (design/BATTLE.md B8) -----------------------------------------
 
 // Either ship carries either gun; the ship decides only its skills. The
-// spec gives the heavy's charge rules only, so the numbers are engine
-// defaults for the controls playtest: the semi-auto is the Kite's old basic
-// attack, and the heavy's weakest (30%) shot still kills a Swarmer.
+// spec gives the heavy's charge rules only. Playtest #2b (TAKOAI-133,
+// 2026-12-05): Wei found the guns too short, slow and weak, so these are
+// playtest-tuned proposals for Wei to try, not decisions. Both guns still
+// kill a Swarmer (`SWARMER_HP`) in one hit, the heavy's 30% shot included,
+// and both outrange the Spitter (`SPITTER_FIRE_RANGE`, 360 px).
 
-/// Semi-auto: 4 damage every 0.35 s, 220 px.
-pub const SEMI_DAMAGE: i32 = 4;
-pub const SEMI_INTERVAL: u32 = ticks(35, 100);
-pub const SEMI_RANGE: i32 = 220;
+/// Semi-auto: 6 damage every 0.15 s (~40 DPS), 420 px. Was 4 / 0.35 s /
+/// 220 px.
+pub const SEMI_DAMAGE: i32 = 6;
+pub const SEMI_INTERVAL: u32 = ticks(15, 100);
+pub const SEMI_RANGE: i32 = 420;
 
-/// Heavy: 14 damage at full charge (4 at the 30% minimum), 240 px.
-pub const HEAVY_DAMAGE: i32 = 14;
-/// Recovery after a heavy shot before it can charge again (engine default:
-/// stops tapping out minimum shots faster than the semi-auto fires).
-pub const HEAVY_RECOVERY: u32 = ticks(1, 2);
-pub const HEAVY_RANGE: i32 = 240;
+/// Heavy: 40 damage at full charge (12 at the 30% minimum), 520 px. Was 14
+/// / 240 px.
+pub const HEAVY_DAMAGE: i32 = 40;
+/// Recovery after a heavy shot before it can charge again (stops tapping
+/// out minimum shots too fast): 0.25 s, was 0.5 s.
+pub const HEAVY_RECOVERY: u32 = ticks(1, 4);
+pub const HEAVY_RANGE: i32 = 520;
 /// Full charge in 1.0 s; damage and shot size scale from 30% to 100%.
 pub const HEAVY_CHARGE_TICKS: u32 = ticks(1, 1);
 pub const HEAVY_MIN_PCT: i32 = 30;
@@ -143,7 +147,8 @@ pub const fn trained(cooldown: u32, training: u8) -> u32 {
 pub const ENEMY_MASS: i32 = 1;
 
 /// One main-gun hit kills a Swarmer (TAKOAI-113, design/BATTLE.md #2 and
-/// B1): the semi-auto and a minimum heavy charge both do 4. Was 10 (3 Kite hits).
+/// B1): the semi-auto does 6 and a minimum heavy charge 12. Was 10 (3 Kite
+/// hits).
 pub const SWARMER_HP: i32 = 4;
 /// +20% over the spec's 110 (TAKOAI-58).
 pub const SWARMER_SPEED: i32 = 132;
@@ -241,14 +246,19 @@ pub const WARDEN_KEEP_AWAY: i32 = 220;
 
 // --- Elimination: void fissures and the spawn director ----------------------
 
-/// Each Elimination's kill target is rolled from the mission seed in
-/// `KILL_TARGET_MIN..=KILL_TARGET_MAX` (TAKOAI-128; was a fixed 100). The
-/// sim reads the mission's own
+/// Every Elimination's kill target while this is `Some` (Wei, Playtest #2b,
+/// 2026-12-05: "make all extermination targets 10 enemies" until Wei says
+/// otherwise). Set it to `None` to go back to the seeded roll in
+/// `KILL_TARGET_MIN..=KILL_TARGET_MAX`. The sim reads the mission's own
 /// [`Mission::kill_target`](crate::Mission::kill_target)
-/// (`mission::rolled_kill_target`, or `SimState::with_kill_target`).
+/// (`mission::kill_target_for`, or `SimState::with_kill_target`).
+pub const KILL_TARGET_FIXED: Option<u32> = Some(10);
+/// The seeded roll's range (TAKOAI-128), used when `KILL_TARGET_FIXED` is
+/// `None`.
 pub const KILL_TARGET_MIN: u32 = 1;
-/// Hard cap: nothing raises a kill target above this.
-pub const KILL_TARGET_MAX: u32 = 100;
+/// Hard cap (Wei, 2026-12-05; was 100): nothing, Threat levels included,
+/// raises a kill target above this.
+pub const KILL_TARGET_MAX: u32 = 50;
 /// `--autoplay` / test runs' kill target (TAKOAI-77): shorter QA battles.
 pub const AUTOPLAY_KILL_TARGET: u32 = 10;
 
@@ -366,14 +376,17 @@ pub const SCORCH_TICK: u32 = ticks(1, 2);
 pub const CHILL_DURATION: u32 = ticks(3, 2);
 pub const CHILL_SPEED_PCT: i32 = 60;
 
-/// Fissure Guardian (TAKOAI-118, design/BATTLE.md #7 and § Enemy roles,
-/// decision B5): once the kill target is reached the fissures go quiet
-/// and the Guardian comes out of the fissure nearest the ships; the
+/// Fissure Guardian (TAKOAI-118, design/BATTLE.md #7 and § Enemy roles):
+/// the Guardian Hunt mission (decision B5, separate from Elimination since
+/// TAKOAI-133). The fissures stay quiet; `GUARDIAN_HUNT_EMERGE` after the
+/// start the Guardian comes out of the fissure nearest the ships, and the
 /// mission is won when it dies. Phase 1 fires rings of slow shots with two
 /// gaps and summons Swarmer packs; below half HP (phase 2) the rings are
 /// faster and denser, it charges like a Lancer and summons Bloaters. Every
 /// attack has a wind-up the client draws. Engine defaults to tune.
 ///
+/// Guardian Hunt: the Guardian comes out this long after the start.
+pub const GUARDIAN_HUNT_EMERGE: u32 = ticks(3, 1);
 /// HP for one ship; each extra ship adds `GUARDIAN_HP_PER_SHIP_PCT`%.
 pub const GUARDIAN_HP: i32 = 400;
 pub const GUARDIAN_HP_PER_SHIP_PCT: i32 = 60;

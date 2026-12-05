@@ -101,12 +101,18 @@ fn text(value: impl Into<String>, size: f32, color: Color) -> impl Bundle {
 }
 
 pub fn mission_name(mission: &MissionType) -> &'static str {
-    match mission {
-        MissionType::Elimination => "Elimination",
-    }
+    mission.name()
 }
 
-fn enter_loading(mut commands: Commands, mut load: ResMut<MissionLoad>, mut deck: ResMut<TipDeck>) {
+fn enter_loading(
+    mut commands: Commands,
+    mut load: ResMut<MissionLoad>,
+    mut deck: ResMut<TipDeck>,
+    save: Option<Res<crate::flow::SaveSlot>>,
+) {
+    let mission = save
+        .and_then(|s| s.game.as_ref().map(|g| g.mission_kind))
+        .unwrap_or_default();
     *load = MissionLoad::new(crate::render::battle_image_ids(), deck.next_tip());
     commands
         .spawn((
@@ -136,7 +142,7 @@ fn enter_loading(mut commands: Commands, mut load: ResMut<MissionLoad>, mut deck
             .with_children(|panel| {
                 panel.spawn(text("MISSION", 14.0, Color::srgb(0.6, 0.7, 0.75)));
                 panel.spawn(text(
-                    mission_name(&MissionType::Elimination),
+                    mission_name(&mission),
                     34.0,
                     Color::srgb(1.0, 0.86, 0.55),
                 ));

@@ -530,6 +530,7 @@ Both are available from the start. Stats are before upgrades.
 | Move speed | 220 px/s | 140 px/s |
 | Radius | 14 px | 20 px |
 | Basic attack | 4 dmg every 0.35 s, range 220 px | 8 dmg every 0.6 s, range 240 px |
+| Main gun (B8, either ship) | semi-auto: 6 dmg every 0.15 s, range 420 px · heavy: 12–40 dmg by charge, 0.25 s recovery, range 520 px — playtest-tuned proposals (TAKOAI-133), not decisions | same |
 | Q | **Afterburn:** dash 160 px toward the cursor. CD 4 s | **Bastion:** shield absorbs the next 40 dmg, lasts 5 s. CD 12 s |
 | W | **Scatter:** 5 bolts in a 40° cone toward the cursor, 6 dmg each, 600 px/s, 0.5 s life. CD 6 s | **Shockwave:** 15 dmg to every enemy within 150 px, pushes them 100 px away. CD 9 s |
 
@@ -553,21 +554,20 @@ Basic attacks fire at the nearest enemy in range (design/DESIGN.md § Player).
   procedural "magical night sky with nebula" (deep blue-violet, drifting
   magenta / teal / violet clouds, twinkling stars at 3 parallax depths), kept
   dark so ships and shots read.
-- **Kill target:** rolled per mission, 1–100, never above 100 (TAKOAI-128;
-  was a fixed 100, 40 before packs). The roll comes from the mission seed, so
-  every peer gets the same N. The HUD shows "Kills x/N"; the Berth's launch
-  panel and the Result screen show the same N. `--autoplay` QA runs use
-  10 instead (shorter test battles, TAKOAI-77); `--kill-target N` (1–100)
-  overrides either for manual testing. Reaching the target brings out the
-  **Fissure Guardian** (TAKOAI-118, below); the mission is a Success when
-  it dies.
-- **Fissure Guardian** (TAKOAI-118, design/BATTLE.md #7, decision B5).
-  Numbers are engine defaults to tune in playtests.
-  - **Arrival:** at the kill target the fissures go quiet (no more packs),
-    the monsters still out are drawn back into the fissures (no kill, no
-    loot), and the Guardian comes out of the fissure nearest a battleship
-    with a banner. It closes in fast (130 px/s) until 600 px away, then
-    slowly (50 px/s) to 240 px, and doesn't back off. Nothing pushes it.
+- **Kill target:** cap 50; currently fixed at 10 for testing (Wei,
+  2026-12-05; was rolled 1–100, TAKOAI-128). The seeded 1–50 roll stays in
+  the code behind one switch (`KILL_TARGET_FIXED`), so every peer still gets
+  the same N. The HUD shows "Kills x/N"; the Berth's launch panel and the
+  Result screen show the same N. `--autoplay` QA runs use 10;
+  `--kill-target N` (1–50) overrides it for manual testing. Reaching the
+  target is a Success at once; there is no boss (design/BATTLE.md B5).
+- **Fissure Guardian** — the **Guardian Hunt** mission (TAKOAI-118 and
+  TAKOAI-133, design/BATTLE.md #7 and B5), picked with M in the Berth's
+  launch panel. Numbers are engine defaults to tune in playtests.
+  - **Arrival:** no packs come out of the fissures. 3 s after the start the
+    Guardian comes out of the fissure nearest a battleship with a banner.
+    It closes in fast (130 px/s) until 600 px away, then slowly (50 px/s)
+    to 240 px, and doesn't back off. Nothing pushes it.
     The edge arrow points at it.
   - **HP:** 400 solo, +60% per extra battleship. A boss bar with its name
     sits at the bottom centre.
@@ -665,6 +665,13 @@ sleepy).
 | **Engineer** — Upgrade Bench | "Bring me credits and crystals and I'll make her sing." (happy) · "Plating, weapons, thrusters — pick one." (normal) · Reaction — success: "Haul's in. Let's upgrade." (excited) / failed: "Nothing came back with you. Not even scrap." (sleepy) |
 
 Before the first mission, the reaction line is skipped.
+
+When the mission picked at the Berth is a Guardian Hunt, the Pilot's berth
+briefing is instead (engineer placeholder lines, TAKOAI-133, until design
+writes its own): "Guardian Hunt. Something big is waking up in a fissure out
+there." (serious) · "It comes out a few seconds after we drop in. Watch its
+wind-ups." (normal) · "Take it down and it spills a whole pile of loot."
+(excited).
 
 ### Tutorial hints
 

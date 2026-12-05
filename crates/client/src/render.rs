@@ -31,8 +31,8 @@ use sim::tuning::{
     LANCER_WINDUP, SHOCKWAVE_RADIUS, SPITTER_FIRE_RANGE, SPITTER_WINDUP, TICKS_PER_SEC,
 };
 use sim::{
-    elite_name, Affix, Boss, BossAttack, Enemy, EnemyKind, FxVec2, LootKind, MissionStage,
-    MissionStatus, Ship, ShipKind, SimState, SUB,
+    elite_name, Affix, Boss, BossAttack, Enemy, EnemyKind, FxVec2, LootKind, MissionKind,
+    MissionStage, MissionStatus, Ship, ShipKind, SimState, SUB,
 };
 
 use crate::art::ContentImages;
@@ -1497,21 +1497,27 @@ pub fn battle_hud(world: &SimState, me: usize) -> String {
     }
     let secs = world.frame / TICKS_PER_SEC as u32;
     let target = m.kill_target;
-    let objective = match m.stage {
-        MissionStage::Kills => format!(
+    let objective = match (m.kind, m.stage) {
+        (MissionKind::Elimination, _) => format!(
             "Kills {}/{target} - Objective: destroy {target} void monsters",
             m.kills
         ),
-        MissionStage::Guardian => {
+        (MissionKind::GuardianHunt, MissionStage::Kills) => {
+            "Objective: the Fissure Guardian is coming".to_string()
+        }
+        (MissionKind::GuardianHunt, MissionStage::Guardian) => {
             format!(
                 "Kills {} - Objective: destroy the Fissure Guardian",
                 m.kills
             )
         }
-        MissionStage::Outro => format!("Kills {} - Fissure Guardian destroyed", m.kills),
+        (MissionKind::GuardianHunt, MissionStage::Outro) => {
+            format!("Kills {} - Fissure Guardian destroyed", m.kills)
+        }
     };
+    s += &format!("\n{}: {objective}", m.kind.name());
     s += &format!(
-        "\n{objective}\nTime {}:{:02}   Enemies {}\nLoot: {} credits, {} Void Crystal",
+        "\nTime {}:{:02}   Enemies {}\nLoot: {} credits, {} Void Crystal",
         secs / 60,
         secs % 60,
         world.enemies.len(),
@@ -1884,12 +1890,13 @@ mod tests {
     #[test]
     fn guardian_bar_banners_and_ring_preview_follow_the_sim() {
         use sim::input::NetInput;
-        let mut w = SimState::with_loadouts(5, &[Loadout::default()]).with_kill_target(1);
-        w.mission.spawn_timer = u32::MAX;
+        let mut w =
+            SimState::with_loadouts(5, &[Loadout::default()]).with_kind(MissionKind::GuardianHunt);
         assert!(boss_bar(&w).is_none());
-        let mut e = sim::Enemy::new(EnemyKind::Swarmer, FxVec2::from_px(500, 500));
-        e.hp = 0;
-        w.enemies.push(e);
+        assert!(
+            battle_hud(&w, 0).contains("Guardian Hunt: Objective: the Fissure Guardian is coming")
+        );
+        w.frame = sim::tuning::GUARDIAN_HUNT_EMERGE;
         w.step(&[NetInput::default()]);
         assert_eq!(banner_text(&w), "THE FISSURE GUARDIAN AWAKENS");
         let (name, frac, _) = boss_bar(&w).expect("bar");

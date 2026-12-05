@@ -123,7 +123,8 @@ impl Plugin for FlowPlugin {
 /// from disk and Continues once (a restart inside the same process) before
 /// quitting. Prints `autoplay:` lines.
 /// Kills that win each Elimination in this run: `None` in normal play (each
-/// mission rolls its own from its seed, 1..=100), `AUTOPLAY_KILL_TARGET`
+/// mission takes `sim::mission::kill_target_for` its seed: 10 while
+/// `KILL_TARGET_FIXED` is set, else rolled 1..=50), `AUTOPLAY_KILL_TARGET`
 /// under `--autoplay`, or `--kill-target N`. Goes into the `MissionConfig`
 /// at launch.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -139,6 +140,8 @@ impl KillTarget {
 #[derive(Resource, Clone, Default)]
 pub struct Autoplay {
     pub ship: String,
+    /// `--mission`: the mission every autoplay launch picks at the Berth.
+    pub mission: sim::MissionKind,
     pub shots: Option<PathBuf>,
     pub missions: u32,
     pub resume: bool,
@@ -705,11 +708,14 @@ pub fn result_text(r: &MissionResult, wallet: (u32, u32), salvage: (u32, u32)) -
         .get(mission::VOID_CRYSTAL_ID)
         .copied()
         .unwrap_or(0);
+    let kills = match r.mission_type {
+        mission::MissionType::Elimination => format!("Kills {}/{}", r.kills, r.kill_target),
+        mission::MissionType::GuardianHunt => format!("Kills {}", r.kills),
+    };
     let mut lines = vec![
         format!(
-            "Kills {}/{}    Time {}",
-            r.kills,
-            r.kill_target,
+            "{}    {kills}    Time {}",
+            r.mission_type.name(),
             mission_time(r.ticks)
         ),
         format!(
@@ -1199,8 +1205,9 @@ fn step_demo_battle(
             if autoplay.is_some() {
                 let ship = &world.ships[0];
                 println!(
-                    "autoplay: mission {:?} kills {} time {} hull {}/{} kept {} cr {} VC",
+                    "autoplay: mission {:?} {} kills {} time {} hull {}/{} kept {} cr {} VC",
                     result.outcome,
+                    result.mission_type.name(),
                     result.kills,
                     mission_time(result.ticks),
                     ship.hull.max(0),
@@ -1923,9 +1930,13 @@ fn autoplay_flow(
                 autoplay.shoot(&mut commands, &format!("{:02}-dock-berths", 13 + n * 10));
             }
             if after(1.8) {
+                if let Some(game) = save.game.as_mut() {
+                    game.mission_kind = autoplay.mission;
+                }
                 *overlay = Overlay::Launch {
                     index: berth,
                     gun: sim::MainGun::SemiAuto,
+                    mission: autoplay.mission,
                 };
             }
             if after(2.3) {
@@ -2098,8 +2109,18 @@ mod tests {
         seed: u64,
         gun: sim::MainGun,
     ) -> (MissionResult, i32) {
+        autoplayed_mission(ship, upgrades, seed, gun, mission::MissionType::Elimination)
+    }
+
+    fn autoplayed_mission(
+        ship: &str,
+        upgrades: &[&str],
+        seed: u64,
+        gun: sim::MainGun,
+        mission_type: mission::MissionType,
+    ) -> (MissionResult, i32) {
         let config = mission::MissionConfig {
-            mission_type: mission::MissionType::Elimination,
+            mission_type,
             ship_loadouts: vec![mission::ShipLoadout {
                 player_handle: 0,
                 battleship_id: ship.to_string(),
@@ -2137,6 +2158,29 @@ mod tests {
             }
         }
         assert!(wins >= 2, "{wins} wins");
+    }
+
+    /// The autoplay pilot can win a Guardian Hunt with either ship and gun:
+    /// the `--autoplay --mission guardian-hunt` QA run.
+    #[test]
+    fn the_autopilot_wins_guardian_hunts() {
+        let mut wins = 0;
+        for ship in [mission::KITE_ID, mission::BULWARK_ID] {
+            for gun in [sim::MainGun::SemiAuto, sim::MainGun::Heavy] {
+                for seed in 10_000..10_002 {
+                    let (r, _) = autoplayed_mission(
+                        ship,
+                        &[],
+                        seed,
+                        gun,
+                        mission::MissionType::GuardianHunt,
+                    );
+                    assert_eq!(r.mission_type, mission::MissionType::GuardianHunt);
+                    wins += r.outcome.success() as u32;
+                }
+            }
+        }
+        assert!(wins >= 6, "{wins}/8 wins");
     }
 
     /// Demo Spec § Workshop upgrades: one successful mission buys about one

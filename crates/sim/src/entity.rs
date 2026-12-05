@@ -785,12 +785,12 @@ mod tests {
         let dmg: Vec<_> = (0..=2)
             .map(|l| sheet(ShipKind::Kite, 0, l, 0).basic_damage)
             .collect();
-        assert_eq!(dmg, [4, 5, 6]);
+        assert_eq!(dmg, [6, 7, 9]);
         // The gun, not the ship, sets the main-gun numbers (B8).
         let dmg: Vec<_> = (0..=2)
             .map(|l| sheet(ShipKind::Bulwark, 0, l, 0).basic_damage)
             .collect();
-        assert_eq!(dmg, [4, 5, 6]);
+        assert_eq!(dmg, [6, 7, 9]);
         let heavy: Vec<_> = (0..=2)
             .map(|l| {
                 ShipSheet::new(Loadout {
@@ -807,7 +807,7 @@ mod tests {
                 .basic_damage
             })
             .collect();
-        assert_eq!(heavy, [14, 17, 21]);
+        assert_eq!(heavy, [40, 50, 60]);
         let speed: Vec<_> = (0..=2)
             .map(|l| sheet(ShipKind::Kite, 0, 0, l).speed)
             .collect();

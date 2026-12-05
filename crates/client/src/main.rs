@@ -58,9 +58,10 @@ pub const DEFAULT_WINDOW: UVec2 = UVec2::new(1000, 580);
 const USAGE: &str = "\
 usage:
   oni-spacewar [--autoplay [--ship kite|bulwark] [--missions N] [--continue] [--abandon]
-                [--shots DIR [--clip]]] [--kill-target N]
-                --autoplay battles end at 10 kills; normal play rolls 1-100
-                per mission; --kill-target N (1-100) overrides either
+                [--shots DIR [--clip]] [--mission elimination|guardian-hunt]]
+                [--kill-target N]
+                Eliminations end at 10 kills for now (KILL_TARGET_FIXED);
+                --kill-target N (1-50) overrides it
   oni-spacewar synctest [--minutes M] [--check-distance D] [--headless] [--bot]
   oni-spacewar p2p [--room ws://127.0.0.1:3536/oni?next=2]
                    [--delay-ms 50] [--jitter-ms 0] [--loss 0.0] [--input-delay 2]
@@ -69,7 +70,7 @@ usage:
                                     `--ice none` = host candidates only, LAN)
                    TURN auth from env: ONI_ICE_USERNAME, ONI_ICE_CREDENTIAL
 common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-desync]
-        [--kill-target N]";
+        [--kill-target N] [--mission elimination|guardian-hunt]";
 
 #[derive(Clone, Debug)]
 struct Args {
@@ -102,8 +103,11 @@ struct Args {
     /// `--clip`: extra battle frames for a short clip (`flow::Autoplay::clip`).
     clip: bool,
     shots: Option<std::path::PathBuf>,
-    /// `--kill-target N`; `None` = 10 under `--autoplay`, else rolled.
+    /// `--kill-target N`; `None` = 10 under `--autoplay`, else the seed's.
     kill_target: Option<u32>,
+    /// `--mission`: the autoplay's pick at the Berth, or the synctest / p2p
+    /// mission. Elimination by default.
+    mission: sim::MissionKind,
 }
 
 impl Args {
@@ -152,6 +156,7 @@ fn parse_args() -> Args {
         clip: false,
         shots: None,
         kill_target: None,
+        mission: sim::MissionKind::Elimination,
     };
 
     fn val<T: std::str::FromStr>(name: &str, it: &mut dyn Iterator<Item = String>) -> T {
@@ -189,6 +194,13 @@ fn parse_args() -> Args {
             "--clip" => a.clip = true,
             "--shots" => a.shots = Some(val(&flag, it)),
             "--kill-target" => a.kill_target = Some(val(&flag, it)),
+            "--mission" => {
+                a.mission = match val::<String>(&flag, it).as_str() {
+                    "elimination" => sim::MissionKind::Elimination,
+                    "guardian-hunt" | "hunt" => sim::MissionKind::GuardianHunt,
+                    other => usage_exit(&format!("bad value for --mission: {other}\n")),
+                }
+            }
             _ => usage_exit(&format!("unknown flag {flag}\n")),
         }
     }
@@ -198,7 +210,10 @@ fn parse_args() -> Args {
     if a.kill_target
         .is_some_and(|n| !(1..=sim::tuning::KILL_TARGET_MAX).contains(&n))
     {
-        usage_exit("--kill-target must be 1..=100\n");
+        usage_exit(&format!(
+            "--kill-target must be 1..={}\n",
+            sim::tuning::KILL_TARGET_MAX
+        ));
     }
     if a.room.is_empty() {
         a.room = format!("ws://127.0.0.1:3536/oni?next={}", a.players);
@@ -303,6 +318,7 @@ fn main() {
             app.add_systems(Update, bring_window_to_front);
             app.insert_resource(flow::Autoplay {
                 ship: args.ship.clone(),
+                mission: args.mission,
                 shots: args.shots.clone(),
                 missions: args.missions,
                 resume: args.resume,
@@ -320,7 +336,8 @@ fn main() {
     app.add_plugins(GgrsPlugin::<GameConfig>::default())
         .insert_resource(RollbackFrameRate(60))
         .insert_resource(SimWorld({
-            let s = SimState::with_loadouts(args.seed, &test_loadouts(args.players));
+            let s = SimState::with_loadouts(args.seed, &test_loadouts(args.players))
+                .with_kind(args.mission);
             match args.kill_target() {
                 Some(n) => s.with_kill_target(n),
                 None => s,

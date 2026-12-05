@@ -6,8 +6,9 @@
 //! monster packs pouring out of void fissures (Swarmers and Spitters, and from
 //! TAKOAI-116 the Lancer, Bloater, Brood and Warden roles; from TAKOAI-117
 //! elite pack leaders with affixes), loot drops, and a win/lose result.
-//! From TAKOAI-118 the kill target brings out the Fissure Guardian, and its
-//! death wins the mission.
+//! The Fissure Guardian (TAKOAI-118) is its own mission, Guardian Hunt
+//! (TAKOAI-133): it comes out a few seconds in and its death wins; an
+//! Elimination is won as soon as the kill target is reached.
 //!
 //! - All state is plain data in [`SimState`] (entities in `Vec`s, see
 //!   [`crate::entity`]).
@@ -24,7 +25,9 @@ use crate::entity::*;
 use crate::event::{Attack, SimEvent, Skill};
 use crate::fixed::{mul_q16, FxVec2, SUB};
 use crate::input::{NetInput, INPUT_FIRE, INPUT_SKILL_1, INPUT_SKILL_2};
-use crate::mission::{rolled_kill_target, Mission, MissionOutcome, MissionStage, MissionStatus};
+use crate::mission::{
+    kill_target_for, Mission, MissionKind, MissionOutcome, MissionStage, MissionStatus,
+};
 use crate::rng::SimRng;
 use crate::trig::{cos_q16, sin_q16, ANGLE_STEPS};
 use crate::tuning::*;
@@ -225,7 +228,7 @@ impl SimState {
             patches: Vec::new(),
             fissures,
             mission: Mission {
-                kill_target: rolled_kill_target(seed),
+                kill_target: kill_target_for(seed),
                 ..Mission::default()
             },
             next_id: 1,
@@ -240,6 +243,14 @@ impl SimState {
         assert_eq!(self.frame, 0, "the kill target is set at launch");
         assert!(kill_target > 0, "kill target must be at least 1");
         self.mission.kill_target = kill_target.min(KILL_TARGET_MAX);
+        self
+    }
+
+    /// The same start state as the given mission kind (Elimination by
+    /// default). A launch setting: call it before the first `step`.
+    pub fn with_kind(mut self, kind: MissionKind) -> Self {
+        assert_eq!(self.frame, 0, "the mission kind is set at launch");
+        self.mission.kind = kind;
         self
     }
 
@@ -279,11 +290,11 @@ impl SimState {
     /// new roles (`ROLES`), a pack can be a role pack instead (`role_pack`).
     /// A pack brings only what fits under `MAX_LIVE_ENEMIES`, its role
     /// enemies and Spitters first; with the field full the director waits.
-    /// Nothing comes out once the kill target brought out the Guardian.
+    /// Only an Elimination has packs: in a Guardian Hunt the Guardian's own
+    /// summons are the only adds.
     fn direct_spawns(&mut self) {
         let m = &mut self.mission;
-        // The fissures go quiet once the Guardian is out.
-        if m.stage != MissionStage::Kills {
+        if m.kind != MissionKind::Elimination || m.stage != MissionStage::Kills {
             return;
         }
         if m.spawn_timer > 0 {
@@ -1449,19 +1460,27 @@ impl SimState {
         self.pickups.retain(|p| p.ttl > 0);
     }
 
-    /// The kill target brings out the Guardian; success when the outro
-    /// after its death runs out (every pickup left is collected); failure
-    /// when every ship is destroyed.
+    /// Elimination: success as soon as the kill target is reached.
+    /// Guardian Hunt: the Guardian comes out `GUARDIAN_HUNT_EMERGE` in;
+    /// success when the outro after its death runs out. Either way every
+    /// pickup left is collected on success. Failure when every ship is
+    /// destroyed.
     fn check_end(&mut self) {
-        if self.mission.stage == MissionStage::Kills
-            && self.mission.kills >= self.mission.kill_target
+        if self.mission.kind == MissionKind::GuardianHunt
+            && self.mission.stage == MissionStage::Kills
+            && self.frame >= GUARDIAN_HUNT_EMERGE
         {
             self.spawn_guardian();
         }
         let m = &mut self.mission;
-        let won = m.stage == MissionStage::Outro && {
-            m.outro = m.outro.saturating_sub(1);
-            m.outro == 0
+        let won = match m.kind {
+            MissionKind::Elimination => m.kills >= m.kill_target,
+            MissionKind::GuardianHunt => {
+                m.stage == MissionStage::Outro && {
+                    m.outro = m.outro.saturating_sub(1);
+                    m.outro == 0
+                }
+            }
         };
         if won {
             m.status = MissionStatus::Success;
@@ -1484,11 +1503,10 @@ impl SimState {
         });
     }
 
-    /// The fissures go quiet and the Guardian comes out of the fissure
-    /// nearest a living ship (lowest index on ties), with HP for the
-    /// mission's ship count. The packs still out are drawn back into the
-    /// fissures (no kill, no loot) and their shots fade, so the fight
-    /// starts clean: the chaff -> elites -> boss beat.
+    /// The Guardian comes out of the fissure nearest a living ship (lowest
+    /// index on ties), with HP for the mission's ship count. Anything still
+    /// out is drawn back into the fissures (no kill, no loot) and its shots
+    /// fade, so the fight starts clean.
     fn spawn_guardian(&mut self) {
         for e in self.enemies.drain(..) {
             self.events.push(SimEvent::Recalled {
@@ -1562,6 +1580,7 @@ impl Hasher for Fnv1a {
 mod tests {
     use super::*;
     use crate::input::*;
+    use crate::mission::rolled_kill_target;
 
     const KITE: Loadout = Loadout {
         ship: ShipKind::Kite,
@@ -1640,8 +1659,11 @@ mod tests {
         ..BULWARK
     };
 
+    /// `frames` of a mixed fleet hunting, in an Elimination that doesn't
+    /// end on kills (past the cap, so it runs the whole time).
     fn run(players: usize, frames: u32) -> SimState {
         let mut s = SimState::with_loadouts(7, &mixed(players));
+        s.mission.kill_target = u32::MAX;
         for f in 0..frames {
             {
                 let inputs = hunting_inputs(&s, f);
@@ -1668,6 +1690,11 @@ mod tests {
         let mut s = SimState::with_loadouts(7, loadouts);
         s.mission.spawn_timer = u32::MAX;
         s
+    }
+
+    /// A Guardian Hunt with nothing out yet.
+    fn hunt(loadouts: &[Loadout]) -> SimState {
+        SimState::with_loadouts(7, loadouts).with_kind(MissionKind::GuardianHunt)
     }
 
     fn enemy(kind: EnemyKind, x: i32, y: i32) -> Enemy {
@@ -1729,7 +1756,7 @@ mod tests {
     #[test]
     fn ship_stats_follow_spec_and_upgrades() {
         let kite = ShipStats::new(KITE);
-        assert_eq!((kite.max_hull, kite.basic_damage), (60, 4));
+        assert_eq!((kite.max_hull, kite.basic_damage), (60, 6));
         assert_eq!(kite.speed, px_per_tick(220));
         let up = |l: u8| Upgrades {
             hull: l,
@@ -1741,13 +1768,13 @@ mod tests {
             upgrades: up(2),
             ..KITE
         });
-        assert_eq!((k2.max_hull, k2.basic_damage), (90, 6));
+        assert_eq!((k2.max_hull, k2.basic_damage), (90, 9));
         assert_eq!(k2.speed, px_per_tick(286));
         let b1 = ShipStats::new(Loadout {
             upgrades: up(1),
             ..BULWARK
         });
-        assert_eq!((b1.max_hull, b1.basic_damage), (175, 5));
+        assert_eq!((b1.max_hull, b1.basic_damage), (175, 7));
         assert_eq!(b1.speed, px_per_tick(161));
         assert_eq!(b1.skill_damage(SHOCKWAVE_DAMAGE), 18);
     }
@@ -1905,19 +1932,18 @@ mod tests {
             }
             // Lined up just before the release (they'd wander off while
             // it charges).
+            // Tough enough to live through a full charge.
             for x in [80, 130, 180] {
                 let mut e = enemy(EnemyKind::Spitter, x, 0);
                 e.id = x as u32;
                 e.cooldown = u32::MAX;
+                e.hp = 1000;
                 s.enemies.push(e);
             }
             for _ in 0..ticks(1, 2) {
                 s.step(&[input(0, 300, 0)]);
             }
-            s.enemies
-                .iter()
-                .map(|e| SPITTER_HP - e.hp)
-                .collect::<Vec<_>>()
+            s.enemies.iter().map(|e| 1000 - e.hp).collect::<Vec<_>>()
         };
         // Full: every enemy in the line takes the full hit, once.
         assert_eq!(line(HEAVY_CHARGE_TICKS), [HEAVY_DAMAGE; 3]);
@@ -2271,10 +2297,11 @@ mod tests {
         // The heavy's weakest shot too.
         const { assert!(HEAVY_DAMAGE * HEAVY_MIN_PCT / 100 >= SWARMER_HP) };
         let mut s = quiet(&[KITE]);
-        s.enemies.push(enemy(EnemyKind::Swarmer, 200, 0));
+        // Close enough that the first bolt lands before the second leaves.
+        s.enemies.push(enemy(EnemyKind::Swarmer, 100, 0));
         let mut f = 0;
         while s.mission.kills == 0 {
-            s.step(&[input(INPUT_FIRE, 200, 0)]);
+            s.step(&[input(INPUT_FIRE, 100, 0)]);
             f += 1;
             assert!(f < SEMI_INTERVAL, "killed by the first bolt");
         }
@@ -2367,12 +2394,12 @@ mod tests {
     }
 
     #[test]
-    fn kill_target_brings_the_guardian_whose_death_wins_and_collects_the_field() {
+    fn elimination_is_won_at_the_kill_target_with_no_guardian() {
         let mut s = quiet(&[KITE]);
+        assert_eq!(s.mission.kind, MissionKind::Elimination);
         let target = s.mission.kill_target;
-        assert_eq!(target, rolled_kill_target(7));
+        assert_eq!(target, kill_target_for(7));
         s.mission.kills = target - 1;
-        s.mission.spawn_timer = 1;
         s.pickups.push(Pickup {
             id: 0,
             kind: LootKind::Credits,
@@ -2386,16 +2413,40 @@ mod tests {
         s.enemies.push(last);
         s.enemies.push(enemy(EnemyKind::Swarmer, -400, 0));
         s.ships[0].basic_cooldown = u32::MAX;
+        let credits = s.mission.collected.credits;
         s.step(&idle(1));
-        // The kill target brings out the Guardian at the nearest fissure,
-        // alone: the Swarmer still out is drawn back. The mission goes on.
-        assert_eq!(s.outcome(), None);
-        assert_eq!(s.enemies.len(), 1);
-        assert!(s
+        // Won on the tick the target is reached: no Guardian, no outro,
+        // the pickups left are collected and the field is cleared.
+        let out = s.outcome().expect("mission over");
+        assert!(out.success);
+        assert_eq!(out.kills, target);
+        assert_eq!(s.mission.stage, MissionStage::Kills);
+        assert_eq!(s.mission.guardian, 0);
+        assert!(!s
             .events
             .iter()
-            .any(|e| matches!(e, SimEvent::Recalled { .. })));
+            .any(|e| matches!(e, SimEvent::GuardianEmerged { .. })));
+        assert!(out.collected.credits >= credits + 7);
+        assert_eq!(out.bonus.credits, SUCCESS_BONUS_CREDITS);
+        assert_eq!(out.bonus.void_crystal, SUCCESS_BONUS_CRYSTAL);
+        assert!(s.enemies.is_empty() && s.pickups.is_empty());
+        assert_eq!(s.mission.end_frame, s.frame - 1);
+    }
+
+    #[test]
+    fn guardian_hunt_has_no_packs_and_is_won_by_killing_the_guardian() {
+        let mut s = hunt(&[KITE]);
+        s.ships[0].basic_cooldown = u32::MAX;
+        // Quiet until the Guardian comes out, a few seconds in.
+        for _ in 0..GUARDIAN_HUNT_EMERGE {
+            s.step(&idle(1));
+            assert!(s.enemies.is_empty());
+            assert_eq!(s.mission.stage, MissionStage::Kills);
+        }
+        s.step(&idle(1));
+        assert_eq!(s.outcome(), None);
         assert_eq!(s.mission.stage, MissionStage::Guardian);
+        assert_eq!(s.enemies.len(), 1);
         let g = s.guardian().expect("guardian out").clone();
         assert_eq!(g.kind, EnemyKind::Guardian);
         assert_eq!(g.hp, GUARDIAN_HP);
@@ -2404,18 +2455,19 @@ mod tests {
             enemy: g.id,
             pos: g.pos
         }));
-        // The fissures are quiet: no more packs, however long it takes.
-        let spawned = s.mission.spawned;
-        for _ in 0..ticks(20, 1) {
+        // No packs, however long it takes: only its own summons (Swarmers,
+        // and Bloaters in phase 2), and kills never end the mission.
+        s.mission.kills = KILL_TARGET_MAX * 2;
+        for _ in 0..ticks(30, 1) {
             s.ships[0].hull = KITE_HULL;
             s.step(&idle(1));
         }
-        assert!(s.enemies.iter().all(|e| e.kind != EnemyKind::Spitter));
-        let summoned = s.mission.spawned - spawned;
-        assert!(
-            summoned as usize <= s.enemies.len() + GUARDIAN_SWARMERS as usize * 10,
-            "{summoned}"
-        );
+        assert_eq!(s.outcome(), None);
+        assert!(s.enemies.iter().all(|e| matches!(
+            e.kind,
+            EnemyKind::Guardian | EnemyKind::Swarmer | EnemyKind::Bloater
+        )));
+        assert!(s.enemies.iter().any(|e| e.kind == EnemyKind::Swarmer));
         // Its death: a loot burst under the beam, the rest vanishes, and the
         // mission succeeds after the outro with every pickup collected.
         s.enemies.retain(|e| e.kind == EnemyKind::Guardian);
@@ -2444,19 +2496,36 @@ mod tests {
         let out = s.outcome().expect("mission over");
         assert!(out.success);
         assert_eq!(out.kills, kills + 1);
-        assert!(out.kills > target);
         assert_eq!(
             out.collected.credits - credits,
             GUARDIAN_LOOT_PILES * GUARDIAN_LOOT_CREDITS
         );
         assert_eq!(out.bonus.credits, SUCCESS_BONUS_CREDITS);
-        assert_eq!(out.bonus.void_crystal, SUCCESS_BONUS_CRYSTAL);
         assert!(s.enemies.is_empty() && s.pickups.is_empty());
         // The world is frozen afterwards.
         let frozen = s.clone();
         s.step(&[input(INPUT_RIGHT | INPUT_FIRE, 300, 0)]);
         assert_eq!(s.ships, frozen.ships);
         assert_eq!(s.mission.end_frame, frozen.frame - 1);
+    }
+
+    #[test]
+    fn a_played_guardian_hunt_is_won_by_both_guns() {
+        for loadouts in [vec![KITE], vec![HEAVY_BULWARK], mixed(2)] {
+            let mut s = hunt(&loadouts);
+            let mut f = 0;
+            while s.outcome().is_none() && f < 60 * 300 {
+                for sh in &mut s.ships {
+                    sh.hull = sh.hull.max(1000);
+                }
+                let inputs = hunting_inputs(&s, f);
+                s.step(&inputs);
+                f += 1;
+            }
+            let out = s.outcome().expect("mission over");
+            assert!(out.success, "{loadouts:?}");
+            assert_eq!(s.mission.stage, MissionStage::Outro);
+        }
     }
 
     #[test]
@@ -2467,9 +2536,8 @@ mod tests {
             let mut f = 0;
             while s.outcome().is_none() && f < 60 * 300 {
                 s.ships[0].hull = 10_000;
-                if s.mission.stage == MissionStage::Kills {
-                    assert!(s.mission.kills < AUTOPLAY_KILL_TARGET);
-                }
+                assert!(s.mission.kills < AUTOPLAY_KILL_TARGET);
+                assert!(s.enemies.iter().all(|e| e.kind != EnemyKind::Guardian));
                 let e = s.enemies.first().map(|e| e.pos).unwrap_or_default();
                 let buttons = INPUT_FIRE | if f % 30 == 0 { INPUT_SKILL_2 } else { 0 };
                 s.step(&[input(buttons, e.x / SUB, e.y / SUB)]);
@@ -2480,35 +2548,64 @@ mod tests {
             // Several enemies can die on the winning tick.
             assert!((AUTOPLAY_KILL_TARGET..KILL_TARGET_MAX).contains(&out.kills));
             assert!(s.enemies.is_empty());
+            assert_eq!(s.mission.guardian, 0);
         }
         // Same seed and inputs, different target: a different state hash.
         let a = SimState::with_loadouts(3, &[KITE]);
-        let b = a.clone().with_kill_target(10);
+        let b = a.clone().with_kill_target(20);
         assert_ne!(a, b);
     }
 
     #[test]
-    fn kill_target_is_rolled_from_the_seed_and_capped_at_100() {
+    fn every_elimination_is_ten_kills_for_now_and_the_cap_is_50() {
+        assert_eq!(KILL_TARGET_FIXED, Some(10));
+        assert_eq!(KILL_TARGET_MAX, 50);
+        for seed in 0..500 {
+            let s = SimState::with_loadouts(seed, &[KITE]);
+            assert_eq!(s.mission.kill_target, 10);
+            assert_eq!(kill_target_for(seed), 10);
+        }
+        // The seeded roll stays behind the switch: 1..=50, both ends.
         let mut seen = [false; KILL_TARGET_MAX as usize + 1];
         for seed in 0..5000 {
-            let t = SimState::with_loadouts(seed, &[KITE]).mission.kill_target;
+            let t = rolled_kill_target(seed);
             assert!((KILL_TARGET_MIN..=KILL_TARGET_MAX).contains(&t), "{t}");
             assert_eq!(t, rolled_kill_target(seed));
-            assert_eq!(
-                t,
-                SimState::with_loadouts(seed, &[KITE]).mission.kill_target
-            );
             seen[t as usize] = true;
         }
-        // The whole range comes up, both ends included.
         assert!(seen[1..].iter().all(|&s| s));
-        // Rolling the target doesn't shift the mission's own RNG stream.
+        // Setting the target doesn't shift the mission's own RNG stream.
         let s = SimState::with_loadouts(3, &[KITE]);
         let mut rng = SimRng::new(3);
         assert_eq!(s.fissures, place_fissures(&mut rng));
-        // Whatever sets it at launch is capped.
+        // Whatever sets it at launch is capped at 50.
         let s = SimState::with_loadouts(3, &[KITE]).with_kill_target(250);
         assert_eq!(s.mission.kill_target, KILL_TARGET_MAX);
+    }
+
+    #[test]
+    fn a_ten_kill_elimination_brings_a_role_pack_and_an_elite() {
+        for seed in [5, 11, 23, 42] {
+            let mut s = SimState::with_loadouts(seed, &[KITE]);
+            assert_eq!(s.mission.kill_target, 10);
+            let mut f = 0;
+            while s.outcome().is_none() && f < 60 * 300 {
+                s.ships[0].hull = 10_000;
+                // Pick off one at a time so packs keep arriving.
+                let inputs = if f % 20 == 0 {
+                    hunting_inputs(&s, f)
+                } else {
+                    idle(1)
+                };
+                s.step(&inputs);
+                f += 1;
+            }
+            let out = s.outcome().expect("mission over");
+            assert!(out.success, "seed {seed}");
+            assert!(out.kills >= 10);
+            assert_ne!(s.mission.introduced, 0, "seed {seed}: no role pack");
+            assert!(s.mission.elites > 0, "seed {seed}: no elite");
+        }
     }
 
     #[test]
@@ -2820,6 +2917,13 @@ mod tests {
         e.hp = 0;
         s.enemies.push(e);
         s.step(&idle(1));
+        assert!(s.events.contains(&SimEvent::MissionEnded { success: true }));
+        s.step(&idle(1));
+        assert!(s.events.is_empty());
+        // A Guardian Hunt: after the outro.
+        let mut s = hunt(&[KITE]);
+        s.frame = GUARDIAN_HUNT_EMERGE;
+        s.step(&idle(1));
         fell_guardian(&mut s);
         for _ in 0..GUARDIAN_OUTRO {
             assert!(!s.events.contains(&SimEvent::MissionEnded { success: true }));
@@ -3034,7 +3138,8 @@ mod tests {
 
     #[test]
     fn new_roles_join_the_packs_in_order_as_kills_rise() {
-        let mut s = SimState::with_loadouts(5, &[KITE]).with_kill_target(100);
+        let target = KILL_TARGET_MAX;
+        let mut s = SimState::with_loadouts(5, &[KITE]).with_kill_target(target);
         let mut first_pack: Vec<(EnemyKind, u32)> = Vec::new();
         for _ in 0..ticks(400, 1) {
             s.ships[0].hull = 100_000;
@@ -3056,7 +3161,11 @@ mod tests {
         let at = |k| first_pack.iter().find(|(x, _)| *x == k).unwrap().1;
         for (kind, pct) in ROLES {
             assert!(order.contains(&kind), "{kind:?} never came: {order:?}");
-            assert!(at(kind) >= pct, "{kind:?} at {} kills", at(kind));
+            assert!(
+                at(kind) * 100 >= pct * target,
+                "{kind:?} at {} kills",
+                at(kind)
+            );
         }
         assert!(at(EnemyKind::Lancer) < at(EnemyKind::Bloater));
         assert!(at(EnemyKind::Bloater) < at(EnemyKind::Warden));
@@ -3380,9 +3489,8 @@ mod tests {
 
     /// A quiet mission with the Guardian out at `(x, y)`, ready to attack.
     fn guardian_fight(loadouts: &[Loadout], x: i32, y: i32) -> SimState {
-        let mut s = quiet(loadouts);
-        s.mission.kill_target = 1;
-        s.mission.kills = 1;
+        let mut s = hunt(loadouts);
+        s.frame = GUARDIAN_HUNT_EMERGE;
         s.step(&idle(loadouts.len()));
         let g = s.enemies.iter_mut().find(|e| e.boss.is_some()).unwrap();
         g.pos = FxVec2::from_px(x, y);
@@ -3555,7 +3663,7 @@ mod tests {
     #[test]
     fn guardian_fights_stay_deterministic_under_rollback() {
         let go = |frames: u32| {
-            let mut s = SimState::with_loadouts(9, &mixed(2)).with_kill_target(3);
+            let mut s = SimState::with_loadouts(9, &mixed(2)).with_kind(MissionKind::GuardianHunt);
             for f in 0..frames {
                 for sh in &mut s.ships {
                     sh.hull = sh.hull.max(1000);

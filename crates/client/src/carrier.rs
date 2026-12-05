@@ -20,7 +20,7 @@ use sim::tuning::{
     AFTERBURN_DISTANCE, BASTION_DURATION, BASTION_SHIELD, HEAVY_CHARGE_TICKS, HEAVY_MIN_PCT,
     SCATTER_BOLTS, SHOCKWAVE_PUSH, SHOCKWAVE_RADIUS, TICKS_PER_SEC,
 };
-use sim::{Loadout, MainGun, ShipKind, ShipSheet, Upgrades};
+use sim::{Loadout, MainGun, MissionKind, ShipKind, ShipSheet, Upgrades};
 
 use crate::art::{self, icon_node, ContentImages};
 use crate::codex::CodexScreen;
@@ -219,6 +219,36 @@ const BRIEFING: [Line; 3] = [
         "Grab whatever they drop - the Workshop runs on it.",
     ),
 ];
+
+/// The Pilot's briefing for a Guardian Hunt (TAKOAI-133). Engineer
+/// placeholder lines in the briefing's voice until design/READINESS.md
+/// § Crew dialogue gives its own.
+const HUNT_BRIEFING: [Line; 3] = [
+    line(
+        Crew::Pilot,
+        "serious",
+        "Guardian Hunt. Something big is waking up in a fissure out there.",
+    ),
+    line(
+        Crew::Pilot,
+        "normal",
+        "It comes out a few seconds after we drop in. Watch its wind-ups.",
+    ),
+    line(
+        Crew::Pilot,
+        "excited",
+        "Take it down and it spills a whole pile of loot.",
+    ),
+];
+
+/// The Pilot's briefing at a berth: for the mission last picked at the
+/// Berth (switched with M in the launch panel that follows).
+pub fn pilot_briefing(mission: MissionKind) -> Vec<Line> {
+    match mission {
+        MissionKind::Elimination => BRIEFING.to_vec(),
+        MissionKind::GuardianHunt => HUNT_BRIEFING.to_vec(),
+    }
+}
 
 const GUNNER: CrewScript = CrewScript {
     lines: &[
@@ -887,8 +917,13 @@ pub enum Overlay {
     },
     /// Confirm and launch the battleship in [`SHIPS`]`[index]`, with the
     /// main gun `gun` (switched here, saved with the loadout; the Step 6
-    /// component UI takes this over).
-    Launch { index: usize, gun: MainGun },
+    /// component UI takes this over) on the mission `mission` (Elimination
+    /// or Guardian Hunt, switched here and saved the same way).
+    Launch {
+        index: usize,
+        gun: MainGun,
+        mission: MissionKind,
+    },
     /// The Upgrade Bench's Workshop panel: the selected upgrade row and the
     /// last purchase's feedback.
     Workshop { index: usize, message: String },
@@ -1173,7 +1208,7 @@ pub struct DockedShip {
     pub half: Vec2,
 }
 
-/// A berth's "Next: Elimination" line; it also reads "Selected" for the
+/// A berth's "Next: <mission>" line; it also reads "Selected" for the
 /// ship the save will launch.
 #[derive(Component)]
 struct DockNext {
@@ -1223,6 +1258,8 @@ enum Click {
     Launch,
     /// The launch confirm's main-gun switch (G).
     Gun,
+    /// The launch confirm's mission switch (M).
+    Mission,
     /// A Workshop row: buy the upgrade (E on that row).
     Row(usize),
     /// The HUD's Build button (B).
@@ -2173,19 +2210,34 @@ fn carrier_input(
                 if *index + 1 < lines.len() {
                     *index += 1;
                 } else if let Some(ship) = *launch {
-                    let gun = save.game.as_ref().map(|g| g.main_gun).unwrap_or_default();
-                    next = Some(Overlay::Launch { index: ship, gun });
+                    let (gun, mission) = save
+                        .game
+                        .as_ref()
+                        .map(|g| (g.main_gun, g.mission_kind))
+                        .unwrap_or_default();
+                    next = Some(Overlay::Launch {
+                        index: ship,
+                        gun,
+                        mission,
+                    });
                 } else {
                     next = Some(Overlay::None);
                 }
             }
         }
-        Overlay::Launch { index, gun } => {
+        Overlay::Launch {
+            index,
+            gun,
+            mission,
+        } => {
             if back || leave {
                 next = Some(Overlay::None);
             } else if keys.just_pressed(KeyCode::KeyG) || clicked == Some(Click::Gun) {
                 *gun = switch_gun(save.game.as_mut());
                 // Saved with the loadout, like the ship choice.
+                save.store();
+            } else if keys.just_pressed(KeyCode::KeyM) || clicked == Some(Click::Mission) {
+                *mission = switch_mission(save.game.as_mut());
                 save.store();
             } else if confirm || clicked == Some(Click::Launch) {
                 launch.write(MissionRequest {
@@ -2460,6 +2512,28 @@ pub fn switch_gun(game: Option<&mut SaveGame>) -> MainGun {
     }
 }
 
+/// The Berth's mission switch: the save's mission becomes the other one
+/// (Elimination <-> Guardian Hunt). Returns the new one.
+pub fn switch_mission(game: Option<&mut SaveGame>) -> MissionKind {
+    match game {
+        Some(game) => {
+            game.mission_kind = game.mission_kind.next();
+            game.mission_kind
+        }
+        None => MissionKind::default(),
+    }
+}
+
+/// The launch panel's mission line: what wins the picked mission.
+pub fn mission_brief(mission: MissionKind, kill_target: u32) -> String {
+    match mission {
+        MissionKind::Elimination => {
+            format!("Elimination: {kill_target} kills clears it")
+        }
+        MissionKind::GuardianHunt => "Guardian Hunt: destroy the Fissure Guardian".to_string(),
+    }
+}
+
 /// Using `hotspot` from the deck: [`interact_with`] for the Carrier's own
 /// panels, and the Sample Analyzer opens the full-screen Codex (no panel),
 /// which pauses the Carrier until it is closed.
@@ -2483,6 +2557,7 @@ fn use_hotspot(
 /// Codex is its own screen ([`use_hotspot`]).
 pub fn interact_with(hotspot: Hotspot, game: Option<&mut SaveGame>, overlay: &mut Overlay) {
     let last = game.as_ref().map(|g| g.last_result).unwrap_or_default();
+    let mission = game.as_ref().map(|g| g.mission_kind).unwrap_or_default();
     *overlay = match hotspot {
         Hotspot::Crew(crew) => Overlay::Dialogue {
             lines: crew_lines(crew, last),
@@ -2494,7 +2569,7 @@ pub fn interact_with(hotspot: Hotspot, game: Option<&mut SaveGame>, overlay: &mu
                 game.selected_battleship = SHIPS[ship].id.to_string();
             }
             Overlay::Dialogue {
-                lines: crew_lines(Crew::Pilot, last),
+                lines: pilot_briefing(mission),
                 index: 0,
                 launch: Some(ship),
             }
@@ -3131,6 +3206,12 @@ fn show_selected_ship(
         .as_ref()
         .map(|g| ship_index(&g.selected_battleship))
         .unwrap_or(0);
+    let mission = save
+        .game
+        .as_ref()
+        .map(|g| g.mission_kind)
+        .unwrap_or_default()
+        .name();
     for (tf, ship, mut sprite) in &mut ships {
         let chosen = ship.ship == selected;
         let color = if chosen {
@@ -3152,9 +3233,9 @@ fn show_selected_ship(
     for (mut text, berth) in &mut next {
         let name = SHIPS[berth.ship].name;
         let value = if berth.ship == selected {
-            format!("{name} - Selected - Next: Elimination")
+            format!("{name} - Selected - Next: {mission}")
         } else {
-            format!("{name} - Next: Elimination")
+            format!("{name} - Next: {mission}")
         };
         if text.0 != value {
             text.0 = value;
@@ -3367,7 +3448,11 @@ fn sync_overlay(
                     });
                 });
         }
-        Overlay::Launch { index, gun } => {
+        Overlay::Launch {
+            index,
+            gun,
+            mission,
+        } => {
             let ship = &SHIPS[*index];
             commands
                 .spawn((
@@ -3395,10 +3480,7 @@ fn sync_overlay(
                         font(22.0, Color::WHITE),
                     ));
                     p.spawn((
-                        Text::new(format!(
-                            "Elimination: {} kills clears it",
-                            kill_target.for_mission(&game)
-                        )),
+                        Text::new(mission_brief(*mission, kill_target.for_mission(&game))),
                         font(17.0, Color::srgb(0.95, 0.85, 0.45)),
                     ));
                     p.spawn((
@@ -3407,6 +3489,8 @@ fn sync_overlay(
                     ));
                     p.spawn(Node {
                         column_gap: px(10),
+                        row_gap: px(6),
+                        flex_wrap: FlexWrap::Wrap,
                         ..default()
                     })
                     .with_children(|row| {
@@ -3415,6 +3499,11 @@ fn sync_overlay(
                             row,
                             Click::Gun,
                             &format!("[Click / G] Gun: {}", gun_name(*gun)),
+                        );
+                        text_button(
+                            row,
+                            Click::Mission,
+                            &format!("[Click / M] Mission: {}", mission.name()),
                         );
                         text_button(row, Click::Leave, "[Click / X] Back");
                     });
@@ -4901,6 +4990,40 @@ mod tests {
                 }
             }
         }
+        for mission in MissionKind::ALL {
+            for l in pilot_briefing(mission) {
+                let id = format!("core.portraits.{}.{}", l.speaker.key(), l.expression);
+                assert!(manifest.asset(&id).is_ok(), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_berth_switches_and_saves_the_mission_and_briefs_it() {
+        let mut game = SaveGame::default();
+        assert_eq!(game.mission_kind, MissionKind::Elimination);
+        let mut overlay = Overlay::None;
+        interact_with(Hotspot::Berth(0), Some(&mut game), &mut overlay);
+        let Overlay::Dialogue { lines, .. } = &overlay else {
+            panic!("{overlay:?}");
+        };
+        assert!(lines[0].text.starts_with("Elimination"));
+        assert_eq!(switch_mission(Some(&mut game)), MissionKind::GuardianHunt);
+        assert_eq!(game.mission_kind, MissionKind::GuardianHunt);
+        interact_with(Hotspot::Berth(0), Some(&mut game), &mut overlay);
+        let Overlay::Dialogue { lines, .. } = &overlay else {
+            panic!("{overlay:?}");
+        };
+        assert!(lines[0].text.starts_with("Guardian Hunt"));
+        assert_eq!(
+            mission_brief(MissionKind::GuardianHunt, 10),
+            "Guardian Hunt: destroy the Fissure Guardian"
+        );
+        assert_eq!(
+            mission_brief(MissionKind::Elimination, 10),
+            "Elimination: 10 kills clears it"
+        );
+        assert_eq!(switch_mission(Some(&mut game)), MissionKind::Elimination);
     }
 
     #[test]
@@ -4909,7 +5032,7 @@ mod tests {
         assert!(base.contains("Hull 60 "), "{base}");
         assert!(base.contains("Speed 220 px/s"), "{base}");
         assert!(
-            base.contains("Gun: Semi-auto, hold to fire. 4 dmg every 0.35 s, range 220 px"),
+            base.contains("Gun: Semi-auto, hold to fire. 6 dmg every 0.15 s, range 420 px"),
             "{base}"
         );
         assert!(
@@ -4919,7 +5042,7 @@ mod tests {
         // Either ship carries either gun; the card follows the gun.
         let heavy = ship_card(&SHIPS[1], Upgrades::default(), MainGun::Heavy);
         assert!(
-            heavy.contains("Gun: Heavy, hold to charge, release to fire. 4-14 dmg over 1 s, full charge pierces, range 240 px"),
+            heavy.contains("Gun: Heavy, hold to charge, release to fire. 12-40 dmg over 1 s, full charge pierces, range 520 px"),
             "{heavy}"
         );
         let up = Upgrades {
@@ -4931,7 +5054,7 @@ mod tests {
         let kite = ship_card(&SHIPS[0], up, MainGun::SemiAuto);
         assert!(kite.contains("Hull 75 (+15)"), "{kite}");
         assert!(kite.contains("Speed 286 (+66) px/s"), "{kite}");
-        assert!(kite.contains("5 (+1) dmg every"), "{kite}");
+        assert!(kite.contains("7 (+1) dmg every"), "{kite}");
         let bulwark = ship_card(&SHIPS[1], up, MainGun::SemiAuto);
         assert!(bulwark.contains("Hull 175 (+35)"), "{bulwark}");
         assert!(bulwark.contains("Shockwave: 18 (+3) dmg"), "{bulwark}");
@@ -4945,10 +5068,10 @@ mod tests {
             MainGun::SemiAuto,
         );
         assert_eq!(p.len(), 2);
-        assert!(p[0].contains("gun 4 -> 5"), "{p:?}");
-        assert!(p[1].contains("gun 4 -> 5"), "{p:?}");
+        assert!(p[0].contains("gun 6 -> 7"), "{p:?}");
+        assert!(p[1].contains("gun 6 -> 7"), "{p:?}");
         let p = upgrade_preview(Upgrade::WeaponTuning, Upgrades::default(), MainGun::Heavy);
-        assert!(p[1].contains("gun 14 -> 17"), "{p:?}");
+        assert!(p[1].contains("gun 40 -> 50"), "{p:?}");
         let maxed = Upgrades {
             hull: 2,
             ..Default::default()
