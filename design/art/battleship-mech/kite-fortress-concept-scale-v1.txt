@@ -1,0 +1,1 @@
+Assembled from the whole transparent generated facing drawings alongside the existing Pilot idle image when present; no additional image generation. Facing order: s, se, e, ne, n.

@@ -1,0 +1,7 @@
+Exploratory direction: armored Kite walking fortress
+
+The sheets show five authored idle views in order S, SE, E, NE, N. The eight-direction preview adds NW, W, SW by mirroring NE, E, SE. The Pilot is the existing carrier S idle; the scale comparison is approximate. The independently generated views retain the main palette and armor family but panel shapes, proportions, and the back-view thruster arrangement vary; unify these before production. The NE view reads as a three-quarter back study rather than a validated game-ready facing. The illustrated battle scene uses invented terrain and enemy designs and does not represent the actual battle background or exact gameplay scale.
+
+A production follow-up needs an idle plus walk_1 through walk_4 for each of S, SE, E, NE and N, mirrored SW/W/NW, firing poses and thruster/dash effects. Check stable proportions, ground line, intact margins and readability against actual enemies and the runtime nebula at battle size.
+
+Current battle assumptions to revisit: crates/client/src/render.rs heading() and draw_sprites rotate one ship sprite continuously toward aim, or toward dash velocity during Afterburn; draw_ship_fx uses a velocity-based dash line, centered shield and shockwave rings, an aim line from the hull, and hull-bar placement based on ship radius. A directional upright mech requires reviewing facing selection, attachment points, scale/footprint and effect placement. This is an art observation, not an implementation decision.
