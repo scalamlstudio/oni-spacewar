@@ -2,6 +2,15 @@
 
 _Running log of what's decided and what's built. Newest entries on top._
 
+## 2026-12-06 — Art problems are fixed by Art, never by engineering (TAKOAI-132)
+
+- Wei's rule after three cases where an art fault was handed to
+  engineering (TAKOAI-79 ears, TAKOAI-130 legs, the TAKOAI-138/139 SE/SW
+  walk): the owner of a fix is whoever owns the faulty part, art defects go
+  to Art, and a blocked Art task is unblocked rather than reassigned.
+- Written into `design/ART_GUIDELINES.md` § Who fixes art, the project
+  rules, and the Mika, Art and Engineer agent instructions.
+
 ## 2026-12-06 — Berth = loadout, Command Console = missions (TAKOAI-134)
 
 - Wei's Playtest #2b feedback: a battleship's Berth only opens that ship's

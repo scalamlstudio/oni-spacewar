@@ -3,6 +3,33 @@
 These rules are binding for every future Art and Engineer issue that creates,
 imports or displays Oni Spacewar art.
 
+## Who fixes art
+
+Wei's rule (2026-12-06, after the TAKOAI-79 ears, TAKOAI-130 legs and
+TAKOAI-138 SE/SW walk): **a problem in the art is fixed by Art, never by
+engineering.** This applies when planning work, when splitting issues and
+when someone is blocked.
+
+- **Name the owner by what is wrong, not by who is free.** If the fault is
+  in the drawn pixels (a pose, a leg, an ear, proportions, two frames that
+  look alike), the fix is a redrawn source sheet from Art. If it is in code
+  (which row or frame plays, mirroring, timing, placement the code
+  computes), the fix is the Engineer's.
+- **Engineering does not patch art.** No scripts that build, assemble or
+  repaint frames; no reusing, swapping or mirroring frames to hide a bad
+  one; no per-frame offsets, scales or playback tricks to mask a drawing
+  fault. The Engineer may diagnose, import Art's merged sheet as-is
+  (§ Animation frames) and fix real code bugs.
+- **When Art is blocked, unblock Art.** A failed commit or push, missing
+  access, an image generator that can't get the pose, or missing
+  references are blockers to remove. The work stays with Art. If Art
+  can't produce it at all, Wei chooses what happens next. It never moves
+  to engineering quietly.
+- **Every issue that touches visuals says who does what.** It names the
+  Art part (drawings) and the Engineer part (import, code), and for
+  diagnosis issues it lists both possible verdicts. A fix issue goes to
+  whoever owns the faulty part.
+
 ## Characters
 
 Characters must come from the concept crew in
