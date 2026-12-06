@@ -31,12 +31,19 @@ pub struct SaveGame {
     pub resources: BTreeMap<String, u32>,
     pub purchased_upgrades: BTreeSet<String>,
     pub selected_battleship: String,
-    /// The main gun the next mission launches with, chosen at the Berth
-    /// (design/BATTLE.md B8). Older saves default to the semi-auto.
+    /// The single main gun saves had before equipment was kept per ship
+    /// (TAKOAI-134). Only read by [`migrate`], which gives it to every ship
+    /// without its own entry in `equipment`; kept so older builds can still
+    /// read the save. Older saves default to the semi-auto.
     #[serde(default)]
     pub main_gun: sim::MainGun,
-    /// The mission the next launch flies, picked at the Berth (decision B5:
-    /// Elimination or Guardian Hunt). Older saves default to Elimination.
+    /// Each battleship's equipment by ship ID, changed at its Berth
+    /// (TAKOAI-134). A ship without an entry flies the defaults.
+    #[serde(default)]
+    pub equipment: BTreeMap<String, Equipment>,
+    /// The mission the next launch flies, picked at the Command Console
+    /// (decision B5: Elimination or Guardian Hunt). Older saves default to
+    /// Elimination.
     #[serde(default)]
     pub mission_kind: sim::MissionKind,
     /// Missions played (also seeds the next mission).
@@ -50,6 +57,16 @@ pub struct SaveGame {
     /// (version 5)). Checked on load; see [`migrate`].
     #[serde(default)]
     pub carrier: Carrier,
+}
+
+/// What one battleship carries, changed at its Berth's loadout screen and
+/// launched through `sim::Loadout`, so every peer flies the same ship.
+/// Module slots (TAKOAI-122) go here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Equipment {
+    /// The main gun (design/BATTLE.md B8).
+    #[serde(default)]
+    pub main_gun: sim::MainGun,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +116,9 @@ impl Default for SaveGame {
             purchased_upgrades: BTreeSet::new(),
             selected_battleship: crate::mission::KITE_ID.to_string(),
             main_gun: sim::MainGun::SemiAuto,
+            equipment: [crate::mission::KITE_ID, crate::mission::BULWARK_ID]
+                .map(|id| (id.to_string(), Equipment::default()))
+                .into(),
             mission_kind: sim::MissionKind::Elimination,
             mission_count: 0,
             last_result: LastResult::None,
@@ -113,6 +133,16 @@ impl Default for SaveGame {
 pub const SALVAGE_BONUS_PCT: u32 = 25;
 
 impl SaveGame {
+    /// The equipment battleship `ship_id` launches with.
+    pub fn equipment_of(&self, ship_id: &str) -> Equipment {
+        self.equipment.get(ship_id).copied().unwrap_or_default()
+    }
+
+    /// Battleship `ship_id`'s equipment, to change at its Berth.
+    pub fn equipment_mut(&mut self, ship_id: &str) -> &mut Equipment {
+        self.equipment.entry(ship_id.to_string()).or_default()
+    }
+
     /// A new game at [`RELEASE_STARTING_RESOURCES`], for tests whose
     /// arithmetic assumes the release start.
     #[cfg(test)]
@@ -309,6 +339,13 @@ pub fn migrate(
     if save.version <= LAST_REV1_VERSION {
         save.carrier = Carrier::starting();
     }
+    // Saves from before per-ship equipment (TAKOAI-134) had one gun for
+    // every ship: each ship keeps it.
+    for id in [crate::mission::KITE_ID, crate::mission::BULWARK_ID] {
+        save.equipment.entry(id.to_string()).or_insert(Equipment {
+            main_gun: save.main_gun,
+        });
+    }
     save.version = SAVE_VERSION;
     save.carrier.normalize();
     if let Err(e) = save.carrier.validate() {
@@ -475,6 +512,33 @@ mod tests {
         assert_eq!(save.last_result, LastResult::None);
         assert_eq!(save.missions_won, 0);
         assert!(save.purchased_upgrades.contains("weapon_tuning_1"));
+        let _ = fs::remove_file(path);
+    }
+
+    /// TAKOAI-134: a save from before per-ship equipment gives its one
+    /// gun to every ship; changing one ship's gun leaves the other's.
+    #[test]
+    fn the_old_single_gun_migrates_to_every_ship() {
+        let path = temp_file("single-gun");
+        let old = r#"{"version":5,"credits":0,"resources":{},
+            "purchased_upgrades":[],"selected_battleship":"kite",
+            "main_gun":"Heavy","mission_count":0}"#;
+        fs::write(&path, old).unwrap();
+        let mut save = load(&path).unwrap();
+        for id in [crate::mission::KITE_ID, crate::mission::BULWARK_ID] {
+            assert_eq!(save.equipment_of(id).main_gun, sim::MainGun::Heavy, "{id}");
+        }
+        save.equipment_mut(crate::mission::KITE_ID).main_gun = sim::MainGun::SemiAuto;
+        store(&path, &save).unwrap();
+        let save = load(&path).unwrap();
+        assert_eq!(
+            save.equipment_of(crate::mission::KITE_ID).main_gun,
+            sim::MainGun::SemiAuto
+        );
+        assert_eq!(
+            save.equipment_of(crate::mission::BULWARK_ID).main_gun,
+            sim::MainGun::Heavy
+        );
         let _ = fs::remove_file(path);
     }
 

@@ -2,6 +2,21 @@
 
 _Running log of what's decided and what's built. Newest entries on top._
 
+## 2026-12-06 — Berth = loadout, Command Console = missions (TAKOAI-134)
+
+- Wei's Playtest #2b feedback: a battleship's Berth only opens that ship's
+  loadout (main gun today, components later) and never launches. Picking the
+  mission and the ship and launching moved to the Command Console on the
+  Bridge. Equipment is now saved per ship.
+- Lands the unmerged TAKOAI-130 work on top of TAKOAI-131/133: the redrawn
+  Pilot walk frames, the whole-drawing rule in ART_GUIDELINES.md
+  § Animation frames, and the populated Elimination start (dormant groups).
+  The populated start is Elimination only; Guardian Hunt stays a clean boss
+  fight. Kill targets keep the TAKOAI-133 rule (10, cap 50).
+- Pilot walk smoothed against a CC0 8-direction reference: slower cadence
+  (0.6 s cycle), no idle flash on a one-frame pause, facing hysteresis near
+  diagonals. Four drawn frames per facing stay for now.
+
 ## 2026-12-05 — Playtest #2b: separate missions, 10-kill Elimination, gun tuning (TAKOAI-133)
 
 - Wei decided Elimination and the Fissure Guardian are two separate missions

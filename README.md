@@ -4,7 +4,8 @@ A Rust/Bevy game: manage a modular carrier ship and its Oni crew
 (Oxygen Not Included-style base building), then take a battleship out on
 Warframe-style missions with twin-stick battleship combat.
 
-The First Playable Demo is in: Title → Carrier → Dock → Battle (Elimination)
+The First Playable Demo is in: Title → Carrier → Berth loadout → Command
+Console → Battle (Elimination or Guardian Hunt)
 → Result → Carrier → Workshop upgrades → go again. It is a Cargo workspace
 under [`crates/`](crates/), separate from the design docs — see
 [`ARCHITECTURE.md`](ARCHITECTURE.md).
@@ -13,9 +14,16 @@ under [`crates/`](crates/), separate from the design docs — see
 
  - `cargo run --release --bin oni-spacewar` — the demo (Title screen → New Game / Continue)
    - Carrier: left-click the floor to walk there (WASD / arrows also walk),
-     left-click a crew member, the Upgrade Bench or a docked battleship to
-     walk up and use it (or walk up and press E), mouse wheel zoom; board a
-     battleship at its berth, then launch
+     left-click a crew member, a station or a docked battleship to walk up
+     and use it (or walk up and press E), mouse wheel zoom
+   - Berth (click a docked battleship): that ship's loadout. G (or click
+     "Gun") switches its main gun between Semi-auto and Heavy; each ship
+     keeps its own. Skills show read-only; module slots come later. The
+     Berth never launches
+   - Command Console (on the Bridge, where a new game starts): the mission
+     screen. M or click picks Elimination / Guardian Hunt, 1 / 2, A / D or
+     click picks the battleship (its loadout shows read-only), E "Launch
+     prep" runs the Pilot's briefing, and E on its last line launches
    - Building: B (or the HUD's Build button) opens Build mode: pick a room
      or an item from Rooms / Stations / Furniture / Decor, then left-click
      to start building it (the ghost says why not); Move and Remove (full
@@ -23,17 +31,17 @@ under [`crates/`](crates/), separate from the design docs — see
      right click / Esc drops the pick, Esc / B again leaves
    - Battle: WASD to move, the mouse aims, hold left click to fire
      (semi-auto) or hold and release to fire a charged shot (heavy),
-     1 / 2 skills, Esc pause; pick the gun at the Berth's launch panel
-     (G or click "Gun");
-     destroy 100 enemies (they come in packs; Spitters glow and
+     1 / 2 skills, Esc pause;
+     Elimination: groups of enemies wait around the start and wake when you
+     come near or a fight breaks out beside them; destroy 10 enemies (they come in packs; Spitters glow and
      show an aim line before they fire; as kills rise, Lancers draw a
      charge line, Bloaters burst a second after they die or touch you,
      Broods release Swarmers and Wardens shield nearby monsters; later
      some packs are led by a named elite with an affix, and it drops
-     extra loot under a light beam) and fly over loot to collect it; at
-     the kill target the fissures go quiet and the Fissure Guardian comes
-     out: fly through the gaps in its shot rings and off its charge line,
-     and the mission is won when it dies
+     extra loot under a light beam) and fly over loot to collect it.
+     Guardian Hunt: the Fissure Guardian comes out a few seconds in: fly
+     through the gaps in its shot rings and off its charge line, and the
+     mission is won when it dies
    - Save: `~/Library/Application Support/oni-spacewar/save.json` (macOS),
      `%APPDATA%\oni-spacewar\save.json` (Windows); `ONI_SAVE_DIR` overrides
  - `cargo run --release --bin oni-spacewar -- --autoplay --missions 2` — scripted demo run (QA)

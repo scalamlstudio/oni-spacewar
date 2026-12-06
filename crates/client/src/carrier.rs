@@ -55,8 +55,20 @@ const CAMERA_MARGIN: f32 = 2.0 * TILE;
 /// Revision 3 tile (TAKOAI-94: characters smaller than a tile); Art draws
 /// it at 112 px at 2× (design/READINESS.md § Carrier › Art spec).
 pub const CHARACTER_H: f32 = 56.0;
-/// Pilot walk cycle: a new frame every this many px walked.
-const STRIDE: f32 = 12.0;
+/// Pilot walk cycle: a new frame every this many px walked. Four frames
+/// (contact, passing, opposite contact, opposite passing) make one
+/// 96 px cycle, 0.6 s at `WALK_SPEED`: about the cadence of the 8-frame
+/// reference cycle in `assets/reference/` (TAKOAI-134). At 12 px the legs
+/// cycled in 0.3 s, twice a natural cadence, which read as a stutter.
+const STRIDE: f32 = 24.0;
+/// The Pilot shows idle only after standing still this long (s), so a
+/// single frame without movement (a waypoint reached, a drag retarget)
+/// doesn't flash the idle pose and restart the cycle (TAKOAI-134).
+const STOP_GRACE: f32 = 0.1;
+/// Facing hysteresis (radians): the Pilot only turns to a new 8-way facing
+/// once the movement is this far past the boundary between two facings, so
+/// a path or drag near a diagonal doesn't flip the art every frame.
+const FACING_HYSTERESIS: f32 = 0.17;
 /// Walk-cycle frames after the idle one, per drawn direction.
 const PILOT_WALK: [&str; 4] = ["walk_1", "walk_2", "walk_3", "walk_4"];
 /// Rooms under construction wear this tileable overlay; station front
@@ -241,8 +253,8 @@ const HUNT_BRIEFING: [Line; 3] = [
     ),
 ];
 
-/// The Pilot's briefing at a berth: for the mission last picked at the
-/// Berth (switched with M in the launch panel that follows).
+/// The Pilot's briefing after Launch prep at the Command Console, for the
+/// mission picked there.
 pub fn pilot_briefing(mission: MissionKind) -> Vec<Line> {
     match mission {
         MissionKind::Elimination => BRIEFING.to_vec(),
@@ -457,8 +469,13 @@ pub fn ship_card(ship: &ShipInfo, upgrades: Upgrades, gun: MainGun) -> String {
     )
 }
 
-/// What buying the next level of `upgrade` changes, one line per battleship.
-pub fn upgrade_preview(upgrade: Upgrade, current: Upgrades, gun: MainGun) -> Vec<String> {
+/// What buying the next level of `upgrade` changes, one line per battleship,
+/// each with its own main gun (`guns[i]` for [`SHIPS`]`[i]`).
+pub fn upgrade_preview(
+    upgrade: Upgrade,
+    current: Upgrades,
+    guns: [MainGun; SHIPS.len()],
+) -> Vec<String> {
     let mut next = current;
     let slot = match upgrade {
         Upgrade::HullPlating => &mut next.hull,
@@ -471,7 +488,8 @@ pub fn upgrade_preview(upgrade: Upgrade, current: Upgrades, gun: MainGun) -> Vec
     *slot += 1;
     SHIPS
         .iter()
-        .map(|ship| {
+        .zip(guns)
+        .map(|(ship, gun)| {
             let (a, b) = (sheet(ship.kind, current, gun), sheet(ship.kind, next, gun));
             let change = match upgrade {
                 Upgrade::HullPlating => format!("hull {} -> {}", a.hull, b.hull),
@@ -505,6 +523,10 @@ pub fn ship_index(id: &str) -> usize {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hotspot {
     Crew(Crew),
+    /// The Command Console on the Bridge: the mission station (TAKOAI-130,
+    /// TAKOAI-134). Pick a mission and a battleship, then the briefing and
+    /// launch.
+    CommandConsole,
     /// The Upgrade Bench: the Workshop upgrades.
     UpgradeBench,
     /// The Sample Analyzer: the Codex station (TAKOAI-129).
@@ -517,9 +539,10 @@ impl Hotspot {
     fn verb(self) -> String {
         match self {
             Hotspot::Crew(_) => "Talk".into(),
+            Hotspot::CommandConsole => "Missions".into(),
             Hotspot::UpgradeBench => "Use".into(),
             Hotspot::SampleAnalyzer => "Codex".into(),
-            Hotspot::Berth(i) => format!("Board {}", SHIPS[i].name),
+            Hotspot::Berth(i) => format!("{} loadout", SHIPS[i].name),
         }
     }
 }
@@ -593,6 +616,7 @@ pub fn hotspots(carrier: &Carrier) -> Vec<(Hotspot, Vec2)> {
 /// The hotspot a station is, if using it does something.
 fn station_hotspot(item: &Item) -> Option<Hotspot> {
     match item.id {
+        ItemId::CommandConsole => Some(Hotspot::CommandConsole),
         ItemId::UpgradeBench => Some(Hotspot::UpgradeBench),
         ItemId::SampleAnalyzer => Some(Hotspot::SampleAnalyzer),
         ItemId::Berth => Some(Hotspot::Berth(ship_index(item.ship.as_deref()?))),
@@ -908,22 +932,23 @@ pub fn cost_text(c: Cost) -> String {
 pub enum Overlay {
     #[default]
     None,
-    /// Dialogue lines; a briefing (`launch` = the boarded ship) continues
-    /// into the launch panel.
+    /// Dialogue lines; a briefing (`launch` = the chosen ship) launches
+    /// the mission after its last line.
     Dialogue {
         lines: Vec<Line>,
         index: usize,
         launch: Option<usize>,
     },
-    /// Confirm and launch the battleship in [`SHIPS`]`[index]`, with the
-    /// main gun `gun` (switched here, saved with the loadout; the Step 6
-    /// component UI takes this over) on the mission `mission` (Elimination
-    /// or Guardian Hunt, switched here and saved the same way).
-    Launch {
-        index: usize,
-        gun: MainGun,
-        mission: MissionKind,
-    },
+    /// The Command Console's mission screen (TAKOAI-134): the mission
+    /// `mission` (Elimination or Guardian Hunt) and the battleship
+    /// [`SHIPS`]`[ship]` to fly it, its loadout shown read-only. Launch
+    /// prep saves both and runs the Pilot's briefing, which launches.
+    Missions { ship: usize, mission: MissionKind },
+    /// A Berth's loadout screen (TAKOAI-134): the battleship
+    /// [`SHIPS`]`[index]` and its equipment, today the main gun `gun`
+    /// (switched here and saved for that ship). Skills are shown
+    /// read-only; module slots (TAKOAI-122) go here. It never launches.
+    Loadout { index: usize, gun: MainGun },
     /// The Upgrade Bench's Workshop panel: the selected upgrade row and the
     /// last purchase's feedback.
     Workshop { index: usize, message: String },
@@ -1139,6 +1164,27 @@ impl Facing {
         Some(Self::BY_ANGLE[octant.rem_euclid(8) as usize])
     }
 
+    /// The facing for a movement `d` (grid px, y south) when the Pilot
+    /// faces `self` now: `self` is kept while `d` is within half an octant
+    /// plus [`FACING_HYSTERESIS`] of it, else [`Facing::of`].
+    pub fn turned(self, d: Vec2) -> Option<Facing> {
+        let next = Self::of(d)?;
+        if next == self {
+            return Some(self);
+        }
+        let i = Self::BY_ANGLE.iter().position(|f| *f == self).unwrap_or(0);
+        let current = i as f32 * std::f32::consts::FRAC_PI_4;
+        let mut off = (d.y.atan2(d.x) - current).abs() % std::f32::consts::TAU;
+        if off > std::f32::consts::PI {
+            off = std::f32::consts::TAU - off;
+        }
+        if off <= std::f32::consts::FRAC_PI_8 + FACING_HYSTERESIS {
+            Some(self)
+        } else {
+            Some(next)
+        }
+    }
+
     /// The drawn direction's ID part and whether to mirror it.
     pub fn art(self) -> (&'static str, bool) {
         match self {
@@ -1161,6 +1207,8 @@ pub(crate) struct Pilot {
     walked: f32,
     last: Option<Vec2>,
     pub facing: Facing,
+    /// Seconds stood still (see [`STOP_GRACE`]).
+    still: f32,
 }
 
 #[derive(Component)]
@@ -1254,12 +1302,15 @@ enum Click {
     Next,
     /// Leave / Back / Close (X; Esc in Build mode).
     Leave,
-    /// The launch confirm's Launch (E).
+    /// The mission screen's Launch prep (E).
     Launch,
-    /// The launch confirm's main-gun switch (G).
+    /// The loadout screen's main-gun switch (G).
     Gun,
-    /// The launch confirm's mission switch (M).
-    Mission,
+    /// The mission screen: pick the mission [`MissionKind::ALL`]`[n]` (M
+    /// cycles).
+    Mission(usize),
+    /// The mission screen: pick the battleship [`SHIPS`]`[n]` (1-9, A / D).
+    Pick(usize),
     /// A Workshop row: buy the upgrade (E on that row).
     Row(usize),
     /// The HUD's Build button (B).
@@ -2121,7 +2172,7 @@ fn carrier_input(
     mut overlay: ResMut<Overlay>,
     mut order: ResMut<WalkOrder>,
     mut pilot: Query<&mut Transform, With<Pilot>>,
-    mut launch: MessageWriter<MissionRequest>,
+    mut requests: MessageWriter<MissionRequest>,
 ) {
     if pause.open {
         return;
@@ -2210,39 +2261,50 @@ fn carrier_input(
                 if *index + 1 < lines.len() {
                     *index += 1;
                 } else if let Some(ship) = *launch {
-                    let (gun, mission) = save
-                        .game
-                        .as_ref()
-                        .map(|g| (g.main_gun, g.mission_kind))
-                        .unwrap_or_default();
-                    next = Some(Overlay::Launch {
-                        index: ship,
-                        gun,
-                        mission,
+                    requests.write(MissionRequest {
+                        battleship_id: SHIPS[ship].id.to_string(),
                     });
                 } else {
                     next = Some(Overlay::None);
                 }
             }
         }
-        Overlay::Launch {
-            index,
-            gun,
-            mission,
-        } => {
+        Overlay::Missions { ship, mission } => {
+            let n = SHIPS.len();
+            let left = keys.any_just_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]);
+            let right = keys.any_just_pressed([KeyCode::KeyD, KeyCode::ArrowRight]);
+            let pick = match clicked {
+                Some(Click::Pick(i)) => Some(i),
+                _ => digit,
+            }
+            .filter(|&i| i < n);
+            let picked_mission = match clicked {
+                Some(Click::Mission(i)) => MissionKind::ALL.get(i).copied(),
+                _ if keys.just_pressed(KeyCode::KeyM) => Some(mission.next()),
+                _ => None,
+            };
+            if back || leave {
+                next = Some(Overlay::None);
+            } else if let Some(m) = picked_mission {
+                *mission = m;
+            } else if let Some(i) = pick {
+                *ship = i;
+            } else if left {
+                *ship = (*ship + n - 1) % n;
+            } else if right {
+                *ship = (*ship + 1) % n;
+            } else if confirm || clicked == Some(Click::Launch) {
+                next = Some(launch_prep(*ship, *mission, save.game.as_mut()));
+                // The picks are saved for the next visit, like a purchase.
+                save.store();
+            }
+        }
+        Overlay::Loadout { index, gun } => {
             if back || leave {
                 next = Some(Overlay::None);
             } else if keys.just_pressed(KeyCode::KeyG) || clicked == Some(Click::Gun) {
-                *gun = switch_gun(save.game.as_mut());
-                // Saved with the loadout, like the ship choice.
+                *gun = switch_gun(save.game.as_mut(), *index);
                 save.store();
-            } else if keys.just_pressed(KeyCode::KeyM) || clicked == Some(Click::Mission) {
-                *mission = switch_mission(save.game.as_mut());
-                save.store();
-            } else if confirm || clicked == Some(Click::Launch) {
-                launch.write(MissionRequest {
-                    battleship_id: SHIPS[*index].id.to_string(),
-                });
             }
         }
         Overlay::Workshop { index, message } => {
@@ -2500,37 +2562,30 @@ fn build_click(
     *message = out.message;
 }
 
-/// The Berth's main-gun switch: the save's gun becomes the other one.
-/// Returns the new gun (the default with no save).
-pub fn switch_gun(game: Option<&mut SaveGame>) -> MainGun {
+/// The Berth's main-gun switch: battleship [`SHIPS`]`[ship]`'s saved gun
+/// becomes the other one; the other ships keep theirs. Returns the new gun
+/// (the default with no save).
+pub fn switch_gun(game: Option<&mut SaveGame>, ship: usize) -> MainGun {
     match game {
         Some(game) => {
-            game.main_gun = other_gun(game.main_gun);
-            game.main_gun
+            let e = game.equipment_mut(SHIPS[ship].id);
+            e.main_gun = other_gun(e.main_gun);
+            e.main_gun
         }
         None => MainGun::default(),
     }
 }
 
-/// The Berth's mission switch: the save's mission becomes the other one
-/// (Elimination <-> Guardian Hunt). Returns the new one.
-pub fn switch_mission(game: Option<&mut SaveGame>) -> MissionKind {
-    match game {
-        Some(game) => {
-            game.mission_kind = game.mission_kind.next();
-            game.mission_kind
-        }
-        None => MissionKind::default(),
-    }
+/// The main gun battleship [`SHIPS`]`[ship]` carries in this save.
+pub fn gun_of(game: &SaveGame, ship: usize) -> MainGun {
+    game.equipment_of(SHIPS[ship].id).main_gun
 }
 
-/// The launch panel's mission line: what wins the picked mission.
+/// The mission screen's line for a mission: what wins it.
 pub fn mission_brief(mission: MissionKind, kill_target: u32) -> String {
     match mission {
-        MissionKind::Elimination => {
-            format!("Elimination: {kill_target} kills clears it")
-        }
-        MissionKind::GuardianHunt => "Guardian Hunt: destroy the Fissure Guardian".to_string(),
+        MissionKind::Elimination => format!("{kill_target} kills clears it"),
+        MissionKind::GuardianHunt => "Destroy the Fissure Guardian".to_string(),
     }
 }
 
@@ -2551,32 +2606,48 @@ fn use_hotspot(
     o
 }
 
-/// Using `hotspot`: talk to crew, open the Workshop upgrades at the Upgrade
-/// Bench, or board a docked battleship, which selects it and starts the
-/// briefing before launch. The Sample Analyzer opens no panel here: the
-/// Codex is its own screen ([`use_hotspot`]).
+/// Using `hotspot`: talk to crew, open the mission screen at the Command
+/// Console (on the saved mission and battleship), a docked battleship's
+/// loadout screen at its Berth, or the Workshop upgrades at the Upgrade
+/// Bench. The Sample Analyzer opens no panel here: the Codex is its own
+/// screen ([`use_hotspot`]).
 pub fn interact_with(hotspot: Hotspot, game: Option<&mut SaveGame>, overlay: &mut Overlay) {
     let last = game.as_ref().map(|g| g.last_result).unwrap_or_default();
-    let mission = game.as_ref().map(|g| g.mission_kind).unwrap_or_default();
     *overlay = match hotspot {
         Hotspot::Crew(crew) => Overlay::Dialogue {
             lines: crew_lines(crew, last),
             index: 0,
             launch: None,
         },
-        Hotspot::Berth(ship) => {
-            if let Some(game) = game {
-                game.selected_battleship = SHIPS[ship].id.to_string();
-            }
-            Overlay::Dialogue {
-                lines: pilot_briefing(mission),
-                index: 0,
-                launch: Some(ship),
-            }
-        }
+        Hotspot::CommandConsole => Overlay::Missions {
+            ship: game
+                .as_ref()
+                .map(|g| ship_index(&g.selected_battleship))
+                .unwrap_or(0),
+            mission: game.as_ref().map(|g| g.mission_kind).unwrap_or_default(),
+        },
+        Hotspot::Berth(index) => Overlay::Loadout {
+            index,
+            gun: game.as_ref().map(|g| gun_of(g, index)).unwrap_or_default(),
+        },
         Hotspot::UpgradeBench => Overlay::workshop(0, String::new()),
         Hotspot::SampleAnalyzer => Overlay::None,
     };
+}
+
+/// The mission screen's Launch prep: battleship [`SHIPS`]`[ship]` and
+/// `mission` are saved as the next launch's, and the Pilot's briefing for
+/// it starts; its last line launches.
+pub fn launch_prep(ship: usize, mission: MissionKind, game: Option<&mut SaveGame>) -> Overlay {
+    if let Some(game) = game {
+        game.selected_battleship = SHIPS[ship].id.to_string();
+        game.mission_kind = mission;
+    }
+    Overlay::Dialogue {
+        lines: pilot_briefing(mission),
+        index: 0,
+        launch: Some(ship),
+    }
 }
 
 fn cursor_world(
@@ -3233,13 +3304,35 @@ fn show_selected_ship(
     for (mut text, berth) in &mut next {
         let name = SHIPS[berth.ship].name;
         let value = if berth.ship == selected {
-            format!("{name} - Selected - Next: {mission}")
+            format!("{name} - Selected for {mission} - Loadout")
         } else {
-            format!("{name} - Next: {mission}")
+            format!("{name} - Loadout")
         };
         if text.0 != value {
             text.0 = value;
         }
+    }
+}
+
+/// Advances the Pilot's walk by this frame's movement `d` (grid px) over
+/// `dt` s: the cycle keeps its phase through turns and through a stop
+/// shorter than [`STOP_GRACE`]; the facing turns with hysteresis
+/// ([`Facing::turned`]). Returns whether to draw the walk (not idle).
+fn step_pilot(pilot: &mut Pilot, d: Vec2, dt: f32) -> bool {
+    if d.length() > 0.01 {
+        if pilot.still >= STOP_GRACE {
+            // A fresh start begins on the first contact pose.
+            pilot.walked = 0.0;
+        }
+        pilot.still = 0.0;
+        pilot.walked += d.length();
+        if let Some(facing) = pilot.facing.turned(d) {
+            pilot.facing = facing;
+        }
+        true
+    } else {
+        pilot.still += dt;
+        pilot.still < STOP_GRACE
     }
 }
 
@@ -3259,6 +3352,7 @@ fn pilot_frame(facing: Facing, moving: bool, walked: f32) -> (String, bool) {
 /// WASD alike), snapped to 8 directions; standing keeps the last facing
 /// (§ Walking and interaction › Pilot art).
 fn animate_pilot(
+    time: Res<Time>,
     mut art: ResMut<ContentImages>,
     mut images: ResMut<Assets<Image>>,
     mut pilot: Query<(&mut Pilot, &Transform, &mut Sprite)>,
@@ -3269,15 +3363,7 @@ fn animate_pilot(
     let p = tf.translation.truncate();
     let d = p - pilot.last.unwrap_or(p);
     pilot.last = Some(p);
-    let moving = d.length() > 0.01;
-    if moving {
-        pilot.walked += d.length();
-        if let Some(facing) = Facing::of(grid(d)) {
-            pilot.facing = facing;
-        }
-    } else {
-        pilot.walked = 0.0;
-    }
+    let moving = step_pilot(&mut pilot, grid(d), time.delta_secs());
     let (id, flip) = pilot_frame(pilot.facing, moving, pilot.walked);
     if sprite.flip_x != flip {
         sprite.flip_x = flip;
@@ -3309,9 +3395,10 @@ fn update_prompt(
             // feet (the station fills the space above its use point).
             let pos = match hotspot {
                 Hotspot::Crew(_) => world(at) + Vec2::Y * (CHARACTER_H + 28.0),
-                Hotspot::Berth(_) | Hotspot::UpgradeBench | Hotspot::SampleAnalyzer => {
-                    pilot.translation.truncate() - Vec2::Y * 16.0
-                }
+                Hotspot::CommandConsole
+                | Hotspot::Berth(_)
+                | Hotspot::UpgradeBench
+                | Hotspot::SampleAnalyzer => pilot.translation.truncate() - Vec2::Y * 16.0,
             };
             tf.translation = pos.extend(Z_LABEL + 1.0);
             *vis = Visibility::Visible;
@@ -3377,7 +3464,7 @@ fn sync_overlay(
             let more = if *index + 1 < lines.len() {
                 "[Click / E] Next"
             } else if launch.is_some() {
-                "[Click / E] Launch prep"
+                "[Click / E] Launch"
             } else {
                 "[Click / E] Close"
             };
@@ -3448,11 +3535,113 @@ fn sync_overlay(
                     });
                 });
         }
-        Overlay::Launch {
-            index,
-            gun,
-            mission,
-        } => {
+        Overlay::Missions { ship, mission } => {
+            let chosen = &SHIPS[*ship];
+            let gun = gun_of(&game, *ship);
+            commands
+                .spawn((
+                    ScreenEntity,
+                    OverlayUi,
+                    panel_bg,
+                    border,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(60),
+                        right: px(60),
+                        top: px(84),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(px(14)),
+                        row_gap: px(10),
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        Text::new("Command Console - Missions"),
+                        font(22.0, Color::WHITE),
+                    ));
+                    p.spawn((
+                        Text::new("Mission  [Click / M]"),
+                        font(15.0, Color::srgb(0.7, 0.76, 0.8)),
+                    ));
+                    p.spawn(Node {
+                        column_gap: px(10),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        for (i, m) in MissionKind::ALL.iter().enumerate() {
+                            row.spawn((
+                                Button,
+                                Click::Mission(i),
+                                pick_card(*m == *mission),
+                                Node {
+                                    flex_direction: FlexDirection::Column,
+                                    padding: UiRect::axes(px(10), px(6)),
+                                    border: UiRect::all(px(1)),
+                                    row_gap: px(4),
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|c| {
+                                c.spawn((Text::new(m.name()), font(18.0, Color::WHITE)));
+                                c.spawn((
+                                    Text::new(mission_brief(*m, kill_target.for_mission(&game))),
+                                    font(14.0, Color::srgb(0.95, 0.85, 0.45)),
+                                ));
+                            });
+                        }
+                    });
+                    p.spawn((
+                        Text::new("Battleship  [Click / 1-2 / A D]"),
+                        font(15.0, Color::srgb(0.7, 0.76, 0.8)),
+                    ));
+                    p.spawn(Node {
+                        column_gap: px(10),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        for (i, info) in SHIPS.iter().enumerate() {
+                            row.spawn((
+                                Button,
+                                Click::Pick(i),
+                                pick_card(i == *ship),
+                                Node {
+                                    padding: UiRect::axes(px(12), px(5)),
+                                    border: UiRect::all(px(1)),
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|b| {
+                                b.spawn((
+                                    Text::new(format!("{} {}", i + 1, info.name)),
+                                    font(17.0, Color::WHITE),
+                                ));
+                            });
+                        }
+                    });
+                    p.spawn((
+                        Text::new(format!(
+                            "{} loadout (change it at the {} Berth):",
+                            chosen.name, chosen.name
+                        )),
+                        font(15.0, Color::srgb(0.7, 0.76, 0.8)),
+                    ));
+                    p.spawn((
+                        Text::new(ship_card(chosen, levels, gun)),
+                        font(14.0, Color::srgb(0.82, 0.86, 0.9)),
+                    ));
+                    p.spawn(Node {
+                        column_gap: px(10),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        text_button(row, Click::Launch, "[Click / E] Launch prep");
+                        text_button(row, Click::Leave, "[Click / X] Close");
+                    });
+                });
+        }
+        Overlay::Loadout { index, gun } => {
             let ship = &SHIPS[*index];
             commands
                 .spawn((
@@ -3462,7 +3651,7 @@ fn sync_overlay(
                     border,
                     Node {
                         position_type: PositionType::Absolute,
-                        // Beside the boarded ship, not over it.
+                        // Beside the ship, not over it.
                         left: if *index % 2 == 1 { px(30) } else { auto() },
                         right: if *index % 2 == 0 { px(30) } else { auto() },
                         top: px(100),
@@ -3476,36 +3665,47 @@ fn sync_overlay(
                 ))
                 .with_children(|p| {
                     p.spawn((
-                        Text::new(format!("Launch the {}?", ship.name)),
+                        Text::new(format!("{} - Loadout", ship.name)),
                         font(22.0, Color::WHITE),
-                    ));
-                    p.spawn((
-                        Text::new(mission_brief(*mission, kill_target.for_mission(&game))),
-                        font(17.0, Color::srgb(0.95, 0.85, 0.45)),
                     ));
                     p.spawn((
                         Text::new(ship_card(ship, levels, *gun)),
                         font(14.0, Color::srgb(0.82, 0.86, 0.9)),
                     ));
+                    p.spawn((
+                        Text::new("Main gun"),
+                        font(15.0, Color::srgb(0.7, 0.76, 0.8)),
+                    ));
                     p.spawn(Node {
                         column_gap: px(10),
-                        row_gap: px(6),
-                        flex_wrap: FlexWrap::Wrap,
                         ..default()
                     })
                     .with_children(|row| {
-                        text_button(row, Click::Launch, "[Click / E] Launch");
                         text_button(
                             row,
                             Click::Gun,
                             &format!("[Click / G] Gun: {}", gun_name(*gun)),
                         );
-                        text_button(
-                            row,
-                            Click::Mission,
-                            &format!("[Click / M] Mission: {}", mission.name()),
-                        );
-                        text_button(row, Click::Leave, "[Click / X] Back");
+                    });
+                    p.spawn((
+                        Text::new("Skills 1 / 2 come with the hull (shown above)."),
+                        font(14.0, Color::srgb(0.7, 0.76, 0.8)),
+                    ));
+                    // Placeholder for the module slots (TAKOAI-122).
+                    p.spawn((
+                        Text::new("Module slots: not installed yet"),
+                        font(14.0, Color::srgb(0.5, 0.55, 0.6)),
+                    ));
+                    p.spawn((
+                        Text::new("Launch missions from the Command Console on the Bridge."),
+                        font(14.0, Color::srgb(0.5, 0.9, 1.0)),
+                    ));
+                    p.spawn(Node {
+                        column_gap: px(10),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        text_button(row, Click::Leave, "[Click / X] Close");
                     });
                 });
         }
@@ -3619,7 +3819,7 @@ fn sync_overlay(
                             Text::new(format!(
                                 "{} next level:\n  {}",
                                 upgrade.name(),
-                                upgrade_preview(upgrade, levels, game.main_gun).join("\n  ")
+                                upgrade_preview(upgrade, levels, [0, 1].map(|i| gun_of(&game, i))).join("\n  ")
                             )),
                             font(15.0, Color::srgb(0.82, 0.86, 0.9)),
                         ));
@@ -4043,6 +4243,22 @@ fn spawn_build_ui(
         });
 }
 
+/// A pickable card's colours on the mission screen: lit when chosen.
+fn pick_card(selected: bool) -> (BackgroundColor, BorderColor) {
+    (
+        BackgroundColor(if selected {
+            Color::srgb(0.10, 0.22, 0.28)
+        } else {
+            Color::srgb(0.07, 0.08, 0.10)
+        }),
+        BorderColor::all(if selected {
+            Color::srgb(0.5, 0.9, 1.0)
+        } else {
+            Color::srgb(0.25, 0.3, 0.34)
+        }),
+    )
+}
+
 /// A small bordered button in a Carrier panel.
 fn text_button(p: &mut ChildSpawnerCommands, click: Click, text: &str) {
     sized_button(p, click, text, 15.0);
@@ -4131,6 +4347,64 @@ mod tests {
     }
 
     #[test]
+    fn every_facing_uses_the_full_alternating_stride() {
+        for facing in Facing::BY_ANGLE {
+            let (dir, flip) = facing.art();
+            for phase in 0..8 {
+                let walked = STRIDE * (phase as f32 + 0.5);
+                let id = format!("core.carrier.pilot.{dir}.walk_{}", phase % 4 + 1);
+                assert_eq!(pilot_frame(facing, true, walked), (id, flip));
+            }
+        }
+        assert_eq!(
+            pilot_frame(Facing::W, false, 100.0),
+            ("core.carrier.pilot.e.idle".into(), true)
+        );
+    }
+
+    /// TAKOAI-134: one still frame neither flashes idle nor restarts the
+    /// cycle; a real stop does, and the next start is on walk_1.
+    #[test]
+    fn the_walk_cycle_survives_a_one_frame_pause() {
+        let mut p = Pilot::default();
+        let dt = 1.0 / 60.0;
+        let step = Vec2::new(WALK_SPEED * dt, 0.0);
+        for _ in 0..20 {
+            assert!(step_pilot(&mut p, step, dt));
+        }
+        let walked = p.walked;
+        assert!(step_pilot(&mut p, Vec2::ZERO, dt), "no idle flash");
+        assert!(step_pilot(&mut p, step, dt));
+        assert!(p.walked > walked, "the cycle keeps its phase");
+        for _ in 0..10 {
+            step_pilot(&mut p, Vec2::ZERO, dt);
+        }
+        assert!(!step_pilot(&mut p, Vec2::ZERO, dt), "stopped: idle");
+        assert!(step_pilot(&mut p, step, dt));
+        assert!(p.walked < STRIDE, "a fresh start begins on walk_1");
+        // One cycle is 0.6 s at walking speed.
+        assert!(((4.0 * STRIDE / WALK_SPEED) - 0.6).abs() < 1e-6);
+    }
+
+    /// TAKOAI-134: near the boundary between two facings the Pilot keeps
+    /// the one it has; it turns once clearly past it.
+    #[test]
+    fn facing_turns_with_hysteresis() {
+        let at = |deg: f32| Vec2::from_angle(deg.to_radians());
+        // 25 deg is nearer SE (45) than E (0), but within the hysteresis.
+        assert_eq!(Facing::of(at(25.0)), Some(Facing::SE));
+        assert_eq!(Facing::E.turned(at(25.0)), Some(Facing::E));
+        assert_eq!(Facing::E.turned(at(35.0)), Some(Facing::SE));
+        assert_eq!(Facing::SE.turned(at(25.0)), Some(Facing::SE));
+        assert_eq!(Facing::SE.turned(at(10.0)), Some(Facing::E));
+        // Across the -180/180 seam too.
+        assert_eq!(Facing::W.turned(at(-170.0)), Some(Facing::W));
+        assert_eq!(Facing::W.turned(Vec2::ZERO), None);
+        // A full reversal turns at once.
+        assert_eq!(Facing::E.turned(at(180.0)), Some(Facing::W));
+    }
+
+    #[test]
     fn pilot_faces_8_directions_mirroring_the_west_ones() {
         let cases = [
             ((1.0, 0.0), Facing::E, "e", false),
@@ -4207,7 +4481,11 @@ mod tests {
             at(&spots, Hotspot::SampleAnalyzer),
             Some(Vec2::new(18.0 * TILE, 2.0 * TILE + 24.0))
         );
-        assert_eq!(spots.len(), 7);
+        assert_eq!(
+            at(&spots, Hotspot::CommandConsole),
+            Some(Vec2::new(4.0 * TILE, 2.0 * TILE + 24.0))
+        );
+        assert_eq!(spots.len(), 8);
         // Somewhere the Pilot can stand reaches each with E.
         for &(h, p) in &spots {
             let reachable = (-7..=7).any(|i| {
@@ -4320,8 +4598,12 @@ mod tests {
             clicked_hotspot(&spots, &c, tile_centre((17, 1))),
             Some(Hotspot::SampleAnalyzer)
         );
-        // A station with nothing to use yet, and bare floor.
-        assert_eq!(clicked_hotspot(&spots, &c, tile_centre((3, 1))), None);
+        // The Command Console, the mission station (TAKOAI-134).
+        assert_eq!(
+            clicked_hotspot(&spots, &c, tile_centre((3, 1))),
+            Some(Hotspot::CommandConsole)
+        );
+        // Bare floor.
         assert_eq!(clicked_hotspot(&spots, &c, tile_centre((10, 13))), None);
     }
 
@@ -4410,7 +4692,11 @@ mod tests {
         let console = c.find(ItemId::CommandConsole).unwrap();
         assert_eq!(new_game, Vec2::from(c.items[console].use_point()));
         assert!(layout::can_stand(&rects, new_game.x, new_game.y));
-        assert_eq!(nearest_hotspot(&spots, new_game), None);
+        // A new game starts at the mission station.
+        assert_eq!(
+            nearest_hotspot(&spots, new_game).map(|h| h.0),
+            Some(Hotspot::CommandConsole)
+        );
         for (i, ship) in SHIPS.iter().enumerate() {
             let p = spawn_point(&c, Some(ship.id));
             assert!(layout::can_stand(&rects, p.x, p.y), "{}", ship.id);
@@ -4814,7 +5100,7 @@ mod tests {
         world.run_system_once(sync_layout).unwrap();
 
         let scene = world.resource::<CarrierScene>();
-        assert_eq!(scene.hotspots.len(), 7);
+        assert_eq!(scene.hotspots.len(), 8);
         assert!(!scene.walkable.is_empty());
         let items = Carrier::starting().items.len();
         let mut sprites = world.query::<(&ItemSprite, &Sprite)>();
@@ -4915,32 +5201,86 @@ mod tests {
         assert!(bulwark.contains("CD 7.65 s"), "{bulwark}");
     }
 
+    /// TAKOAI-134: the Berth only changes its own ship's gun, and that gun
+    /// reaches the sim through the loadout when the ship is flown.
     #[test]
-    fn the_berth_switches_the_saved_gun() {
+    fn the_berth_switches_its_own_ships_gun() {
         let mut game = SaveGame::default();
-        assert_eq!(game.main_gun, MainGun::SemiAuto);
-        assert_eq!(switch_gun(Some(&mut game)), MainGun::Heavy);
-        assert_eq!(game.main_gun, MainGun::Heavy);
-        // It reaches the sim through the loadout.
-        let config = crate::mission::config_from_save(&game, Some(1));
-        let sim = crate::mission::launch_sim(&config);
-        assert_eq!(sim.ships[0].stats.gun, MainGun::Heavy);
-        assert_eq!(switch_gun(Some(&mut game)), MainGun::SemiAuto);
+        assert_eq!(gun_of(&game, 0), MainGun::SemiAuto);
+        assert_eq!(switch_gun(Some(&mut game), 1), MainGun::Heavy);
+        assert_eq!(
+            (gun_of(&game, 0), gun_of(&game, 1)),
+            (MainGun::SemiAuto, MainGun::Heavy)
+        );
+        let flown = |game: &SaveGame| {
+            let config = crate::mission::config_from_save(game, Some(1));
+            crate::mission::launch_sim(&config).ships[0].stats.gun
+        };
+        assert_eq!(flown(&game), MainGun::SemiAuto, "the Kite is selected");
+        game.selected_battleship = "bulwark".into();
+        assert_eq!(flown(&game), MainGun::Heavy);
+        assert_eq!(switch_gun(Some(&mut game), 1), MainGun::SemiAuto);
     }
 
+    /// TAKOAI-134: a Berth opens its ship's loadout and never launches or
+    /// changes the selected ship.
     #[test]
-    fn boarding_a_ship_selects_it_and_briefs_before_launch() {
+    fn a_berth_opens_its_ships_loadout() {
         let mut game = SaveGame::default();
+        game.equipment_mut("bulwark").main_gun = MainGun::Heavy;
         let mut overlay = Overlay::None;
         interact_with(Hotspot::Berth(1), Some(&mut game), &mut overlay);
-        assert_eq!(game.selected_battleship, "bulwark");
-        assert!(matches!(
+        assert_eq!(game.selected_battleship, "kite");
+        assert_eq!(
             overlay,
-            Overlay::Dialogue {
-                launch: Some(1),
-                ..
+            Overlay::Loadout {
+                index: 1,
+                gun: MainGun::Heavy
             }
-        ));
+        );
+        assert_eq!(Hotspot::Berth(1).verb(), "Bulwark loadout");
+    }
+
+    /// TAKOAI-134: the Command Console opens the mission screen on the
+    /// saved picks; Launch prep saves the ship and mission and starts the
+    /// Pilot's briefing for it, whose last line launches.
+    #[test]
+    fn the_command_console_is_the_mission_station() {
+        let mut game = SaveGame {
+            selected_battleship: "bulwark".into(),
+            ..SaveGame::default()
+        };
+        let mut overlay = Overlay::None;
+        interact_with(Hotspot::CommandConsole, Some(&mut game), &mut overlay);
+        assert_eq!(
+            overlay,
+            Overlay::Missions {
+                ship: 1,
+                mission: MissionKind::Elimination
+            }
+        );
+        assert_eq!(Hotspot::CommandConsole.verb(), "Missions");
+        let overlay = launch_prep(0, MissionKind::GuardianHunt, Some(&mut game));
+        assert_eq!(game.selected_battleship, "kite");
+        assert_eq!(game.mission_kind, MissionKind::GuardianHunt);
+        let Overlay::Dialogue {
+            lines,
+            index: 0,
+            launch: Some(0),
+        } = &overlay
+        else {
+            panic!("{overlay:?}");
+        };
+        assert!(lines[0].text.starts_with("Guardian Hunt"));
+        let overlay = launch_prep(1, MissionKind::Elimination, Some(&mut game));
+        let Overlay::Dialogue { lines, .. } = &overlay else {
+            panic!("{overlay:?}");
+        };
+        assert!(lines[0].text.starts_with("Elimination"));
+        assert_eq!(
+            crate::mission::config_from_save(&game, None).mission_type,
+            MissionKind::Elimination
+        );
     }
 
     #[test]
@@ -4999,31 +5339,15 @@ mod tests {
     }
 
     #[test]
-    fn the_berth_switches_and_saves_the_mission_and_briefs_it() {
-        let mut game = SaveGame::default();
-        assert_eq!(game.mission_kind, MissionKind::Elimination);
-        let mut overlay = Overlay::None;
-        interact_with(Hotspot::Berth(0), Some(&mut game), &mut overlay);
-        let Overlay::Dialogue { lines, .. } = &overlay else {
-            panic!("{overlay:?}");
-        };
-        assert!(lines[0].text.starts_with("Elimination"));
-        assert_eq!(switch_mission(Some(&mut game)), MissionKind::GuardianHunt);
-        assert_eq!(game.mission_kind, MissionKind::GuardianHunt);
-        interact_with(Hotspot::Berth(0), Some(&mut game), &mut overlay);
-        let Overlay::Dialogue { lines, .. } = &overlay else {
-            panic!("{overlay:?}");
-        };
-        assert!(lines[0].text.starts_with("Guardian Hunt"));
+    fn mission_brief_says_what_wins_it() {
         assert_eq!(
             mission_brief(MissionKind::GuardianHunt, 10),
-            "Guardian Hunt: destroy the Fissure Guardian"
+            "Destroy the Fissure Guardian"
         );
         assert_eq!(
             mission_brief(MissionKind::Elimination, 10),
-            "Elimination: 10 kills clears it"
+            "10 kills clears it"
         );
-        assert_eq!(switch_mission(Some(&mut game)), MissionKind::Elimination);
     }
 
     #[test]
@@ -5065,19 +5389,24 @@ mod tests {
         let p = upgrade_preview(
             Upgrade::WeaponTuning,
             Upgrades::default(),
-            MainGun::SemiAuto,
+            [MainGun::SemiAuto; 2],
         );
         assert_eq!(p.len(), 2);
         assert!(p[0].contains("gun 6 -> 7"), "{p:?}");
         assert!(p[1].contains("gun 6 -> 7"), "{p:?}");
-        let p = upgrade_preview(Upgrade::WeaponTuning, Upgrades::default(), MainGun::Heavy);
+        let p = upgrade_preview(
+            Upgrade::WeaponTuning,
+            Upgrades::default(),
+            [MainGun::SemiAuto, MainGun::Heavy],
+        );
+        assert!(p[0].contains("gun 6 -> 7"), "{p:?}");
         assert!(p[1].contains("gun 40 -> 50"), "{p:?}");
         let maxed = Upgrades {
             hull: 2,
             ..Default::default()
         };
         assert_eq!(
-            upgrade_preview(Upgrade::HullPlating, maxed, MainGun::SemiAuto).len(),
+            upgrade_preview(Upgrade::HullPlating, maxed, [MainGun::SemiAuto; 2]).len(),
             1
         );
     }

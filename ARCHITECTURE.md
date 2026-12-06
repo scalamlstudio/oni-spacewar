@@ -51,7 +51,7 @@ crates/
     src/loading.rs      mission transition screen (GameScreen::Loading): mission name, progress bar, a tip; loads the battle's images, then Battle; error + Back to Carrier
     src/tips.rs         TIPS (transition-screen tip list) + TipDeck (random pick, no back-to-back repeat)
     src/layout.rs       carrier interior Revision 3 rules, no Bevy, no clock: rooms (Small / Large shells) → derived tiles, walls, doorways + clearance; item catalogue; construction sites (`tick(ms)`); can_place_room / can_remove_room / can_place / can_move / can_remove with the spec's reasons; reachability, crew posts, walkable rects, validation, refunds; click-to-move pathing (A*)
-    src/carrier.rs      Carrier scene (Revision 3): draws the rooms' tiles and the items by layer, construction sites with progress bars, click-to-move / hold-to-drag + 8-direction WASD walking, crew at their posts, stations as hotspots, berths with their ships (board → briefing → launch), camera / zoom, Workshop upgrades panel, Build mode (B: Rooms / Stations / Furniture / Decor, Move, Remove; builder UI kit), clickable panels
+    src/carrier.rs      Carrier scene (Revision 3): draws the rooms' tiles and the items by layer, construction sites with progress bars, click-to-move / hold-to-drag + 8-direction WASD walking, crew at their posts, stations as hotspots, berths with their ships (Berth → that ship's loadout; Command Console → mission screen → briefing → launch), camera / zoom, Workshop upgrades panel, Build mode (B: Rooms / Stations / Furniture / Decor, Move, Remove; builder UI kit), clickable panels
     src/workshop.rs     Workshop rules: upgrade costs / levels / buy(), and Build mode's wallet side: build_room / build_item (pay up front) / remove_room / remove_item (full refund)
     src/save.rs         versioned JSON save data in the OS data directory (override: ONI_SAVE_DIR) + migration
     src/settings.rs     player settings (settings.json beside the save, not in it), the Settings screen and gear button, carrier floor / wall colour presets + contrast check, CarrierPalette (recoloured tile images)
@@ -87,6 +87,8 @@ compressed bundles under `assets/packs/<pack>/...`.
 ```
 assets/
   manifest.json                 versioned manifest for every shipped pack
+  authoring/...                 generated source sheets + prompts the importers cut (not shipped)
+  reference/...                 third-party reference art with its SOURCE and LICENSE (never shipped, never copied)
   source/
     core/...                    editable pack inputs tracked in git
   packs/
@@ -411,7 +413,7 @@ of the full-size pixels (e.g. `empty_rows`) are unaffected.
   `client::mission::MissionConfig`, which carries a list of ship loadouts even
   when that list currently has one entry, plus the mission's
   `mission_type` (`sim::MissionKind`: Elimination or Guardian Hunt, picked
-  with M in the Berth's launch panel and kept in `SaveGame::mission_kind`;
+  at the Command Console and kept in `SaveGame::mission_kind`;
   `--mission elimination|guardian-hunt` sets it for `--autoplay`, synctest
   and p2p) and `kill_target` (normal play takes
   `sim::mission::kill_target_for(seed)`: `KILL_TARGET_FIXED` = `Some(10)`
@@ -495,9 +497,10 @@ of the full-size pixels (e.g. `empty_rows`) are unaffected.
   **Scene:** `hotspots` gives the crew at their posts (`Carrier::crew_post`,
   recomputed after every edit, so crew follow their station) and every
   finished station's use point: the Upgrade Bench (Workshop upgrades), the
-  Sample Analyzer (the Codex, `Hotspot::SampleAnalyzer`, TAKOAI-129) and
-  one per berth (`Hotspot::Berth(ship)`, from the berth's `ship`). The
-  Command Console is a post only in the demo. `use_hotspot` is what E or
+  Sample Analyzer (the Codex, `Hotspot::SampleAnalyzer`, TAKOAI-129), the
+  Command Console (the mission screen, `Hotspot::CommandConsole`,
+  TAKOAI-134) and one per berth (`Hotspot::Berth(ship)`, from the berth's
+  `ship`). `use_hotspot` is what E or
   an arrived click does: `interact_with` for the Carrier's panels, and the
   Sample Analyzer opens the Codex (`CodexScreen::open_from_station`). The Pilot
   spawns at the Command Console's use point, or after a mission at the
@@ -575,13 +578,29 @@ of the full-size pixels (e.g. `empty_rows`) are unaffected.
   berth keeps its own teal, not the floor colour setting. `docked_ship` draws the ship's
   battle sprite on the pad, nose north, its longest side
   `ShipInfo::berth_len` (`DockedShip`). The ship is the interaction: E at
-  the berth's use point or a click on the ship calls `interact_with`,
-  which writes it to `selected_battleship`, plays the Pilot's briefing and
-  ends in the launch confirm panel for that ship. The selected ship gets a
-  highlight ring and "Selected" in its berth's label; the other is dimmed.
-  Launch writes a `mission::MissionRequest`; the flow stores the picked
-  battleship in the save and enters the transition screen, then Battle, where `config_from_save` builds
-  the `MissionConfig`.
+  the berth's use point or a click on the ship opens that ship's
+  **loadout screen** (`Overlay::Loadout`, TAKOAI-134): its stats and skills
+  read-only, the main gun switch (G), and a marked place for the
+  TAKOAI-122 module slots. A Berth never launches and never changes the
+  selected ship. **Missions launch from the Command Console**
+  (`Overlay::Missions`): the mission (M / click), the battleship (1 / 2,
+  A / D, click) with its loadout read-only, then Launch prep
+  (`launch_prep`) saves both as `selected_battleship` / `mission_kind` and
+  plays the Pilot's briefing for that mission; its last line writes a
+  `mission::MissionRequest`. The selected ship gets a highlight ring and
+  "Selected" in its berth's label; the other is dimmed. The flow enters the
+  transition screen, then Battle, where `config_from_save` builds the
+  `MissionConfig`.
+- **Equipment is per ship** (`SaveGame::equipment`, ship ID →
+  `save::Equipment`, TAKOAI-134): today only `main_gun`; the TAKOAI-122
+  modules go in the same struct. `config_from_save` copies the selected
+  ship's equipment into its `ShipLoadout`, and `sim_loadouts` turns that
+  into `sim::Loadout`, so equipment reaches the sim only as launch input
+  and every peer flies the same ship. Saves from before per-ship equipment
+  carry one `main_gun`; `save::migrate` gives it to every ship without its
+  own entry (the old field stays, so older builds can still read the
+  save; the save version is unchanged since the change only adds a
+  defaulted field).
 - **Ship numbers have one source.** `sim::ShipSheet::new(loadout)` gives a
   battleship's stats after upgrades in human units; `ShipStats` (what the
   battle uses) is derived from it, and the Dock card and Workshop preview
@@ -681,8 +700,10 @@ of the full-size pixels (e.g. `empty_rows`) are unaffected.
   Sorter at (19,11) with a few Art batch B pieces around it
   (`flow::EXAMPLE_FURNISHING`: sofa, wall screen, rug, cat tree), and
   waits again; else it buys the first affordable
-  Workshop upgrade. Then it click-to-moves to the ship's berth and boards
-  it on arrival; return to the Carrier after the last
+  Workshop upgrade. Then it click-to-moves to the ship's berth (shot
+  `13a-berth-loadout`), closes the loadout and click-to-moves to the
+  Command Console, picks the run's mission and ship (`13-mission-select`),
+  runs the briefing (`14-briefing`) and launches; return to the Carrier after the last
   one, quit to the Title, reload the save from disk and Continue (a restart
   inside the same process), then quit (saving). `--abandon` quits the last mission from the pause menu 20 s in;
   `--shots` saves a screenshot of every scene (including the Settings
@@ -835,8 +856,8 @@ follow:
   moves at its speed along the normalised direction, diagonals included,
   and stops when no key is held); the cursor is `Ship::aim`, where the main
   gun and the skills point. Nothing fires without input.
-- **Main guns** (`MainGun` in `Loadout`, chosen at the Berth and saved as
-  `SaveGame::main_gun`; either ship carries either gun, the ship decides
+- **Main guns** (`MainGun` in `Loadout`, chosen at each ship's Berth and
+  saved in that ship's `SaveGame::equipment`; either ship carries either gun, the ship decides
   only its skills). `ShipSheet` takes the gun's damage / interval / range
   (`SEMI_*`, `HEAVY_*` in `tuning.rs`), not the ship's. Semi-auto: fire
   held fires a bolt every `basic_interval`. Heavy: fire held charges
@@ -1102,3 +1123,52 @@ than one slow system. `--no-vsync` removes nearly all of them;
 `--frame-latency 3` on Metal lets frames run uncapped and is not a fix.
 Nothing needs fixing on the game side at current content. Re-measure on an
 idle machine and with real content before optimising.
+
+### Populated mission starts (TAKOAI-130, landed by TAKOAI-134)
+
+`place_scattered` uses a separate seed-derived RNG stream and integer
+geometry (the sim's `cos_q16` / `sin_q16` tables, no float trig) to place
+3–5 groups (2–3 Swarmers, sometimes a Spitter) 480–1000 px from the origin,
+with at least 280 px between group centres. Groups wait (`Enemy::dormant`)
+until a ship comes within 320 px, a member takes damage, or a hit / kill
+alerts neighbours within 160 px (`SimState::wake_dormant`, after
+`kill_and_drop`). `dormant` is part of `Enemy`, so it is rolled back with
+the rest of `SimState`; entities keep their `Vec` order. Fissure placement
+and the director's RNG stream are unchanged. Elimination only: a Guardian
+Hunt clears them in `with_kind` (the Guardian recalls everything anyway),
+and the kill target is still `kill_target_for(seed)` (10 for now).
+
+### Pilot walk animation (TAKOAI-130, TAKOAI-134)
+
+The Pilot frames are whole drawings (`design/ART_GUIDELINES.md`
+§ Animation frames): each facing comes from one generated five-cell sheet in
+`assets/authoring/`, and `pilot_walk_import` only keys out the background,
+cuts, scales the whole sheet once and places each frame at the row-181
+baseline. W, SW and NW mirror E, SE and NE.
+
+Wei's Playtest #2b stutter had three causes, all client-side:
+
+1. **Art** (on `master` until this landed): `pilot.e.walk_1` sat 18 source px
+   left of its siblings, so E and the mirrored W hitched every cycle, and
+   the old frames had boots pasted under a cut body. The TAKOAI-130 redraw
+   fixes both; the frame contract test checks horizontal drift.
+2. **Cadence**: a new frame every 12 px made the four-frame cycle 48 px,
+   0.3 s at 160 px/s, about twice a natural walk. Compared with the CC0
+   8-frame reference in `assets/reference/walk-8dir-ordinary-bumblebee/`
+   (contact, down, passing, up per step; ~1 px bob), our four drawn frames
+   are its key poses (contact, passing, opposite contact, opposite
+   passing), so `STRIDE` is 24 px: a 96 px, 0.6 s cycle.
+3. **Snapping**: any frame without movement reset `walked` and drew idle,
+   so a waypoint or drag retarget flashed idle and restarted the cycle; and
+   the 8-way facing came straight from the movement angle, so a path near a
+   diagonal flipped the art between two facings. `step_pilot` now keeps the
+   phase through turns and through stops shorter than `STOP_GRACE`
+   (0.1 s); a real start begins on walk_1. `Facing::turned` keeps the
+   current facing until the movement is `FACING_HYSTERESIS` (~10°) past the
+   octant boundary.
+
+Four drawn frames stay: the reference's extra four are in-betweens, and new
+whole drawings need the art pipeline. If the walk still reads choppy, the
+next step is 8 drawn frames per facing (a new generated sheet per facing).
+`--autoplay --shots DIR --clip` captures all eight strides in the real
+window (`11c-stride-<dir>-*`).
