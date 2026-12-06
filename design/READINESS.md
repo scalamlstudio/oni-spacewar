@@ -200,7 +200,7 @@ Six stations is the batch (Wei, 2026-10-17); more would be new content.
 
 | ID | Name | Footprint | Placement | Function in the demo | Count | Cost | Replaces (Rev. 1) |
 |---|---|---|---|---|---|---|---|
-| `command_console` | Command Console | 2 × 1 | against a wall | the root for reachability, the spawn point, the Gunner's post. Not usable yet (a star map / mission board later) | exactly 1 | starter | Bridge |
+| `command_console` | Command Console | 2 × 1 | against a wall | the root for reachability, the spawn point, the Gunner's post; the mission station (pick mission and ship, briefing, launch; TAKOAI-134) | exactly 1 | starter | Bridge |
 | `upgrade_bench` | Upgrade Bench | 2 × 1 | against a wall | E opens the Workshop upgrades (Hull Plating, Weapon Tuning, Thruster Tuning, unchanged). The Engineer's post | exactly 1 | starter | Workshop bench (minus the Build tab) |
 | `berth` | Berth | 4 × 4 | free | holds one battleship, drawn with its combat sprite, nose north, longest side 150 px (Kite) / 210 px (Bulwark). E or a click boards it → briefing → launch (TAKOAI-54). Its front strip is the row south of the pad | one per battleship (2) | starter | Dock |
 | `sample_analyzer` | Sample Analyzer | 2 × 1 | against a wall | the Researcher's post. No function in the demo (the Lab Module's research, TAKOAI-8) | exactly 1 | starter | Crew Quarters (as the Researcher's spot) |

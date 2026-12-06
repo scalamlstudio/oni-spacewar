@@ -151,7 +151,8 @@ pub fn upgrade_ids(save: &SaveGame) -> Vec<String> {
     ids
 }
 
-/// The next mission's config: the mission picked at the Berth, and
+/// The next mission's config: the mission and ship picked at the Command
+/// Console with that ship's Berth equipment, and
 /// `kill_target` overriding the seed's (`--autoplay`, `--kill-target N`);
 /// either way it is capped at `KILL_TARGET_MAX`.
 pub fn config_from_save(save: &SaveGame, kill_target: Option<u32>) -> MissionConfig {
@@ -165,7 +166,7 @@ pub fn config_from_save(save: &SaveGame, kill_target: Option<u32>) -> MissionCon
             player_handle: 0,
             battleship_id: save.selected_battleship.clone(),
             upgrade_ids: upgrade_ids(save),
-            gun: save.main_gun,
+            gun: save.equipment_of(&save.selected_battleship).main_gun,
         }],
         seed,
         kill_target,

@@ -53,9 +53,11 @@ segment (see § Missions, § Ship Modules).
   character around the carrier interior — a 3/4 top-down (2.5D) view of
   rooms furnished with work stations and furniture — talks to crew and
   walks up to a station to use it (click, press-and-hold or WASD to walk, E
-  or a click to use). The existing battleship Berth opens component customization; a separate
-  mission-selection station selects and launches missions (Wei, playtest #2,
-  TAKOAI-120/130; see § Missions). The player shapes the
+  or a click to use). The existing battleship Berth opens that ship's
+  loadout (component customization) and never launches; the Command Console
+  on the Bridge is the mission station, where the player picks the mission
+  and the ship and launches (Wei, playtest #2 and #2b, TAKOAI-120/130/134;
+  see § Missions). The player shapes the
   carrier by building rooms and placing stations and furniture freely in
   Build mode (see § Carrier). The ability scheme above is only for piloting the
   battleship in a mission. Manufacturing stations will go through the same
@@ -302,9 +304,10 @@ what makes it a bunk room or a lab is what the player puts in it.
   Doorways keep a clear tile on each side. Any edit that would block a
   station or cut it off is refused with a reason.
 - **Stations** keep every function the demo has. The Command Console
-  (where the Pilot starts), the Upgrade Bench (Workshop upgrades), one
-  Berth per battleship (component customization), plus a separate mission-selection
-  station (briefing and launch; TAKOAI-130) and the Sample Analyzer
+  (where the Pilot starts; the mission station: pick the mission and the
+  ship, see that ship's loadout, then briefing and launch; TAKOAI-134), the
+  Upgrade Bench (Workshop upgrades), one Berth per battleship (that ship's
+  loadout: main gun today, components later; it never launches) and the Sample Analyzer
   (the Researcher's post; using it opens the Codex, which closes back to
   the Carrier; Settings › Codex stays a second way in) are in the starting
   carrier: they can be moved
@@ -373,7 +376,7 @@ what makes it a bunk room or a lab is what the player puts in it.
 
 Wei's accepted playtest #2 direction (2026-11-08): replace engine, armor, main
 gun, automatic side gun, targeting system and extra equipment at the existing
-battleship Berth. Mission selection/launch is at a separate station. These
+battleship Berth. Mission selection/launch is at the Command Console. These
 combat components are distinct from carrier Ship Modules.
 
 The concrete six-socket mapping (engine → Q, extra equipment → W, main gun →

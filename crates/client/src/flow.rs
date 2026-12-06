@@ -155,8 +155,12 @@ pub struct Autoplay {
     /// example Small Room, its Salvage Sorter.
     pub building: bool,
     pub build_plan: (bool, bool),
-    /// When (scene seconds) the Pilot boarded the ship this Carrier visit.
+    /// When (scene seconds) the Pilot opened the ship's Berth loadout this
+    /// Carrier visit.
     pub boarded: Option<f32>,
+    /// When (scene seconds) the Pilot then opened the Command Console's
+    /// mission screen this Carrier visit (TAKOAI-134).
+    pub console: Option<f32>,
     /// When (scene seconds) the Codex opened from the Sample Analyzer on
     /// the last Carrier visit.
     pub codex_station: Option<f32>,
@@ -1707,6 +1711,15 @@ fn autoplay_flow(
                             None => println!("autoplay: WARNING no path for walk {name}"),
                         }
                     }
+                    // Capture the full gait in every facing, including
+                    // diagonals and mirrored views (TAKOAI-130).
+                    if autoplay.clip {
+                        for k in 0..11 {
+                            if at(start + 0.04 + k as f32 * 0.08) {
+                                autoplay.shoot(&mut commands, &format!("11c-stride-{name}-{k:02}"));
+                            }
+                        }
+                    }
                     if at(start + 0.45) {
                         if let Ok((tf, p)) = pilot.single() {
                             println!(
@@ -1862,9 +1875,10 @@ fn autoplay_flow(
                 7.5
             };
             if at(dock) {
-                // Click the ship: the Pilot walks to its Dock and boards it
-                // on arrival (selects it and starts the briefing).
+                // Click the ship: the Pilot walks to its Berth and opens its
+                // loadout on arrival (TAKOAI-134).
                 autoplay.boarded = None;
+                autoplay.console = None;
                 let order = pilot.single().ok().and_then(|(tf, _)| {
                     carrier::order_walk(
                         &scene.walkable,
@@ -1899,17 +1913,14 @@ fn autoplay_flow(
                 );
             }
             if *since >= dock && autoplay.boarded.is_none() {
-                if matches!(
-                    *overlay,
-                    Overlay::Dialogue {
-                        launch: Some(_),
-                        ..
-                    }
-                ) {
-                    println!("autoplay: boarded after a {:.1} s walk", *since - dock);
+                if matches!(*overlay, Overlay::Loadout { .. }) {
+                    println!(
+                        "autoplay: berth loadout after a {:.1} s walk",
+                        *since - dock
+                    );
                     autoplay.boarded = Some(*since);
                 } else if *since >= dock + 20.0 {
-                    // Never arrived: board in place so the run goes on.
+                    // Never arrived: open it in place so the run goes on.
                     println!("autoplay: WARNING walk to berth {berth} timed out");
                     *walk = WalkOrder::default();
                     carrier::interact_with(Hotspot::Berth(berth), save.game.as_mut(), &mut overlay);
@@ -1921,28 +1932,65 @@ fn autoplay_flow(
             };
             let after = |t: f32| before < boarded + t && *since >= boarded + t;
             if after(0.4) {
-                autoplay.shoot(&mut commands, &format!("{:02}a-dock-briefing", 13 + n * 10));
+                autoplay.shoot(&mut commands, &format!("{:02}a-berth-loadout", 13 + n * 10));
             }
             if after(0.8) {
+                // Close the loadout and click the Command Console: the
+                // Pilot walks to the Bridge and opens the mission screen.
                 *overlay = Overlay::None;
-            }
-            if after(1.3) {
-                autoplay.shoot(&mut commands, &format!("{:02}-dock-berths", 13 + n * 10));
-            }
-            if after(1.8) {
-                if let Some(game) = save.game.as_mut() {
-                    game.mission_kind = autoplay.mission;
+                let order = pilot.single().ok().and_then(|(tf, _)| {
+                    carrier::order_walk(
+                        &scene.walkable,
+                        &scene.hotspots,
+                        carrier::grid(tf.translation.truncate()),
+                        Vec2::ZERO,
+                        Some(Hotspot::CommandConsole),
+                    )
+                });
+                match order {
+                    Some(o) => *walk = o,
+                    None => println!("autoplay: no path to the Command Console"),
                 }
-                *overlay = Overlay::Launch {
-                    index: berth,
-                    gun: sim::MainGun::SemiAuto,
+            }
+            if *since >= boarded + 0.8 && autoplay.console.is_none() {
+                if matches!(*overlay, Overlay::Missions { .. }) {
+                    println!(
+                        "autoplay: mission screen after a {:.1} s walk",
+                        *since - boarded - 0.8
+                    );
+                    autoplay.console = Some(*since);
+                } else if *since >= boarded + 20.8 {
+                    println!("autoplay: WARNING walk to the Command Console timed out");
+                    *walk = WalkOrder::default();
+                    carrier::interact_with(
+                        Hotspot::CommandConsole,
+                        save.game.as_mut(),
+                        &mut overlay,
+                    );
+                    autoplay.console = Some(*since);
+                }
+            }
+            let Some(console) = autoplay.console else {
+                return;
+            };
+            let after = |t: f32| before < console + t && *since >= console + t;
+            if after(0.2) {
+                // Pick this run's mission and ship, as M and 1 / 2 would.
+                *overlay = Overlay::Missions {
+                    ship: berth,
                     mission: autoplay.mission,
                 };
             }
-            if after(2.3) {
-                autoplay.shoot(&mut commands, &format!("{:02}-dock-launch", 14 + n * 10));
+            if after(0.6) {
+                autoplay.shoot(&mut commands, &format!("{:02}-mission-select", 13 + n * 10));
             }
-            if after(2.8) {
+            if after(1.0) {
+                *overlay = carrier::launch_prep(berth, autoplay.mission, save.game.as_mut());
+            }
+            if after(1.4) {
+                autoplay.shoot(&mut commands, &format!("{:02}-briefing", 14 + n * 10));
+            }
+            if after(1.9) {
                 launch.write(MissionRequest {
                     battleship_id: autoplay.ship.clone(),
                 });
@@ -1961,6 +2009,17 @@ fn autoplay_flow(
         GameScreen::Battle => {
             if before == 0.0 {
                 println!("autoplay: battle {} started", n + 1);
+            }
+            if at(0.05) {
+                if let Some(w) = world.as_deref() {
+                    println!(
+                        "autoplay: populated start: {} enemies, {} dormant, target {}",
+                        w.enemies.len(),
+                        w.enemies.iter().filter(|e| e.dormant).count(),
+                        w.mission.kill_target
+                    );
+                }
+                autoplay.shoot(&mut commands, "15a-populated-start");
             }
             for (i, t) in [1.0, 6.0, 20.0, 35.0].into_iter().enumerate() {
                 if at(t) {

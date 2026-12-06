@@ -818,7 +818,7 @@ pub const CATALOGUE: [ItemDef; 25] = [
         AgainstWall,
         Count::Exactly1,
         FREE,
-        "The Gunner's post",
+        "The Gunner's post. Pick a mission and a battleship here, then launch",
     ),
     station(
         ItemId::UpgradeBench,
@@ -838,7 +838,7 @@ pub const CATALOGUE: [ItemDef; 25] = [
         Free,
         Count::PerShip,
         FREE,
-        "Holds one battleship. Board it to launch a mission",
+        "Holds one battleship. Change its loadout here",
     ),
     station(
         ItemId::SampleAnalyzer,

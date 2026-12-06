@@ -7,9 +7,10 @@
 use bevy::prelude::*;
 
 pub const TIPS: &[&str] = &[
-    "Click or hold to walk. Click a crew member, ship or the Upgrade Bench to use it.",
+    "Click or hold to walk. Click a crew member, a ship's Berth, the Command Console or the Upgrade Bench to use it.",
     "On the Carrier, click what a label points at to use it. E works too when you stand next to it.",
-    "Board a battleship at its Dock to pick it and start a mission.",
+    "Pick a mission and a battleship at the Command Console on the Bridge, then launch.",
+    "Change a battleship's gun at its Berth. Each ship keeps its own loadout.",
     "At the Upgrade Bench, W / S pick an upgrade and E buys it.",
     "Spend credits and Void Crystal at the Upgrade Bench.",
     "Press B on the Carrier to build rooms, stations like the Salvage Sorter, and furniture.",
