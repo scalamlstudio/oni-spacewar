@@ -56,6 +56,7 @@ under [`crates/`](crates/), separate from the design docs — see
  - [`design/READINESS.md`](design/READINESS.md) — first-playable scope and design-done checklist
  - [`design/OPEN_QUESTIONS.md`](design/OPEN_QUESTIONS.md) — open questions, what blocks the first playable, and what to decide next
  - [`design/PROGRESS.md`](design/PROGRESS.md) — decision log
+ - [`design/ART_GUIDELINES.md`](design/ART_GUIDELINES.md) — art rules, including who fixes art (Art, never engineering)
  - [`design/art/`](design/art/) — concept art (concept-art, ships, carriers, enemies)
 
 Tasks are tracked on the project's Multica board, not in this README.
