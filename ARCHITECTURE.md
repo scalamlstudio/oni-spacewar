@@ -1138,13 +1138,15 @@ and the director's RNG stream are unchanged. Elimination only: a Guardian
 Hunt clears them in `with_kind` (the Guardian recalls everything anyway),
 and the kill target is still `kill_target_for(seed)` (10 for now).
 
-### Pilot walk animation (TAKOAI-130, TAKOAI-134)
+### Pilot walk animation (TAKOAI-130, TAKOAI-134, TAKOAI-136)
 
 The Pilot frames are whole drawings (`design/ART_GUIDELINES.md`
 § Animation frames): each facing comes from one generated five-cell sheet in
 `assets/authoring/`, and `pilot_walk_import` only keys out the background,
 cuts, scales the whole sheet once and places each frame at the row-181
-baseline. W, SW and NW mirror E, SE and NE.
+baseline. W, SW and NW mirror E, SE and NE. The SE and NE sheets were
+redrawn per cell from the E stride (TAKOAI-135/136); see
+`assets/authoring/README.md`.
 
 Wei's Playtest #2b stutter had three causes, all client-side:
 
