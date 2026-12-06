@@ -6,7 +6,7 @@
       "id": "core",
       "version": "0.2.0",
       "gameplay_affecting": false,
-      "content_hash": "6251aef866c8dfdb5e6366548e8aa807eb092ed699bcd043b121dd6285b5cb6e",
+      "content_hash": "2cfbe014634e3cc378763643922e1a3af1163650c0a9ef5473984a513592111d",
       "assets": [
         {
           "id": "core.audio.music.battle",
@@ -968,7 +968,7 @@
           "source": "source/core/carrier/pilot/ne/idle.png",
           "processed": "packs/core/processed/carrier/pilot/ne/idle.png",
           "compressed": "packs/core/bundles/carrier/pilot/ne/idle.png.zst",
-          "hash": "3443210b0b88af110c36472a05bd437e265457ba5d284801e877b8185ca1af90",
+          "hash": "facea893e595d0e8868d68b2899742e674d257749f72a1a468f7abdb8602b3a6",
           "gameplay_affecting": false
         },
         {
@@ -977,7 +977,7 @@
           "source": "source/core/carrier/pilot/ne/walk_1.png",
           "processed": "packs/core/processed/carrier/pilot/ne/walk_1.png",
           "compressed": "packs/core/bundles/carrier/pilot/ne/walk_1.png.zst",
-          "hash": "4db4d3e3e8c7353ed7a0d7c875fae1bba617c44cef677067df502bb3b48b033e",
+          "hash": "4de6014ac2d30c9115751661a3c3e0732e20e6cf42ed73d93e800e00dcd13970",
           "gameplay_affecting": false
         },
         {
@@ -986,7 +986,7 @@
           "source": "source/core/carrier/pilot/ne/walk_2.png",
           "processed": "packs/core/processed/carrier/pilot/ne/walk_2.png",
           "compressed": "packs/core/bundles/carrier/pilot/ne/walk_2.png.zst",
-          "hash": "ac1f1b3ddf1230469cbf26cff9664d6d81da9d988bd45a5cfc110c58f16003ff",
+          "hash": "8085ccf0c3298c79d227d2cd0df211fe3e5aea114d19db029938791c01bdfc56",
           "gameplay_affecting": false
         },
         {
@@ -995,7 +995,7 @@
           "source": "source/core/carrier/pilot/ne/walk_3.png",
           "processed": "packs/core/processed/carrier/pilot/ne/walk_3.png",
           "compressed": "packs/core/bundles/carrier/pilot/ne/walk_3.png.zst",
-          "hash": "5a046063a2199a001cd76316fce982dd6388265ac69f3b62a3c3bc3684d53eb1",
+          "hash": "6efc28197b4fb2c3935222a811f70c673a644fbbe9f40177ebb36a854a2fa66e",
           "gameplay_affecting": false
         },
         {
@@ -1004,7 +1004,7 @@
           "source": "source/core/carrier/pilot/ne/walk_4.png",
           "processed": "packs/core/processed/carrier/pilot/ne/walk_4.png",
           "compressed": "packs/core/bundles/carrier/pilot/ne/walk_4.png.zst",
-          "hash": "c945bcdc0963809920065521b18ae46ba6060bada609da5c1f0b2d4b9f9a4212",
+          "hash": "fa4a1e569aefa118e91984e6353734ec3b79b6fb7c01b539d36f92eaafdc3dd4",
           "gameplay_affecting": false
         },
         {
@@ -1058,7 +1058,7 @@
           "source": "source/core/carrier/pilot/se/idle.png",
           "processed": "packs/core/processed/carrier/pilot/se/idle.png",
           "compressed": "packs/core/bundles/carrier/pilot/se/idle.png.zst",
-          "hash": "6e21054480babed61094c04540bc730109b3d5b094e93b60d16e01d83698d906",
+          "hash": "98e658dd7e2577bf8b5763c5233adf2151ce77c91a99e91dcefe283cc9525e10",
           "gameplay_affecting": false
         },
         {
@@ -1067,7 +1067,7 @@
           "source": "source/core/carrier/pilot/se/walk_1.png",
           "processed": "packs/core/processed/carrier/pilot/se/walk_1.png",
           "compressed": "packs/core/bundles/carrier/pilot/se/walk_1.png.zst",
-          "hash": "97d27f1fa9fdca4118c3b2b3cab4162adc26e3c710844a15f55791ddfd56456f",
+          "hash": "61338c5496e4800632b3dfcad3412e94e54b3a8768d01bdd065967bac436a08f",
           "gameplay_affecting": false
         },
         {
@@ -1076,7 +1076,7 @@
           "source": "source/core/carrier/pilot/se/walk_2.png",
           "processed": "packs/core/processed/carrier/pilot/se/walk_2.png",
           "compressed": "packs/core/bundles/carrier/pilot/se/walk_2.png.zst",
-          "hash": "144e241baa2462643e46c455e1a3174f3d2018c042841a7c3569989ca0df3e65",
+          "hash": "9a9fec6381c1f2b034e36a68050073416b9e61725efdae829779c85d89951b14",
           "gameplay_affecting": false
         },
         {
@@ -1085,7 +1085,7 @@
           "source": "source/core/carrier/pilot/se/walk_3.png",
           "processed": "packs/core/processed/carrier/pilot/se/walk_3.png",
           "compressed": "packs/core/bundles/carrier/pilot/se/walk_3.png.zst",
-          "hash": "e12b4742c2827543ea38f6201965e98612f0030b30f9c073f826bfcf7abee07b",
+          "hash": "38623ddde74f0393409b8eb610e0faaaecf39cda58c73839cbe8b6b3d518b74d",
           "gameplay_affecting": false
         },
         {
@@ -1094,7 +1094,7 @@
           "source": "source/core/carrier/pilot/se/walk_4.png",
           "processed": "packs/core/processed/carrier/pilot/se/walk_4.png",
           "compressed": "packs/core/bundles/carrier/pilot/se/walk_4.png.zst",
-          "hash": "1dca3b3b568cbfc8c1ea758bee7ffb7d0f689c8e0ad6c07122d219a56a48d800",
+          "hash": "c467c2654d5a2c7569c30d80271bcd0979504234d49ef75f9a9d5aa7364d20b8",
           "gameplay_affecting": false
         },
         {

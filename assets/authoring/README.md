@@ -20,6 +20,13 @@ and the previous SE sheet (`pilot-walk-se.png` at commit `de1673a`), to keep
 its alternating leg poses while redrawing the arms; regenerating it from
 text alone repeatedly gave the same foot forward in both contact frames.
 
+SE and NE were redrawn in TAKOAI-135 so their legs stride like S, E and N:
+each of the five cells was generated as its own image, copying the leg and
+arm pose of the matching `pilot-walk-e.png` cell turned three-quarters, then
+placed on the sheet. The approved sheets live in `design/art/demo-v3/pilot-8dir/`
+and were copied here unchanged (TAKOAI-136). Known weak point: walk_3 (the
+opposite contact) is close to walk_1 in both facings.
+
 `pilot_walk_import` keys out the magenta, cuts the five drawings at the empty
 columns between them, and scales the whole sheet once so idle is 150 px tall.
 It places each frame on the 165×192 canvas with its feet on row 181 and its
