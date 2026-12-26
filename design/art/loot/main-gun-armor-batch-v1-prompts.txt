@@ -1,0 +1,16 @@
+Built-in image generation, one image per icon. Shared prompt:
+One single centered square game inventory icon on a completely flat solid #FF00FF magenta background, no other objects, generous equal padding. Grayscale only. Consistent socket-type base silhouette: [form], viewed front three-quarter. On the dark plate, a large high-contrast white emblem depicting [emblem]. Cute super-deformed proportions, cool armored sci-fi mechanical design, clean bold readable shape, subtle shaded metal. No letters, text, labels, humans, frame, shadow, or other icons.
+
+Forms:
+main-gun: a compact horizontal armored cannon with a short barrel to the right, a squared rear housing, and a large dark side plate
+armor: a compact symmetrical armored shield-shaped hull plate with two side brackets and a large dark central plate
+
+main-gun/chain: a lightning bolt linking three round dots
+main-gun/incendiary: a flame
+main-gun/splinter: three bolts radiating outward from a central dot
+main-gun/rail: a long arrow piercing three rings
+main-gun/storm-relay: an ornate lightning bolt branching to four dots with a halo
+armor/reinforced: three stacked shield plates
+armor/lightweight: a feather above a small shield
+armor/ablative: a shield with a broken outer layer
+armor/emergency-bulkhead: an ornate shield enclosing a heart and a small star
