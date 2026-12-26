@@ -1,0 +1,7 @@
+Built-in image generation, exploratory concept art.
+
+Hero board: Four distinct full-body 3/4 SD battleship mechs, cat-ear helmets, compact bodies, massive shoulders and hands, short sturdy legs, angular layered armor, grayscale zones and pale visor. Mantlet shield; rounded siege shoulders and cannon; swept thruster binders; layered collar and slab shield. Orange cat Pilot in teal goggles beside each at half height. No V-fin, vented face mask, mono-eye, franchise designs, humans or typography.
+
+Scale revision: Use hero board as design reference. Preserve the four mech designs; Pilot's head reaches the mech's waist, Pilot height exactly half the mech's height, feet on same baseline, no clipping, light gray background. Result: roughly 2.4–2.6 times Pilot height, not the requested 2 times.
+
+Turnarounds: Use original hero board as reference. Four rows in the same order; front, left side, back orthographic neutral views for each, keeping distinctive shield, cannon, binders and layered shoulders. Flat light gray background, grayscale, no text. Exploratory views only; small details drift and shield disappears in the first rear view.
