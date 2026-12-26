@@ -1,0 +1,1691 @@
+//! THROWAWAY prototype for TAKOAI-146: a 3D space-flight battle with high
+//! enemy density (Archwing / Ace Combat / Rez style test).
+//!
+//! This binary is isolated on purpose. It does not use `sim`, `client`,
+//! rollback or netcode, it reads wall-clock frame time and it uses `f32`
+//! trig freely. None of this code is meant to survive into the real game.
+//!
+//! Run: `cargo run -p proto_flight --release` (see `--help` for flags).
+
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
+
+use bevy::camera::Hdr;
+use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
+use bevy::input::mouse::AccumulatedMouseMotion;
+use bevy::post_process::bloom::Bloom;
+use bevy::prelude::*;
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::window::{CursorGrabMode, CursorOptions, PresentMode, WindowResolution};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+const FISSURE: Vec3 = Vec3::new(0.0, 0.0, -450.0);
+const FOV: f32 = 70.0 * PI / 180.0;
+const HUD_D: f32 = 1.0; // distance of the HUD plane in front of the camera
+const MAX_LOCKS: usize = 24;
+const LOCK_CONE: f32 = 20.0 * PI / 180.0;
+const LOCK_RANGE: f32 = 420.0;
+const GUN_SPEED: f32 = 320.0;
+const BURST_RADIUS: f32 = 50.0;
+const CORRIDOR_RADIUS: f32 = 30.0;
+const CORRIDOR_DRIFT: f32 = 14.0;
+const PLAYER_SPEED: f32 = 42.0;
+
+// ---------------------------------------------------------------- config
+
+#[derive(Resource, Clone)]
+struct Cfg {
+    count: usize,
+    corridor: bool,
+    /// 0 = off, 1 = priority + 20 nearest trash, 2 = every enemy in range
+    arrows: u8,
+    autoplay: bool,
+    bench: bool,
+    capture: Option<String>,
+    capsule: bool,
+    vsync: bool,
+}
+
+fn parse_args() -> Option<Cfg> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut cfg = Cfg {
+        count: 300,
+        corridor: false,
+        arrows: 1,
+        autoplay: false,
+        bench: false,
+        capture: None,
+        capsule: false,
+        vsync: false,
+    };
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--count" => {
+                i += 1;
+                cfg.count = args[i].parse().expect("--count N");
+            }
+            "--corridor" => cfg.corridor = true,
+            "--no-arrows" => cfg.arrows = 0,
+            "--all-arrows" => cfg.arrows = 2,
+            "--autoplay" => cfg.autoplay = true,
+            "--bench" => {
+                cfg.bench = true;
+                cfg.autoplay = true;
+            }
+            "--capture" => {
+                i += 1;
+                cfg.capture = Some(args[i].clone());
+                cfg.autoplay = true;
+            }
+            "--capsule" => cfg.capsule = true,
+            "--vsync" => cfg.vsync = true,
+            "--make-gif" => {
+                make_gif(&args[i + 1], &args[i + 2]);
+                return None;
+            }
+            "--help" | "-h" => {
+                println!(
+                    "proto_flight [--count 100|300|500] [--corridor] [--no-arrows|--all-arrows] [--capsule] [--vsync]\n\
+                     \x20            [--autoplay] [--bench] [--capture DIR] | --make-gif DIR OUT.gif"
+                );
+                return None;
+            }
+            other => panic!("unknown flag {other}"),
+        }
+        i += 1;
+    }
+    Some(cfg)
+}
+
+// ---------------------------------------------------------------- state
+
+#[derive(Resource)]
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn f(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+    fn range(&mut self, a: f32, b: f32) -> f32 {
+        a + (b - a) * self.f()
+    }
+    fn unit(&mut self) -> Vec3 {
+        loop {
+            let v = Vec3::new(
+                self.range(-1., 1.),
+                self.range(-1., 1.),
+                self.range(-1., 1.),
+            );
+            let l = v.length_squared();
+            if l > 0.01 && l <= 1.0 {
+                return v / l.sqrt();
+            }
+        }
+    }
+}
+
+#[derive(Resource)]
+struct Kit {
+    trash_mesh: Handle<Mesh>,
+    trash_mat: Handle<StandardMaterial>,
+    shooter_mat: Handle<StandardMaterial>,
+    elite_mesh: Handle<Mesh>,
+    elite_mat: Handle<StandardMaterial>,
+    hunter_mesh: Handle<Mesh>,
+    hunter_mat: Handle<StandardMaterial>,
+    warden_mesh: Handle<Mesh>,
+    warden_mat: Handle<StandardMaterial>,
+    bullet_mesh: Handle<Mesh>,
+    pbullet_mat: Handle<StandardMaterial>,
+    ebullet_mat: Handle<StandardMaterial>,
+    missile_mesh: Handle<Mesh>,
+    missile_mat: Handle<StandardMaterial>,
+    boom_mesh: Handle<Mesh>,
+    boom_mat: Handle<StandardMaterial>,
+    burst_mat: Handle<StandardMaterial>,
+}
+
+#[derive(Component)]
+struct Player {
+    vel: Vec3,
+    yaw: f32,
+    pitch: f32,
+    dash_cd: f32,
+    iframes: f32,
+    hp: f32,
+    since_hit: f32,
+    downs: u32,
+    rail_z: f32,
+    hit_flash: f32,
+}
+
+#[derive(Component)]
+struct MainCam;
+#[derive(Component)]
+struct Stars;
+#[derive(Component)]
+struct Hud;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Trash,
+    Shooter,
+    Elite,
+    Hunter,
+    Warden,
+}
+impl Kind {
+    fn radius(self) -> f32 {
+        match self {
+            Kind::Trash | Kind::Shooter => 1.3,
+            Kind::Elite => 2.2,
+            Kind::Hunter => 3.5,
+            Kind::Warden => 8.0,
+        }
+    }
+    fn priority(self) -> bool {
+        matches!(self, Kind::Hunter | Kind::Warden)
+    }
+    fn trash_like(self) -> bool {
+        !self.priority()
+    }
+}
+
+#[derive(Component)]
+struct Enemy {
+    kind: Kind,
+    hp: f32,
+    max: f32,
+    vel: Vec3,
+    cd: f32,
+    offset: Vec3,
+    burst_left: u8,
+}
+
+#[derive(Component)]
+struct Bullet {
+    vel: Vec3,
+    life: f32,
+    dmg: f32,
+    hostile: bool,
+}
+
+#[derive(Component)]
+struct Missile {
+    target: Entity,
+    vel: Vec3,
+    life: f32,
+}
+
+#[derive(Component)]
+struct Boom {
+    t: f32,
+    max: f32,
+    size: f32,
+}
+
+#[derive(Component)]
+struct BurstFx {
+    t: f32,
+}
+
+#[derive(Resource, Default)]
+struct Combat {
+    gun_cd: f32,
+    locks: Vec<Entity>,
+    lock_t: f32,
+    volley_cd: f32,
+    burst_cd: f32,
+    assist: Option<Entity>,
+    kills: u32,
+    prio_kills: u32,
+    hunter_respawn: f32,
+    warden_respawn: f32,
+    volley_kills_last: u32,
+    volley_pending: u32,
+}
+
+/// What the player wants this frame, from keyboard/mouse or the autopilot.
+#[derive(Resource, Default)]
+struct Intent {
+    mv: Vec3,
+    look: Vec2,
+    abs_look: Option<(f32, f32)>,
+    fire: bool,
+    lock: bool,
+    burst: bool,
+    dash: bool,
+}
+
+#[derive(Resource)]
+struct Bench {
+    phase: usize,
+    t: f32,
+    frames: u32,
+    time: f32,
+    worst: f32,
+    alive: u64,
+    lines: Vec<String>,
+    shots: u32,
+    shot_t: f32,
+}
+
+// ---------------------------------------------------------------- app
+
+fn main() {
+    let Some(cfg) = parse_args() else { return };
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..").to_string();
+    App::new()
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "proto_flight — TAKOAI-146 throwaway".into(),
+                        resolution: WindowResolution::new(1280, 720)
+                            .with_scale_factor_override(1.0),
+                        present_mode: if cfg.vsync {
+                            PresentMode::AutoVsync
+                        } else {
+                            PresentMode::AutoNoVsync
+                        },
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(AssetPlugin {
+                    file_path: root,
+                    ..default()
+                }),
+        )
+        .add_plugins(FrameTimeDiagnosticsPlugin::default())
+        .insert_resource(cfg)
+        .insert_resource(Rng(0x9E37_79B9_7F4A_7C15))
+        .insert_resource(ClearColor(Color::srgb(0.01, 0.01, 0.025)))
+        .insert_resource(GlobalAmbientLight {
+            color: Color::WHITE,
+            brightness: 250.0,
+            ..default()
+        })
+        .init_resource::<Combat>()
+        .init_resource::<Intent>()
+        .insert_resource(Bench {
+            phase: 0,
+            t: 0.0,
+            frames: 0,
+            time: 0.0,
+            worst: 0.0,
+            alive: 0,
+            lines: vec![],
+            shots: 0,
+            shot_t: 0.0,
+        })
+        .add_systems(Startup, setup)
+        .add_systems(
+            Update,
+            (
+                read_input,
+                autopilot,
+                move_player,
+                follow_camera,
+                weapons,
+                enemy_ai,
+                projectiles,
+                spawner,
+                fx,
+                hud_gizmos,
+                hud_text,
+                bench_and_capture,
+            )
+                .chain(),
+        )
+        .run();
+}
+
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    assets: Res<AssetServer>,
+    cfg: Res<Cfg>,
+    mut gizmo_store: ResMut<GizmoConfigStore>,
+    mut rng: ResMut<Rng>,
+) {
+    let (gc, _) = gizmo_store.config_mut::<DefaultGizmoConfigGroup>();
+    gc.depth_bias = -1.0; // all gizmos are HUD: always on top
+    gc.line.width = 2.0;
+
+    let emissive = |mats: &mut Assets<StandardMaterial>, c: LinearRgba, k: f32| {
+        mats.add(StandardMaterial {
+            base_color: Color::from(c),
+            emissive: c * k,
+            ..default()
+        })
+    };
+    let kit = Kit {
+        trash_mesh: meshes.add(Cone {
+            radius: 0.9,
+            height: 2.6,
+        }),
+        trash_mat: emissive(&mut mats, LinearRgba::rgb(0.9, 0.12, 0.1), 2.0),
+        shooter_mat: emissive(&mut mats, LinearRgba::rgb(0.9, 0.35, 0.6), 2.0),
+        elite_mesh: meshes.add(Cuboid::new(2.6, 2.6, 2.6)),
+        elite_mat: emissive(&mut mats, LinearRgba::rgb(1.0, 0.55, 0.05), 3.0),
+        hunter_mesh: meshes.add(Sphere::new(3.0).mesh().ico(1).unwrap()),
+        hunter_mat: emissive(&mut mats, LinearRgba::rgb(1.0, 0.1, 1.0), 6.0),
+        warden_mesh: meshes.add(Torus::new(4.0, 8.0)),
+        warden_mat: emissive(&mut mats, LinearRgba::rgb(1.0, 0.8, 0.1), 4.0),
+        bullet_mesh: meshes.add(Sphere::new(0.35).mesh().ico(1).unwrap()),
+        pbullet_mat: emissive(&mut mats, LinearRgba::rgb(1.0, 1.0, 0.5), 8.0),
+        ebullet_mat: emissive(&mut mats, LinearRgba::rgb(1.0, 0.3, 0.05), 8.0),
+        missile_mesh: meshes.add(Capsule3d::new(0.25, 1.4)),
+        missile_mat: emissive(&mut mats, LinearRgba::rgb(0.2, 0.9, 1.0), 10.0),
+        boom_mesh: meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap()),
+        boom_mat: mats.add(StandardMaterial {
+            base_color: Color::srgba(1.0, 0.6, 0.2, 0.5),
+            emissive: LinearRgba::rgb(4.0, 1.6, 0.3),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            ..default()
+        }),
+        burst_mat: mats.add(StandardMaterial {
+            base_color: Color::srgba(0.4, 0.8, 1.0, 0.35),
+            emissive: LinearRgba::rgb(0.6, 1.5, 3.0),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            ..default()
+        }),
+    };
+
+    // Camera
+    commands.spawn((
+        MainCam,
+        Camera3d::default(),
+        Hdr,
+        Bloom::NATURAL,
+        Projection::Perspective(PerspectiveProjection {
+            fov: FOV,
+            near: 0.1,
+            far: 4000.0,
+            ..default()
+        }),
+        Transform::from_xyz(0.0, 3.0, 12.0),
+    ));
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 4000.0,
+            ..default()
+        },
+        Transform::from_xyz(1.0, 2.0, 1.5).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+
+    // Player
+    let player = commands
+        .spawn((
+            Player {
+                vel: Vec3::ZERO,
+                yaw: 0.0,
+                pitch: 0.0,
+                dash_cd: 0.0,
+                iframes: 0.0,
+                hp: 100.0,
+                since_hit: 10.0,
+                downs: 0,
+                rail_z: 0.0,
+                hit_flash: 0.0,
+            },
+            Transform::default(),
+            Visibility::default(),
+        ))
+        .id();
+    if cfg.capsule {
+        let m = meshes.add(Capsule3d::new(0.8, 2.0));
+        let mat = mats.add(StandardMaterial {
+            base_color: Color::srgb(0.6, 0.7, 0.8),
+            ..default()
+        });
+        commands.entity(player).with_child((
+            Mesh3d(m),
+            MeshMaterial3d(mat),
+            Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
+        ));
+    } else {
+        // Rounded mech study from Art; glTF faces +Z, Bevy forward is -Z.
+        commands.entity(player).with_child((
+            bevy::world_serialization::WorldAssetRoot(assets.load(
+                GltfAssetLabel::Scene(0).from_asset("design/art/battleship-mech-3d/mech.glb"),
+            )),
+            Transform::from_xyz(0.0, -1.0, 0.0).with_rotation(Quat::from_rotation_y(PI)),
+        ));
+    }
+    // engine glow so the player reads against the dark
+    let glow = meshes.add(Sphere::new(0.35).mesh().ico(1).unwrap());
+    let glow_mat = emissive(&mut mats, LinearRgba::rgb(0.3, 0.8, 1.0), 10.0);
+    commands.entity(player).with_child((
+        Mesh3d(glow),
+        MeshMaterial3d(glow_mat),
+        Transform::from_xyz(0.0, -0.6, 1.4),
+    ));
+
+    // Void fissure: a tall glowing tear with rings and a strong light.
+    let tear = meshes.add(Capsule3d::new(5.0, 160.0));
+    let tear_mat = emissive(&mut mats, LinearRgba::rgb(0.7, 0.3, 1.0), 12.0);
+    let ring = meshes.add(Torus::new(55.0, 58.0));
+    let ring_mat = emissive(&mut mats, LinearRgba::rgb(0.5, 0.1, 0.9), 6.0);
+    commands.spawn((
+        Mesh3d(tear.clone()),
+        MeshMaterial3d(tear_mat.clone()),
+        Transform::from_translation(FISSURE),
+    ));
+    for k in 0..3 {
+        let a = k as f32 * 0.7;
+        commands.spawn((
+            Mesh3d(ring.clone()),
+            MeshMaterial3d(ring_mat.clone()),
+            Transform::from_translation(FISSURE)
+                .with_rotation(Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(a))
+                .with_scale(Vec3::splat(1.0 + k as f32 * 0.35)),
+        ));
+    }
+    commands.spawn((
+        PointLight {
+            intensity: 5.0e9,
+            range: 1500.0,
+            color: Color::srgb(0.7, 0.4, 1.0),
+            ..default()
+        },
+        Transform::from_translation(FISSURE + Vec3::Z * 20.0),
+    ));
+
+    // Starfield parented to an entity that follows the camera (at "infinity").
+    let star = meshes.add(Sphere::new(2.5).mesh().ico(0).unwrap());
+    let star_mat = mats.add(StandardMaterial {
+        base_color: Color::WHITE,
+        emissive: LinearRgba::rgb(3.0, 3.0, 3.5),
+        unlit: true,
+        ..default()
+    });
+    let stars = commands
+        .spawn((Stars, Transform::default(), Visibility::default()))
+        .id();
+    for _ in 0..1500 {
+        let p = rng.unit() * 2500.0;
+        let s = rng.range(0.4, 1.4);
+        commands.entity(stars).with_child((
+            Mesh3d(star.clone()),
+            MeshMaterial3d(star_mat.clone()),
+            Transform::from_translation(p).with_scale(Vec3::splat(s)),
+        ));
+    }
+    // Some dust near the play space so speed reads.
+    let dust = meshes.add(Cuboid::new(0.4, 0.4, 0.4));
+    let dust_mat = mats.add(StandardMaterial {
+        base_color: Color::srgb(0.3, 0.3, 0.4),
+        ..default()
+    });
+    for _ in 0..800 {
+        let p = Vec3::new(
+            rng.range(-300., 300.),
+            rng.range(-200., 200.),
+            rng.range(-500., 150.),
+        );
+        commands.spawn((
+            Mesh3d(dust.clone()),
+            MeshMaterial3d(dust_mat.clone()),
+            Transform::from_translation(p),
+        ));
+    }
+
+    commands.spawn((
+        Hud,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(15.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.85, 0.95, 1.0)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(10.0),
+            top: Val::Px(8.0),
+            ..default()
+        },
+    ));
+
+    commands.insert_resource(kit);
+}
+
+// ---------------------------------------------------------------- input
+
+fn read_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    mut cursor: Single<&mut CursorOptions>,
+    mut intent: ResMut<Intent>,
+    mut cfg: ResMut<Cfg>,
+    mut commands: Commands,
+    enemies: Query<Entity, With<Enemy>>,
+    mut player: Single<(&mut Player, &mut Transform)>,
+    mut combat: ResMut<Combat>,
+) {
+    if keys.just_pressed(KeyCode::Digit1) {
+        cfg.count = 100;
+    }
+    if keys.just_pressed(KeyCode::Digit2) {
+        cfg.count = 300;
+    }
+    if keys.just_pressed(KeyCode::Digit3) {
+        cfg.count = 500;
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        cfg.corridor = !cfg.corridor;
+        let (p, t) = &mut *player;
+        p.rail_z = t.translation.z.clamp(-330.0, 0.0);
+    }
+    if keys.just_pressed(KeyCode::KeyI) {
+        cfg.arrows = (cfg.arrows + 1) % 3;
+    }
+    if keys.just_pressed(KeyCode::KeyP) {
+        cfg.autoplay = !cfg.autoplay;
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        for e in &enemies {
+            commands.entity(e).despawn();
+        }
+        let (p, t) = &mut *player;
+        **t = Transform::default();
+        p.vel = Vec3::ZERO;
+        p.yaw = 0.0;
+        p.pitch = 0.0;
+        p.hp = 100.0;
+        p.rail_z = 0.0;
+        *combat = Combat::default();
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        cursor.grab_mode = CursorGrabMode::None;
+        cursor.visible = true;
+    }
+    let grabbed = cursor.grab_mode != CursorGrabMode::None;
+    if !grabbed && mouse.just_pressed(MouseButton::Left) && !cfg.autoplay {
+        cursor.grab_mode = CursorGrabMode::Locked;
+        cursor.visible = false;
+        *intent = Intent::default();
+        return;
+    }
+    if cfg.autoplay {
+        return;
+    }
+    let axis =
+        |a: KeyCode, b: KeyCode| keys.pressed(a) as i32 as f32 - keys.pressed(b) as i32 as f32;
+    intent.mv = Vec3::new(
+        axis(KeyCode::KeyD, KeyCode::KeyA),
+        axis(KeyCode::Space, KeyCode::ControlLeft),
+        axis(KeyCode::KeyW, KeyCode::KeyS),
+    );
+    intent.look = if grabbed {
+        motion.delta * 0.0025
+    } else {
+        Vec2::ZERO
+    };
+    intent.abs_look = None;
+    intent.fire = grabbed && mouse.pressed(MouseButton::Left);
+    intent.lock = grabbed && mouse.pressed(MouseButton::Right);
+    intent.burst = keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::KeyQ);
+    intent.dash = keys.just_pressed(KeyCode::ShiftLeft);
+}
+
+/// Scripted pilot used for `--bench`, `--capture` and the P toggle: sweeps the
+/// view across the fissure front, holds mass-lock, fires and bursts.
+fn autopilot(
+    cfg: Res<Cfg>,
+    time: Res<Time>,
+    mut intent: ResMut<Intent>,
+    player: Single<&Transform, With<Player>>,
+    enemies: Query<&Transform, With<Enemy>>,
+    combat: Res<Combat>,
+) {
+    if !cfg.autoplay {
+        return;
+    }
+    let t = time.elapsed_secs();
+    let to_f = FISSURE - player.translation;
+    let yaw_f = (-to_f.x).atan2(-to_f.z);
+    let yaw = yaw_f
+        + 0.55 * (0.33 * t).sin()
+        + if (t / 9.0) as i32 % 3 == 2 {
+            PI * 0.8
+        } else {
+            0.0
+        };
+    let pitch = 0.18 * (0.5 * t).sin();
+    intent.abs_look = Some((yaw, pitch));
+    intent.mv = Vec3::new((0.7 * t).sin(), 0.4 * (0.45 * t).cos(), 0.3);
+    intent.fire = true;
+    intent.lock = (t % 1.8) < 1.3;
+    let near = enemies
+        .iter()
+        .filter(|e| e.translation.distance_squared(player.translation) < 30.0 * 30.0)
+        .count();
+    intent.burst = near >= 4 && combat.burst_cd <= 0.0;
+    intent.dash = (t % 3.3) < time.delta_secs();
+}
+
+// ---------------------------------------------------------------- player
+
+fn move_player(
+    time: Res<Time>,
+    intent: Res<Intent>,
+    cfg: Res<Cfg>,
+    mut q: Single<(&mut Player, &mut Transform)>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    let (p, tf) = &mut *q;
+    if let Some((y, pt)) = intent.abs_look {
+        let k = (4.0 * dt).min(1.0);
+        let mut d = y - p.yaw;
+        d = (d + PI).rem_euclid(TAU) - PI;
+        p.yaw += d * k;
+        p.pitch += (pt - p.pitch) * k;
+    } else {
+        p.yaw -= intent.look.x;
+        p.pitch = (p.pitch - intent.look.y).clamp(-1.45, 1.45);
+    }
+    let rot = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.0);
+    let local = Vec3::new(intent.mv.x, intent.mv.y, -intent.mv.z);
+    let wish = if local.length_squared() > 0.0 {
+        rot * local.normalize() * PLAYER_SPEED
+    } else {
+        Vec3::ZERO
+    };
+    p.vel = p.vel.lerp(wish, (3.5 * dt).min(1.0));
+    p.dash_cd -= dt;
+    p.iframes -= dt;
+    p.hit_flash -= dt;
+    p.since_hit += dt;
+    if intent.dash && p.dash_cd <= 0.0 {
+        let dir = if wish.length_squared() > 0.0 {
+            wish.normalize()
+        } else {
+            rot * Vec3::NEG_Z
+        };
+        p.vel += dir * 120.0;
+        p.dash_cd = 1.0;
+        p.iframes = 0.3;
+    }
+    p.vel = p.vel.clamp_length_max(170.0);
+    if p.since_hit > 3.0 {
+        p.hp = (p.hp + 4.0 * dt).min(100.0);
+    }
+    let vel = p.vel;
+    tf.translation += vel * dt;
+    if cfg.corridor {
+        p.rail_z -= CORRIDOR_DRIFT * dt;
+        if p.rail_z < -330.0 {
+            p.rail_z += 330.0;
+            tf.translation.z += 330.0;
+        }
+        let rz = p.rail_z;
+        tf.translation.z = tf.translation.z.clamp(rz - 12.0, rz + 6.0);
+        let r = Vec2::new(tf.translation.x, tf.translation.y);
+        if r.length() > CORRIDOR_RADIUS {
+            let c = r.normalize() * CORRIDOR_RADIUS;
+            tf.translation.x = c.x;
+            tf.translation.y = c.y;
+        }
+    }
+    tf.rotation = rot;
+}
+
+fn follow_camera(
+    time: Res<Time>,
+    player: Single<&Transform, (With<Player>, Without<MainCam>)>,
+    mut cam: Single<&mut Transform, (With<MainCam>, Without<Player>, Without<Stars>)>,
+    mut stars: Single<&mut Transform, (With<Stars>, Without<MainCam>, Without<Player>)>,
+) {
+    let dt = time.delta_secs();
+    let target = player.translation + player.rotation * Vec3::new(0.0, 3.0, 12.0);
+    let k = 1.0 - (-14.0 * dt).exp();
+    cam.translation = cam.translation.lerp(target, k);
+    cam.rotation = player.rotation;
+    stars.translation = cam.translation;
+}
+
+// ---------------------------------------------------------------- combat
+
+fn angle_to(cam: &Transform, p: Vec3) -> (f32, f32) {
+    let d = p - cam.translation;
+    let dist = d.length();
+    let fwd = cam.rotation * Vec3::NEG_Z;
+    let c = (d.dot(fwd) / dist.max(1e-3)).clamp(-1.0, 1.0);
+    (c.acos(), dist)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn weapons(
+    mut commands: Commands,
+    time: Res<Time>,
+    intent: Res<Intent>,
+    kit: Res<Kit>,
+    mut rng: ResMut<Rng>,
+    mut combat: ResMut<Combat>,
+    cam: Single<&Transform, With<MainCam>>,
+    player: Single<&Transform, (With<Player>, Without<MainCam>)>,
+    mut enemies: Query<(Entity, &Transform, &mut Enemy), (Without<Player>, Without<MainCam>)>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    combat.gun_cd -= dt;
+    combat.volley_cd -= dt;
+    combat.burst_cd -= dt;
+    combat.lock_t -= dt;
+    let cam = *cam;
+    let origin = player.translation + player.rotation * Vec3::new(0.0, 0.3, -2.0);
+
+    // Soft aim assist: pick the enemy nearest the crosshair inside a small cone.
+    let mut best: Option<(Entity, f32, Vec3)> = None;
+    for (e, tf, en) in &enemies {
+        let (a, dist) = angle_to(cam, tf.translation);
+        let cone = if en.kind.priority() { 7.0 } else { 4.0 } * PI / 180.0;
+        if dist < 380.0 && a < cone && best.is_none_or(|b| a < b.1) {
+            let lead = tf.translation + en.vel * ((tf.translation - origin).length() / GUN_SPEED);
+            best = Some((e, a, lead));
+        }
+    }
+    combat.assist = best.map(|b| b.0);
+    if intent.fire && combat.gun_cd <= 0.0 {
+        combat.gun_cd = 0.075;
+        let aim = best
+            .map(|b| b.2)
+            .unwrap_or(cam.translation + cam.rotation * Vec3::NEG_Z * 300.0);
+        let dir = (aim - origin).normalize();
+        commands.spawn((
+            Bullet {
+                vel: dir * GUN_SPEED,
+                life: 1.4,
+                dmg: 1.0,
+                hostile: false,
+            },
+            Mesh3d(kit.bullet_mesh.clone()),
+            MeshMaterial3d(kit.pbullet_mat.clone()),
+            Transform::from_translation(origin),
+        ));
+    }
+
+    // Mass-lock: hold to paint targets in a cone, release to fire.
+    combat
+        .locks
+        .retain(|e| enemies.get(*e).is_ok_and(|(_, _, en)| en.hp > 0.0));
+    if intent.lock && combat.volley_cd <= 0.0 {
+        if combat.lock_t <= 0.0 && combat.locks.len() < MAX_LOCKS {
+            let mut pick: Option<(Entity, f32)> = None;
+            for (e, tf, _) in &enemies {
+                let (a, dist) = angle_to(cam, tf.translation);
+                if dist < LOCK_RANGE
+                    && a < LOCK_CONE
+                    && !combat.locks.contains(&e)
+                    && pick.is_none_or(|p| a < p.1)
+                {
+                    pick = Some((e, a));
+                }
+            }
+            if let Some((e, _)) = pick {
+                combat.locks.push(e);
+                combat.lock_t = 0.035;
+            }
+        }
+    } else if !combat.locks.is_empty() {
+        let fwd = player.rotation * Vec3::NEG_Z;
+        let locks = std::mem::take(&mut combat.locks);
+        combat.volley_pending = locks.len() as u32;
+        for target in locks {
+            let spread = (rng.unit() + fwd * 1.2).normalize() * 70.0;
+            commands.spawn((
+                Missile {
+                    target,
+                    vel: spread,
+                    life: 4.0,
+                },
+                Mesh3d(kit.missile_mesh.clone()),
+                MeshMaterial3d(kit.missile_mat.clone()),
+                Transform::from_translation(origin),
+            ));
+        }
+        combat.volley_cd = 0.5;
+    }
+
+    // Radial burst.
+    if intent.burst && combat.burst_cd <= 0.0 {
+        combat.burst_cd = 4.0;
+        commands.spawn((
+            BurstFx { t: 0.0 },
+            Mesh3d(kit.boom_mesh.clone()),
+            MeshMaterial3d(kit.burst_mat.clone()),
+            Transform::from_translation(player.translation),
+        ));
+        for (_, tf, mut en) in &mut enemies {
+            let d = tf.translation - player.translation;
+            if d.length() < BURST_RADIUS + en.kind.radius() {
+                let dmg = match en.kind {
+                    Kind::Trash | Kind::Shooter => 5.0,
+                    Kind::Elite => 10.0,
+                    Kind::Hunter => 20.0,
+                    Kind::Warden => 30.0,
+                };
+                en.vel += d.normalize_or_zero() * 50.0;
+                hurt(
+                    &mut commands,
+                    &kit,
+                    &mut combat,
+                    &mut en,
+                    tf.translation,
+                    dmg,
+                );
+            }
+        }
+    }
+}
+
+fn hurt(
+    commands: &mut Commands,
+    kit: &Kit,
+    combat: &mut Combat,
+    en: &mut Enemy,
+    at: Vec3,
+    dmg: f32,
+) -> bool {
+    if en.hp <= 0.0 {
+        return false;
+    }
+    en.hp -= dmg;
+    if en.hp <= 0.0 {
+        combat.kills += 1;
+        match en.kind {
+            Kind::Hunter => {
+                combat.prio_kills += 1;
+                combat.hunter_respawn = 8.0;
+            }
+            Kind::Warden => {
+                combat.prio_kills += 1;
+                combat.warden_respawn = 15.0;
+            }
+            _ => {}
+        }
+        let size = en.kind.radius() * 1.8;
+        commands.spawn((
+            Boom {
+                t: 0.0,
+                max: 0.35,
+                size,
+            },
+            Mesh3d(kit.boom_mesh.clone()),
+            MeshMaterial3d(kit.boom_mat.clone()),
+            Transform::from_translation(at).with_scale(Vec3::splat(0.1)),
+        ));
+        return true;
+    }
+    false
+}
+
+fn hit_player(p: &mut Player, dmg: f32) {
+    if p.iframes > 0.0 {
+        return;
+    }
+    p.hp -= dmg;
+    p.since_hit = 0.0;
+    p.hit_flash = 0.15;
+    if p.hp <= 0.0 {
+        p.downs += 1;
+        p.hp = 100.0;
+        p.iframes = 2.0;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enemy_ai(
+    mut commands: Commands,
+    time: Res<Time>,
+    kit: Res<Kit>,
+    mut rng: ResMut<Rng>,
+    mut combat: ResMut<Combat>,
+    mut player: Single<(&mut Player, &Transform)>,
+    mut enemies: Query<(Entity, &mut Transform, &mut Enemy), Without<Player>>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    let (p, ptf) = &mut *player;
+    let pp = ptf.translation;
+    for (e, mut tf, mut en) in &mut enemies {
+        if en.hp <= 0.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let to = pp - tf.translation;
+        let dist = to.length();
+        if dist > 1400.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let dir = to / dist.max(1e-3);
+        let orbit = dir.cross(Vec3::Y).normalize_or_zero();
+        let (speed, hold, turn) = match en.kind {
+            Kind::Trash => (55.0, 0.0, 1.6),
+            Kind::Shooter => (38.0, 75.0, 1.4),
+            Kind::Elite => (44.0, 55.0, 1.8),
+            Kind::Hunter => (75.0, 60.0, 2.5),
+            Kind::Warden => (20.0, 0.0, 1.0),
+        };
+        let desired = match en.kind {
+            Kind::Warden => {
+                // Holds the line between the fissure and the player.
+                let goal = pp + (FISSURE - pp).normalize_or_zero() * 130.0 + en.offset;
+                (goal - tf.translation).clamp_length_max(1.0) * speed
+            }
+            _ if hold > 0.0 && dist < hold => {
+                let side = if en.offset.x > 0.0 { 1.0 } else { -1.0 };
+                orbit * side * speed * 0.6 - dir * (hold - dist).min(10.0)
+            }
+            _ => {
+                let goal = if dist > 35.0 { pp + en.offset } else { pp };
+                (goal - tf.translation).normalize_or_zero() * speed
+            }
+        };
+        let v = en.vel.lerp(desired, (turn * dt).min(1.0));
+        en.vel = v;
+        tf.translation += v * dt;
+        if v.length_squared() > 1.0 {
+            tf.rotation = Quat::from_rotation_arc(Vec3::Y, v.normalize());
+        }
+        if en.kind == Kind::Warden {
+            tf.rotate_local_z(dt);
+        }
+
+        // contact
+        if dist < en.kind.radius() + 1.5 {
+            if en.kind.trash_like() {
+                hit_player(p, 4.0);
+                en.hp = 0.0;
+                commands.spawn((
+                    Boom {
+                        t: 0.0,
+                        max: 0.3,
+                        size: 3.0,
+                    },
+                    Mesh3d(kit.boom_mesh.clone()),
+                    MeshMaterial3d(kit.boom_mat.clone()),
+                    Transform::from_translation(tf.translation),
+                ));
+                commands.entity(e).despawn();
+                continue;
+            } else {
+                hit_player(p, 10.0 * dt);
+            }
+        }
+
+        // shooting
+        en.cd -= dt;
+        let shoot = |commands: &mut Commands, from: Vec3, vel: Vec3, dmg: f32| {
+            commands.spawn((
+                Bullet {
+                    vel,
+                    life: 6.0,
+                    dmg,
+                    hostile: true,
+                },
+                Mesh3d(kit.bullet_mesh.clone()),
+                MeshMaterial3d(kit.ebullet_mat.clone()),
+                Transform::from_translation(from).with_scale(Vec3::splat(1.6)),
+            ));
+        };
+        if en.cd <= 0.0 {
+            match en.kind {
+                Kind::Trash => en.cd = 99.0,
+                Kind::Shooter if dist < 170.0 => {
+                    shoot(&mut commands, tf.translation, dir * 45.0, 2.0);
+                    en.cd = rng.range(3.0, 5.0);
+                }
+                Kind::Elite if dist < 200.0 => {
+                    if en.burst_left == 0 {
+                        en.burst_left = 3;
+                    }
+                    shoot(&mut commands, tf.translation, dir * 60.0, 3.0);
+                    en.burst_left -= 1;
+                    en.cd = if en.burst_left > 0 {
+                        0.2
+                    } else {
+                        rng.range(2.5, 4.0)
+                    };
+                }
+                Kind::Hunter if dist < 250.0 => {
+                    if en.burst_left == 0 {
+                        en.burst_left = 4;
+                    }
+                    let lead = dir + p.vel / 110.0 * 0.5;
+                    shoot(&mut commands, tf.translation, lead.normalize() * 110.0, 6.0);
+                    en.burst_left -= 1;
+                    en.cd = if en.burst_left > 0 { 0.12 } else { 2.2 };
+                }
+                Kind::Warden if dist < 300.0 => {
+                    for _ in 0..24 {
+                        let d = (dir + rng.unit() * 0.35).normalize();
+                        shoot(&mut commands, tf.translation, d * 55.0, 5.0);
+                    }
+                    en.cd = 3.2;
+                }
+                _ => en.cd = 0.5,
+            }
+        }
+    }
+    let _ = &mut combat;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn projectiles(
+    mut commands: Commands,
+    time: Res<Time>,
+    kit: Res<Kit>,
+    mut combat: ResMut<Combat>,
+    mut player: Single<(&mut Player, &Transform)>,
+    mut bullets: Query<
+        (Entity, &mut Transform, &mut Bullet),
+        (Without<Player>, Without<Enemy>, Without<Missile>),
+    >,
+    mut missiles: Query<
+        (Entity, &mut Transform, &mut Missile),
+        (Without<Player>, Without<Enemy>, Without<Bullet>),
+    >,
+    mut enemies: Query<
+        (&Transform, &mut Enemy),
+        (Without<Player>, Without<Bullet>, Without<Missile>),
+    >,
+) {
+    let dt = time.delta_secs().min(0.05);
+    let (p, ptf) = &mut *player;
+    let pp = ptf.translation;
+    for (e, mut tf, mut b) in &mut bullets {
+        b.life -= dt;
+        let a = tf.translation;
+        let bpos = a + b.vel * dt;
+        tf.translation = bpos;
+        if b.life <= 0.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        if b.hostile {
+            if seg_dist(a, bpos, pp) < 1.6 {
+                hit_player(p, b.dmg);
+                commands.entity(e).despawn();
+            }
+            continue;
+        }
+        for (etf, mut en) in &mut enemies {
+            if en.hp > 0.0 && seg_dist(a, bpos, etf.translation) < en.kind.radius() + 0.4 {
+                hurt(
+                    &mut commands,
+                    &kit,
+                    &mut combat,
+                    &mut en,
+                    etf.translation,
+                    b.dmg,
+                );
+                commands.entity(e).despawn();
+                break;
+            }
+        }
+    }
+    for (e, mut tf, mut m) in &mut missiles {
+        m.life -= dt;
+        if m.life <= 0.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        if let Ok((etf, mut en)) = enemies.get_mut(m.target) {
+            if en.hp > 0.0 {
+                let to = etf.translation - tf.translation;
+                let desired = to.normalize_or_zero() * 190.0;
+                m.vel = m.vel.lerp(desired, (5.0 * dt).min(1.0));
+                if to.length() < en.kind.radius() + 1.5 {
+                    if hurt(
+                        &mut commands,
+                        &kit,
+                        &mut combat,
+                        &mut en,
+                        etf.translation,
+                        3.0,
+                    ) {
+                        combat.volley_kills_last += 1;
+                    }
+                    commands.entity(e).despawn();
+                    continue;
+                }
+            }
+        }
+        let v = m.vel;
+        tf.translation += v * dt;
+        if v.length_squared() > 1.0 {
+            tf.rotation = Quat::from_rotation_arc(Vec3::Y, v.normalize());
+        }
+    }
+}
+
+fn seg_dist(a: Vec3, b: Vec3, p: Vec3) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+    (a + ab * t).distance(p)
+}
+
+fn spawner(
+    mut commands: Commands,
+    time: Res<Time>,
+    cfg: Res<Cfg>,
+    kit: Res<Kit>,
+    mut rng: ResMut<Rng>,
+    mut combat: ResMut<Combat>,
+    player: Single<&Transform, With<Player>>,
+    enemies: Query<(Entity, &Enemy)>,
+) {
+    let dt = time.delta_secs().min(0.05);
+    let mut trash = 0usize;
+    let (mut hunter, mut warden) = (false, false);
+    for (e, en) in &enemies {
+        match en.kind {
+            Kind::Hunter => hunter = true,
+            Kind::Warden => warden = true,
+            _ => {
+                trash += 1;
+                if trash > cfg.count {
+                    commands.entity(e).despawn();
+                }
+            }
+        }
+    }
+    let pp = player.translation;
+    let mut budget = 30;
+    while trash < cfg.count && budget > 0 {
+        budget -= 1;
+        trash += 1;
+        let r = rng.f();
+        let kind = if r < 0.015 {
+            Kind::Elite
+        } else if r < 0.25 {
+            Kind::Shooter
+        } else {
+            Kind::Trash
+        };
+        // ~85% pour out of the fissure (the "front"), the rest flank.
+        let pos = if rng.f() < 0.85 {
+            FISSURE + rng.unit() * rng.range(10.0, 90.0)
+        } else {
+            pp + rng.unit() * rng.range(250.0, 350.0)
+        };
+        spawn_enemy(&mut commands, &kit, &mut rng, kind, pos, pp);
+    }
+    combat.hunter_respawn -= dt;
+    combat.warden_respawn -= dt;
+    if !hunter && combat.hunter_respawn <= 0.0 {
+        combat.hunter_respawn = 1e9;
+        let pos = FISSURE + rng.unit() * 40.0;
+        spawn_enemy(&mut commands, &kit, &mut rng, Kind::Hunter, pos, pp);
+    }
+    if !warden && combat.warden_respawn <= 0.0 {
+        combat.warden_respawn = 1e9;
+        let pos = FISSURE + Vec3::Z * 60.0;
+        spawn_enemy(&mut commands, &kit, &mut rng, Kind::Warden, pos, pp);
+    }
+}
+
+fn spawn_enemy(commands: &mut Commands, kit: &Kit, rng: &mut Rng, kind: Kind, pos: Vec3, pp: Vec3) {
+    let (mesh, mat, hp) = match kind {
+        Kind::Trash => (&kit.trash_mesh, &kit.trash_mat, 1.0),
+        Kind::Shooter => (&kit.trash_mesh, &kit.shooter_mat, 1.0),
+        Kind::Elite => (&kit.elite_mesh, &kit.elite_mat, 6.0),
+        Kind::Hunter => (&kit.hunter_mesh, &kit.hunter_mat, 80.0),
+        Kind::Warden => (&kit.warden_mesh, &kit.warden_mat, 450.0),
+    };
+    let off = rng.unit() * rng.range(5.0, 30.0);
+    commands.spawn((
+        Enemy {
+            kind,
+            hp,
+            max: hp,
+            vel: (pp - pos).normalize_or_zero() * 20.0,
+            cd: rng.range(1.0, 4.0),
+            offset: if kind == Kind::Warden {
+                Vec3::ZERO
+            } else {
+                off
+            },
+            burst_left: 0,
+        },
+        Mesh3d(mesh.clone()),
+        MeshMaterial3d(mat.clone()),
+        Transform::from_translation(pos),
+    ));
+}
+
+fn fx(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut booms: Query<(Entity, &mut Transform, &mut Boom), Without<BurstFx>>,
+    mut bursts: Query<(Entity, &mut Transform, &mut BurstFx), Without<Boom>>,
+    player: Single<&Transform, (With<Player>, Without<Boom>, Without<BurstFx>)>,
+) {
+    let dt = time.delta_secs();
+    for (e, mut tf, mut b) in &mut booms {
+        b.t += dt;
+        let k = b.t / b.max;
+        if k >= 1.0 {
+            commands.entity(e).despawn();
+        } else {
+            tf.scale = Vec3::splat(b.size * (0.3 + k));
+        }
+    }
+    for (e, mut tf, mut b) in &mut bursts {
+        b.t += dt;
+        let k = b.t / 0.3;
+        if k >= 1.0 {
+            commands.entity(e).despawn();
+        } else {
+            tf.translation = player.translation;
+            tf.scale = Vec3::splat(BURST_RADIUS * k);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- HUD
+
+/// Screen space in "height units": y in [-1, 1], x in [-aspect, aspect].
+struct View {
+    pos: Vec3,
+    rot: Quat,
+    inv: Mat4,
+    tan: f32,
+    aspect: f32,
+}
+impl View {
+    /// Returns (screen point, view depth). Depth <= 0 means behind the camera.
+    fn project(&self, p: Vec3) -> (Vec2, f32) {
+        let v = self.inv.transform_point3(p);
+        let depth = -v.z;
+        if depth <= 0.01 {
+            return (Vec2::new(v.x, v.y), depth);
+        }
+        (Vec2::new(v.x, v.y) / (depth * self.tan), depth)
+    }
+    fn on_screen(&self, s: Vec2, depth: f32) -> bool {
+        depth > 0.01 && s.y.abs() < 1.0 && s.x.abs() < self.aspect
+    }
+    fn world(&self, s: Vec2) -> Vec3 {
+        self.pos + self.rot * Vec3::new(s.x * HUD_D * self.tan, s.y * HUD_D * self.tan, -HUD_D)
+    }
+    fn poly(&self, g: &mut Gizmos, pts: &[Vec2], color: Color) {
+        g.linestrip(pts.iter().map(|s| self.world(*s)), color);
+    }
+    fn ring(&self, g: &mut Gizmos, c: Vec2, r: f32, color: Color) {
+        let pts: Vec<Vec2> = (0..=20)
+            .map(|i| c + Vec2::from_angle(i as f32 / 20.0 * TAU) * r)
+            .collect();
+        self.poly(g, &pts, color);
+    }
+    fn diamond(&self, g: &mut Gizmos, c: Vec2, r: f32, color: Color) {
+        self.poly(
+            g,
+            &[
+                c + Vec2::Y * r,
+                c + Vec2::X * r,
+                c - Vec2::Y * r,
+                c - Vec2::X * r,
+                c + Vec2::Y * r,
+            ],
+            color,
+        );
+    }
+    fn square(&self, g: &mut Gizmos, c: Vec2, r: f32, color: Color) {
+        let (a, b) = (Vec2::new(r, r), Vec2::new(r, -r));
+        self.poly(g, &[c + a, c + b, c - a, c - b, c + a], color);
+    }
+}
+
+const C_TRASH: Color = Color::srgb(1.0, 0.25, 0.2);
+const C_ELITE: Color = Color::srgb(1.0, 0.6, 0.1);
+const C_HUNTER: Color = Color::srgb(1.0, 0.2, 1.0);
+const C_WARDEN: Color = Color::srgb(1.0, 0.9, 0.2);
+const C_LOCK: Color = Color::srgb(0.2, 1.0, 1.0);
+
+#[allow(clippy::too_many_arguments)]
+fn hud_gizmos(
+    mut g: Gizmos,
+    cfg: Res<Cfg>,
+    combat: Res<Combat>,
+    intent: Res<Intent>,
+    window: Single<&Window>,
+    cam: Single<&Transform, With<MainCam>>,
+    player: Single<(&Transform, &Player), Without<MainCam>>,
+    enemies: Query<(Entity, &Transform, &Enemy), Without<MainCam>>,
+) {
+    let aspect = window.width() / window.height().max(1.0);
+    let view = View {
+        pos: cam.translation,
+        rot: cam.rotation,
+        inv: cam.to_matrix().inverse(),
+        tan: (FOV * 0.5).tan(),
+        aspect,
+    };
+    let (ptf, p) = *player;
+
+    // crosshair + lock cone
+    let ch = if p.hit_flash > 0.0 {
+        Color::srgb(1.0, 0.2, 0.2)
+    } else {
+        Color::srgba(0.8, 1.0, 1.0, 0.9)
+    };
+    view.ring(&mut g, Vec2::ZERO, 0.018, ch);
+    for d in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
+        view.poly(&mut g, &[d * 0.03, d * 0.05], ch);
+    }
+    if intent.lock && combat.volley_cd <= 0.0 {
+        let r = LOCK_CONE.tan() / view.tan;
+        view.ring(&mut g, Vec2::ZERO, r, Color::srgba(0.2, 1.0, 1.0, 0.35));
+    }
+
+    let arrow = |g: &mut Gizmos, d: Vec2, size: f32, color: Color, double: bool| {
+        let (mx, my) = (view.aspect * 0.95, 0.9);
+        let t = (mx / d.x.abs().max(1e-4)).min(my / d.y.abs().max(1e-4));
+        let c = d * t - d * size;
+        let perp = Vec2::new(-d.y, d.x);
+        let tip = c + d * size * 0.6;
+        let base = c - d * size * 0.4;
+        view.poly(
+            g,
+            &[tip, base + perp * size * 0.5, base - perp * size * 0.5, tip],
+            color,
+        );
+        if double {
+            let c2 = c - d * size * 0.7;
+            view.poly(
+                g,
+                &[
+                    c2 + perp * size * 0.5,
+                    c2 + d * size * 0.4,
+                    c2 - perp * size * 0.5,
+                ],
+                color,
+            );
+            view.poly(g, &[tip, base], color);
+        }
+    };
+
+    let mut small: Vec<(f32, Vec2, f32, Color)> = Vec::new();
+    for (e, tf, en) in &enemies {
+        let (s, depth) = view.project(tf.translation);
+        let on = view.on_screen(s, depth);
+        let locked = combat.locks.contains(&e);
+        let dist = tf.translation.distance(ptf.translation);
+        if on {
+            if locked {
+                view.diamond(&mut g, s, 0.022, C_LOCK);
+            }
+            if combat.assist == Some(e) {
+                view.ring(&mut g, s, 0.03, Color::srgb(1.0, 1.0, 0.4));
+            }
+            match en.kind {
+                Kind::Elite => {
+                    let r = 0.02;
+                    view.poly(
+                        &mut g,
+                        &[
+                            s + Vec2::new(-r, r * 1.6),
+                            s + Vec2::new(r, r * 1.6),
+                            s + Vec2::new(0.0, r * 0.8),
+                            s + Vec2::new(-r, r * 1.6),
+                        ],
+                        C_ELITE,
+                    );
+                }
+                Kind::Hunter | Kind::Warden => {
+                    let col = if en.kind == Kind::Hunter {
+                        C_HUNTER
+                    } else {
+                        C_WARDEN
+                    };
+                    let r = (en.kind.radius() / (depth * view.tan)).max(0.04);
+                    // corner brackets
+                    for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)] {
+                        let c = s + Vec2::new(sx, sy) * r;
+                        view.poly(
+                            &mut g,
+                            &[
+                                c - Vec2::new(sx * r * 0.45, 0.0),
+                                c,
+                                c - Vec2::new(0.0, sy * r * 0.45),
+                            ],
+                            col,
+                        );
+                    }
+                    if en.kind == Kind::Hunter {
+                        view.diamond(&mut g, s + Vec2::Y * (r + 0.035), 0.015, col);
+                    } else {
+                        view.square(&mut g, s + Vec2::Y * (r + 0.035), 0.013, col);
+                        view.square(&mut g, s + Vec2::Y * (r + 0.035), 0.007, col);
+                    }
+                    // hp bar
+                    let w = r * 1.6;
+                    let y = s.y - r - 0.02;
+                    view.poly(
+                        &mut g,
+                        &[Vec2::new(s.x - w, y), Vec2::new(s.x + w, y)],
+                        Color::srgba(0.3, 0.3, 0.3, 0.8),
+                    );
+                    let f = (en.hp / en.max).clamp(0.0, 1.0);
+                    view.poly(
+                        &mut g,
+                        &[Vec2::new(s.x - w, y), Vec2::new(s.x - w + 2.0 * w * f, y)],
+                        col,
+                    );
+                }
+                _ => {}
+            }
+        } else if cfg.arrows > 0 {
+            let d = if s.length_squared() < 1e-8 {
+                -Vec2::Y
+            } else {
+                s.normalize()
+            };
+            match en.kind {
+                Kind::Hunter | Kind::Warden => {
+                    let col = if en.kind == Kind::Hunter {
+                        C_HUNTER
+                    } else {
+                        C_WARDEN
+                    };
+                    let size = 0.035 + 0.06 * (1.0 - (dist / 500.0).min(1.0));
+                    arrow(&mut g, d, size, col, true);
+                }
+                Kind::Elite if dist < 250.0 => {
+                    small.push((dist * 0.6, d, 0.02 + 0.04 * (1.0 - dist / 250.0), C_ELITE));
+                }
+                Kind::Trash | Kind::Shooter if dist < 150.0 => {
+                    small.push((dist, d, 0.012 + 0.05 * (1.0 - dist / 150.0), C_TRASH));
+                }
+                _ => {}
+            }
+        }
+    }
+    if cfg.arrows == 1 {
+        small.sort_by(|a, b| a.0.total_cmp(&b.0));
+        small.truncate(20);
+    }
+    for (_, d, size, col) in small {
+        arrow(&mut g, d, size, col, false);
+    }
+    // Fissure marker (where the "front" is).
+    let (s, depth) = view.project(FISSURE);
+    if view.on_screen(s, depth) {
+        view.ring(&mut g, s, 0.05, Color::srgba(0.8, 0.5, 1.0, 0.6));
+    } else if cfg.arrows > 0 {
+        let d = if s.length_squared() < 1e-8 {
+            -Vec2::Y
+        } else {
+            s.normalize()
+        };
+        arrow(&mut g, d, 0.05, Color::srgb(0.75, 0.5, 1.0), false);
+    }
+    // Corridor tube outline (a ring ahead on the rail).
+    if cfg.corridor {
+        for dz in [20.0, 60.0] {
+            let c = Vec3::new(0.0, 0.0, p.rail_z - dz);
+            let pts: Vec<Vec3> = (0..=32)
+                .map(|i| {
+                    c + (Quat::from_rotation_z(i as f32 / 32.0 * TAU) * Vec3::X) * CORRIDOR_RADIUS
+                })
+                .collect();
+            g.linestrip(pts, Color::srgba(0.4, 0.7, 1.0, 0.25));
+        }
+    }
+}
+
+fn hud_text(
+    diagnostics: Res<DiagnosticsStore>,
+    cfg: Res<Cfg>,
+    combat: Res<Combat>,
+    player: Single<&Player>,
+    enemies: Query<&Enemy>,
+    mut text: Single<&mut Text, With<Hud>>,
+) {
+    let fps = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|d| d.smoothed())
+        .unwrap_or(0.0);
+    let mut n = [0usize; 5];
+    for en in &enemies {
+        n[en.kind as usize] += 1;
+    }
+    let alive: usize = n.iter().sum();
+    let cd = |t: f32| {
+        if t <= 0.0 {
+            "ready".to_string()
+        } else {
+            format!("{t:.1}s")
+        }
+    };
+    text.0 = format!(
+        "FPS {fps:.0}   enemies {alive} (trash {} shooter {} elite {} | hunter {} warden {})   target {}\n\
+         mode {}   arrows {}   kills {}  priority kills {}\n\
+         HP {:.0}  downs {}   locks {}/{}   burst {}   dash {}{}\n\
+         \n\
+         WASD move  mouse look  Space/Ctrl up/down  Shift dash\n\
+         LMB gun (aim assist)  RMB hold = mass-lock, release = volley  E/Q radial burst\n\
+         1/2/3 = 100/300/500 enemies  C corridor  I arrows (nearest/all/off)  P autopilot  R reset  Esc free mouse",
+        n[0],
+        n[1],
+        n[2],
+        n[3],
+        n[4],
+        cfg.count,
+        if cfg.corridor { "CORRIDOR" } else { "FREE" },
+        ["off", "nearest 20", "all"][cfg.arrows as usize],
+        combat.kills,
+        combat.prio_kills,
+        player.hp,
+        player.downs,
+        combat.locks.len(),
+        MAX_LOCKS,
+        cd(combat.burst_cd),
+        cd(player.dash_cd),
+        if cfg.autoplay { "   [AUTOPILOT]" } else { "" },
+    );
+}
+
+// ---------------------------------------------------------------- bench/capture
+
+fn bench_and_capture(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut cfg: ResMut<Cfg>,
+    mut bench: ResMut<Bench>,
+    enemies: Query<(), With<Enemy>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let dt = time.delta_secs();
+    bench.t += dt;
+    if cfg.bench {
+        const COUNTS: [usize; 3] = [100, 300, 500];
+        const WARM: f32 = 6.0;
+        const MEASURE: f32 = 15.0;
+        cfg.count = COUNTS[bench.phase];
+        if bench.t > WARM {
+            bench.frames += 1;
+            bench.time += dt;
+            bench.worst = bench.worst.max(dt);
+            bench.alive += enemies.iter().count() as u64;
+        }
+        if bench.t > WARM + MEASURE {
+            let line = format!(
+                "BENCH target={} alive_avg={} fps_avg={:.1} frame_avg_ms={:.2} worst_ms={:.1}",
+                COUNTS[bench.phase],
+                bench.alive / bench.frames.max(1) as u64,
+                bench.frames as f32 / bench.time,
+                bench.time * 1000.0 / bench.frames as f32,
+                bench.worst * 1000.0
+            );
+            println!("{line}");
+            bench.lines.push(line);
+            bench.phase += 1;
+            bench.t = 0.0;
+            bench.frames = 0;
+            bench.time = 0.0;
+            bench.worst = 0.0;
+            bench.alive = 0;
+            if bench.phase >= COUNTS.len() {
+                exit.write(AppExit::Success);
+            }
+        }
+    }
+    if let Some(dir) = cfg.capture.clone() {
+        // 15 fps capture for 8 s after a 5 s warm-up.
+        if bench.t > 5.0 && bench.shots < 120 {
+            bench.shot_t -= dt;
+            if bench.shot_t <= 0.0 {
+                bench.shot_t += 1.0 / 15.0;
+                let path = format!("{dir}/frame_{:04}.png", bench.shots);
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(path));
+                bench.shots += 1;
+            }
+        }
+        if bench.shots >= 120 && bench.t > 15.0 {
+            exit.write(AppExit::Success);
+        }
+    }
+}
+
+fn make_gif(dir: &str, out: &str) {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame};
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .expect("frame dir")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "png"))
+        .collect();
+    files.sort();
+    let f = std::fs::File::create(out).expect("create gif");
+    let mut enc = GifEncoder::new_with_speed(f, 10);
+    enc.set_repeat(Repeat::Infinite).unwrap();
+    for p in files {
+        let img = image::open(&p).expect("png").to_rgba8();
+        let img = image::imageops::resize(&img, 640, 360, image::imageops::FilterType::Triangle);
+        enc.encode_frame(Frame::from_parts(
+            img,
+            0,
+            0,
+            Delay::from_numer_denom_ms(66, 1),
+        ))
+        .unwrap();
+    }
+    println!("wrote {out}");
+}

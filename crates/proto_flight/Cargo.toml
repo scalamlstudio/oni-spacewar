@@ -1,0 +1,12 @@
+[package]
+name = "proto_flight"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# THROWAWAY prototype (TAKOAI-146): 3D space-flight battle with high enemy
+# density. Not part of the game; it shares no code with sim/client/netcode.
+
+[dependencies]
+bevy.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
