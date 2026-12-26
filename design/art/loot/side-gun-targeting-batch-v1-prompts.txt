@@ -1,0 +1,13 @@
+Built-in image generation, one image per icon. Shared prompt:
+One single centered square game inventory icon on a completely flat solid #FF00FF magenta background, no other objects, generous equal padding. Grayscale only. Consistent socket-type base silhouette: [form], viewed front three-quarter. On the dark plate, a large high-contrast white emblem depicting [emblem]. Cute super-deformed proportions, cool armored sci-fi mechanical design, clean bold readable shape, subtle shaded metal. No letters, text, labels, humans, frame, shadow, or other icons.
+
+Forms:
+side-gun: a compact automatic twin-barrel side turret with squared armored rear housing and a large dark side plate
+targeting: a compact circular targeting lens with a square armored housing, two short side brackets, and a large dark central faceplate
+
+side-gun/point-defense: a small bullet stopped by a shield
+side-gun/flak: a shell bursting into a cluster of fragments
+side-gun/needle: a single slender pointed dart
+targeting/long-lens: a crosshair with a long outward arrow
+targeting/priority-lock: a crosshair enclosing a star
+targeting/close-tracker: a crosshair enclosing a nearby dot with short inward arrows
