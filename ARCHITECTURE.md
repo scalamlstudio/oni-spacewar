@@ -1222,9 +1222,9 @@ window (`11c-stride-<dir>-*`).
 `crates/proto_flight` (TAKOAI-146) is a throwaway Bevy binary that tests a 3D
 space-flight battle with 100–500 enemies (Archwing / Ace Combat style flight,
 homing missile volleys with impact splash, multi-ring radial burst, off-screen
-arrows, free vs corridor mode; round 2 controls from TAKOAI-147: left click =
-instant volley, hold = auto volleys, right click = burst, F = old aim-assisted
-gun). Tuning constants sit together at the top of `src/main.rs`. It shares no code with `sim`, `client` or netcode, and it breaks the
+arrows, free vs corridor mode; round 2 controls from TAKOAI-147: hold left =
+a steady homing missile stream, each missile picking its own target; right
+click = burst). Tuning constants sit together at the top of `src/main.rs`. It shares no code with `sim`, `client` or netcode, and it breaks the
 determinism rules on purpose (frame delta, `f32` trig, no rollback). Nothing in
 the game may depend on it. Delete the crate once the battle direction is
 decided; if 3D flight is chosen, the real version gets rebuilt inside `sim`
