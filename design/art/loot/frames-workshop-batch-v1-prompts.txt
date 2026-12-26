@@ -1,0 +1,9 @@
+Built-in image generation, one image per asset. Shared prompt:
+Single centered game UI asset, square canvas, generous equal padding, on a completely flat solid #FF00FF magenta background. [subject]. For socket frames, the entire square interior must remain empty flat magenta, no object inside. Crisp cute super-deformed armored mechanical design with bold legible silhouettes; no human, no letters, labels, captions, shadow or extra objects. One asset only.
+
+frame-common: One empty square socket frame, simple beveled sci-fi metal, restrained pale silver-white #D9DEE8, minimal geometric corner notches
+frame-magic: One empty square socket frame, beveled sci-fi metal with vivid blue #559DFF accents, two small paired angular tabs
+frame-rare: One empty square socket frame, beveled sci-fi metal with yellow #FFD45A accents, three angular ornamental points
+frame-unique: One empty square socket frame, ornate beveled sci-fi metal with orange #FF953D accents, four radiating crest points and a central top jewel
+workshop-salvage: One grayscale sci-fi workshop icon of a broken gear surrounding three recycling arrows and a few separated metal fragments
+workshop-craft: One grayscale sci-fi workshop icon of a small hammer and wrench crossed over an anvil
