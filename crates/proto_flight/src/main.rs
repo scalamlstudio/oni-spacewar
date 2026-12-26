@@ -1,5 +1,6 @@
-//! THROWAWAY prototype for TAKOAI-146: a 3D space-flight battle with high
-//! enemy density (Archwing / Ace Combat / Rez style test).
+//! THROWAWAY prototype for TAKOAI-146 (round 2: TAKOAI-147): a 3D
+//! space-flight battle with high enemy density (Archwing / Ace Combat / Rez
+//! style test).
 //!
 //! This binary is isolated on purpose. It does not use `sim`, `client`,
 //! rollback or netcode, it reads wall-clock frame time and it uses `f32`
@@ -21,11 +22,34 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 const FISSURE: Vec3 = Vec3::new(0.0, 0.0, -450.0);
 const FOV: f32 = 70.0 * PI / 180.0;
 const HUD_D: f32 = 1.0; // distance of the HUD plane in front of the camera
-const MAX_LOCKS: usize = 24;
+                        // ---- tuning (TAKOAI-147: Wei asks for tweaks by these names)
+/// Missiles in one left-click volley (one per target, extras go to tough targets).
+const VOLLEY_MISSILES: usize = 24;
+/// Seconds between volleys while the left button is held (auto-fire).
+const VOLLEY_COOLDOWN: f32 = 0.30;
+/// Half-angle of the forward cone volley targets are picked from.
 const LOCK_CONE: f32 = 20.0 * PI / 180.0;
+/// Max distance of a volley target from the camera.
 const LOCK_RANGE: f32 = 420.0;
-const GUN_SPEED: f32 = 320.0;
+/// Damage of a direct missile hit (trash has 1 HP, elite 6, hunter 80, warden 450).
+const MISSILE_DAMAGE: f32 = 3.0;
+/// Radius of the explosion at each missile impact; trash inside dies.
+const SPLASH_RADIUS: f32 = 7.0;
+/// Splash damage to elites / priority targets (never one-shots them).
+const SPLASH_DAMAGE: f32 = 1.0;
+/// Radial burst (right mouse) radius and cooldown.
 const BURST_RADIUS: f32 = 50.0;
+const BURST_COOLDOWN: f32 = 4.0;
+/// How long the burst rings take to expand to BURST_RADIUS, and how many.
+const BURST_FX_TIME: f32 = 0.45;
+const BURST_RINGS: usize = 4;
+/// Size of the player mech relative to the art (was 1.0 in round 1).
+const MECH_SCALE: f32 = 0.5;
+/// Chase camera offset behind / above the mech (round 1: 12 / 3).
+const CAM_BACK: f32 = 28.0;
+const CAM_UP: f32 = 7.0;
+/// Old aim-assisted gun, now on the F key.
+const GUN_SPEED: f32 = 320.0;
 const CORRIDOR_RADIUS: f32 = 30.0;
 const CORRIDOR_DRIFT: f32 = 14.0;
 const PLAYER_SPEED: f32 = 42.0;
@@ -150,6 +174,9 @@ struct Kit {
     boom_mesh: Handle<Mesh>,
     boom_mat: Handle<StandardMaterial>,
     burst_mat: Handle<StandardMaterial>,
+    ring_mesh: Handle<Mesh>,
+    ring_mat: Handle<StandardMaterial>,
+    splash_mat: Handle<StandardMaterial>,
 }
 
 #[derive(Component)]
@@ -234,14 +261,16 @@ struct Boom {
 #[derive(Component)]
 struct BurstFx {
     t: f32,
+    /// Base orientation of this ring (sphere shell when None).
+    ring: Option<Quat>,
+    spin: f32,
 }
 
 #[derive(Resource, Default)]
 struct Combat {
     gun_cd: f32,
-    locks: Vec<Entity>,
-    lock_t: f32,
     volley_cd: f32,
+    volleys: u32,
     burst_cd: f32,
     assist: Option<Entity>,
     kills: u32,
@@ -249,7 +278,7 @@ struct Combat {
     hunter_respawn: f32,
     warden_respawn: f32,
     volley_kills_last: u32,
-    volley_pending: u32,
+    splash_kills: u32,
 }
 
 /// What the player wants this frame, from keyboard/mouse or the autopilot.
@@ -258,8 +287,11 @@ struct Intent {
     mv: Vec3,
     look: Vec2,
     abs_look: Option<(f32, f32)>,
-    fire: bool,
-    lock: bool,
+    /// Old aim-assisted gun (F).
+    gun: bool,
+    /// Left mouse held: missile volleys.
+    missiles: bool,
+    /// Right mouse pressed: radial burst.
     burst: bool,
     dash: bool,
 }
@@ -395,8 +427,29 @@ fn setup(
             ..default()
         }),
         burst_mat: mats.add(StandardMaterial {
-            base_color: Color::srgba(0.4, 0.8, 1.0, 0.35),
-            emissive: LinearRgba::rgb(0.6, 1.5, 3.0),
+            base_color: Color::srgba(0.4, 0.8, 1.0, 0.12),
+            emissive: LinearRgba::rgb(0.2, 0.5, 1.0),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            ..default()
+        }),
+        splash_mat: mats.add(StandardMaterial {
+            base_color: Color::srgba(0.6, 0.9, 1.0, 0.25),
+            emissive: LinearRgba::rgb(1.5, 2.5, 3.0),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            ..default()
+        }),
+        // unit-radius thin ring; scaled to the burst radius
+        ring_mesh: meshes.add(
+            Torus::new(0.97, 1.0)
+                .mesh()
+                .minor_resolution(6)
+                .major_resolution(64),
+        ),
+        ring_mat: mats.add(StandardMaterial {
+            base_color: Color::srgba(0.5, 0.9, 1.0, 0.9),
+            emissive: LinearRgba::rgb(2.0, 6.0, 12.0),
             alpha_mode: AlphaMode::Add,
             unlit: true,
             ..default()
@@ -415,7 +468,7 @@ fn setup(
             far: 4000.0,
             ..default()
         }),
-        Transform::from_xyz(0.0, 3.0, 12.0),
+        Transform::from_xyz(0.0, CAM_UP, CAM_BACK),
     ));
     commands.spawn((
         DirectionalLight {
@@ -444,6 +497,15 @@ fn setup(
             Visibility::default(),
         ))
         .id();
+    // All player visuals hang off one scaled body so MECH_SCALE sizes them together.
+    let body = commands
+        .spawn((
+            Transform::from_scale(Vec3::splat(MECH_SCALE)),
+            Visibility::default(),
+            ChildOf(player),
+        ))
+        .id();
+    let player = body;
     if cfg.capsule {
         let m = meshes.add(Capsule3d::new(0.8, 2.0));
         let mat = mats.add(StandardMaterial {
@@ -635,14 +697,14 @@ fn read_input(
         Vec2::ZERO
     };
     intent.abs_look = None;
-    intent.fire = grabbed && mouse.pressed(MouseButton::Left);
-    intent.lock = grabbed && mouse.pressed(MouseButton::Right);
-    intent.burst = keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::KeyQ);
+    intent.missiles = grabbed && mouse.pressed(MouseButton::Left);
+    intent.burst = grabbed && mouse.just_pressed(MouseButton::Right);
+    intent.gun = grabbed && keys.pressed(KeyCode::KeyF);
     intent.dash = keys.just_pressed(KeyCode::ShiftLeft);
 }
 
 /// Scripted pilot used for `--bench`, `--capture` and the P toggle: sweeps the
-/// view across the fissure front, holds mass-lock, fires and bursts.
+/// view across the fissure front, holds missile auto-fire and bursts.
 fn autopilot(
     cfg: Res<Cfg>,
     time: Res<Time>,
@@ -667,13 +729,13 @@ fn autopilot(
     let pitch = 0.18 * (0.5 * t).sin();
     intent.abs_look = Some((yaw, pitch));
     intent.mv = Vec3::new((0.7 * t).sin(), 0.4 * (0.45 * t).cos(), 0.3);
-    intent.fire = true;
-    intent.lock = (t % 1.8) < 1.3;
+    intent.gun = false;
+    intent.missiles = (t % 2.5) < 1.9;
     let near = enemies
         .iter()
-        .filter(|e| e.translation.distance_squared(player.translation) < 30.0 * 30.0)
+        .filter(|e| e.translation.distance_squared(player.translation) < 40.0 * 40.0)
         .count();
-    intent.burst = near >= 4 && combat.burst_cd <= 0.0;
+    intent.burst = near >= 2 && combat.burst_cd <= 0.0;
     intent.dash = (t % 3.3) < time.delta_secs();
 }
 
@@ -750,7 +812,7 @@ fn follow_camera(
     mut stars: Single<&mut Transform, (With<Stars>, Without<MainCam>, Without<Player>)>,
 ) {
     let dt = time.delta_secs();
-    let target = player.translation + player.rotation * Vec3::new(0.0, 3.0, 12.0);
+    let target = player.translation + player.rotation * Vec3::new(0.0, CAM_UP, CAM_BACK);
     let k = 1.0 - (-14.0 * dt).exp();
     cam.translation = cam.translation.lerp(target, k);
     cam.rotation = player.rotation;
@@ -767,6 +829,35 @@ fn angle_to(cam: &Transform, p: Vec3) -> (f32, f32) {
     (c.acos(), dist)
 }
 
+/// Picks volley targets: everything in the forward cone, priority targets
+/// first, then nearest the crosshair. Trash already chased by a missile is
+/// skipped (one missile kills it). Missiles left over after one per target go
+/// round-robin to the tough (non-trash) targets in the cone.
+fn pick_volley(
+    cands: &mut Vec<(Entity, f32, Kind)>,
+    chased: &std::collections::HashSet<Entity>,
+    max: usize,
+) -> Vec<Entity> {
+    cands.retain(|(e, _, k)| !(matches!(k, Kind::Trash | Kind::Shooter) && chased.contains(e)));
+    cands.sort_by(|a, b| {
+        b.2.priority()
+            .cmp(&a.2.priority())
+            .then(a.1.total_cmp(&b.1))
+    });
+    let mut out: Vec<Entity> = cands.iter().take(max).map(|c| c.0).collect();
+    let tough: Vec<Entity> = cands
+        .iter()
+        .filter(|c| !matches!(c.2, Kind::Trash | Kind::Shooter))
+        .map(|c| c.0)
+        .collect();
+    let mut i = 0;
+    while out.len() < max && !tough.is_empty() {
+        out.push(tough[i % tough.len()]);
+        i += 1;
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn weapons(
     mut commands: Commands,
@@ -778,16 +869,16 @@ fn weapons(
     cam: Single<&Transform, With<MainCam>>,
     player: Single<&Transform, (With<Player>, Without<MainCam>)>,
     mut enemies: Query<(Entity, &Transform, &mut Enemy), (Without<Player>, Without<MainCam>)>,
+    missiles: Query<&Missile>,
 ) {
     let dt = time.delta_secs().min(0.05);
     combat.gun_cd -= dt;
     combat.volley_cd -= dt;
     combat.burst_cd -= dt;
-    combat.lock_t -= dt;
     let cam = *cam;
-    let origin = player.translation + player.rotation * Vec3::new(0.0, 0.3, -2.0);
+    let origin = player.translation + player.rotation * (Vec3::new(0.0, 0.3, -2.0) * MECH_SCALE);
 
-    // Soft aim assist: pick the enemy nearest the crosshair inside a small cone.
+    // Old gun with soft aim assist (F): the enemy nearest the crosshair in a small cone.
     let mut best: Option<(Entity, f32, Vec3)> = None;
     for (e, tf, en) in &enemies {
         let (a, dist) = angle_to(cam, tf.translation);
@@ -797,8 +888,8 @@ fn weapons(
             best = Some((e, a, lead));
         }
     }
-    combat.assist = best.map(|b| b.0);
-    if intent.fire && combat.gun_cd <= 0.0 {
+    combat.assist = if intent.gun { best.map(|b| b.0) } else { None };
+    if intent.gun && combat.gun_cd <= 0.0 {
         combat.gun_cd = 0.075;
         let aim = best
             .map(|b| b.2)
@@ -817,57 +908,70 @@ fn weapons(
         ));
     }
 
-    // Mass-lock: hold to paint targets in a cone, release to fire.
-    combat
-        .locks
-        .retain(|e| enemies.get(*e).is_ok_and(|(_, _, en)| en.hp > 0.0));
-    if intent.lock && combat.volley_cd <= 0.0 {
-        if combat.lock_t <= 0.0 && combat.locks.len() < MAX_LOCKS {
-            let mut pick: Option<(Entity, f32)> = None;
-            for (e, tf, _) in &enemies {
+    // Homing volley: click = one volley now, hold = repeat every VOLLEY_COOLDOWN.
+    if intent.missiles && combat.volley_cd <= 0.0 {
+        let chased: std::collections::HashSet<Entity> = missiles.iter().map(|m| m.target).collect();
+        let mut cands: Vec<(Entity, f32, Kind)> = enemies
+            .iter()
+            .filter(|(_, _, en)| en.hp > 0.0)
+            .filter_map(|(e, tf, en)| {
                 let (a, dist) = angle_to(cam, tf.translation);
-                if dist < LOCK_RANGE
-                    && a < LOCK_CONE
-                    && !combat.locks.contains(&e)
-                    && pick.is_none_or(|p| a < p.1)
-                {
-                    pick = Some((e, a));
-                }
+                (dist < LOCK_RANGE && a < LOCK_CONE).then_some((e, a, en.kind))
+            })
+            .collect();
+        let targets = pick_volley(&mut cands, &chased, VOLLEY_MISSILES);
+        if !targets.is_empty() {
+            let fwd = player.rotation * Vec3::NEG_Z;
+            for target in targets {
+                let spread = (rng.unit() + fwd * 1.2).normalize() * 70.0;
+                commands.spawn((
+                    Missile {
+                        target,
+                        vel: spread,
+                        life: 4.0,
+                    },
+                    Mesh3d(kit.missile_mesh.clone()),
+                    MeshMaterial3d(kit.missile_mat.clone()),
+                    Transform::from_translation(origin),
+                ));
             }
-            if let Some((e, _)) = pick {
-                combat.locks.push(e);
-                combat.lock_t = 0.035;
-            }
+            combat.volleys += 1;
+            combat.volley_cd = VOLLEY_COOLDOWN;
         }
-    } else if !combat.locks.is_empty() {
-        let fwd = player.rotation * Vec3::NEG_Z;
-        let locks = std::mem::take(&mut combat.locks);
-        combat.volley_pending = locks.len() as u32;
-        for target in locks {
-            let spread = (rng.unit() + fwd * 1.2).normalize() * 70.0;
-            commands.spawn((
-                Missile {
-                    target,
-                    vel: spread,
-                    life: 4.0,
-                },
-                Mesh3d(kit.missile_mesh.clone()),
-                MeshMaterial3d(kit.missile_mat.clone()),
-                Transform::from_translation(origin),
-            ));
-        }
-        combat.volley_cd = 0.5;
     }
 
-    // Radial burst.
+    // Radial burst (right mouse).
     if intent.burst && combat.burst_cd <= 0.0 {
-        combat.burst_cd = 4.0;
+        combat.burst_cd = BURST_COOLDOWN;
+        // faint sphere shell + BURST_RINGS rings on different planes (gyroscope)
         commands.spawn((
-            BurstFx { t: 0.0 },
+            BurstFx {
+                t: 0.0,
+                ring: None,
+                spin: 0.0,
+            },
             Mesh3d(kit.boom_mesh.clone()),
             MeshMaterial3d(kit.burst_mat.clone()),
-            Transform::from_translation(player.translation),
+            Transform::from_translation(player.translation).with_scale(Vec3::splat(0.1)),
         ));
+        for i in 0..BURST_RINGS {
+            let k = i as f32 / BURST_RINGS as f32;
+            let base = player.rotation
+                * Quat::from_rotation_y(k * PI)
+                * Quat::from_rotation_x(FRAC_PI_2 * (0.3 + 1.2 * k));
+            commands.spawn((
+                BurstFx {
+                    t: 0.0,
+                    ring: Some(base),
+                    spin: if i % 2 == 0 { 2.5 } else { -2.5 },
+                },
+                Mesh3d(kit.ring_mesh.clone()),
+                MeshMaterial3d(kit.ring_mat.clone()),
+                Transform::from_translation(player.translation)
+                    .with_rotation(base)
+                    .with_scale(Vec3::splat(0.1)),
+            ));
+        }
         for (_, tf, mut en) in &mut enemies {
             let d = tf.translation - player.translation;
             if d.length() < BURST_RADIUS + en.kind.radius() {
@@ -1099,11 +1203,12 @@ fn projectiles(
         (Without<Player>, Without<Enemy>, Without<Bullet>),
     >,
     mut enemies: Query<
-        (&Transform, &mut Enemy),
+        (Entity, &Transform, &mut Enemy),
         (Without<Player>, Without<Bullet>, Without<Missile>),
     >,
 ) {
     let dt = time.delta_secs().min(0.05);
+    let mut impacts: Vec<(Vec3, Entity)> = Vec::new();
     let (p, ptf) = &mut *player;
     let pp = ptf.translation;
     for (e, mut tf, mut b) in &mut bullets {
@@ -1122,7 +1227,7 @@ fn projectiles(
             }
             continue;
         }
-        for (etf, mut en) in &mut enemies {
+        for (_, etf, mut en) in &mut enemies {
             if en.hp > 0.0 && seg_dist(a, bpos, etf.translation) < en.kind.radius() + 0.4 {
                 hurt(
                     &mut commands,
@@ -1143,22 +1248,24 @@ fn projectiles(
             commands.entity(e).despawn();
             continue;
         }
-        if let Ok((etf, mut en)) = enemies.get_mut(m.target) {
+        if let Ok((_, etf, mut en)) = enemies.get_mut(m.target) {
             if en.hp > 0.0 {
                 let to = etf.translation - tf.translation;
                 let desired = to.normalize_or_zero() * 190.0;
                 m.vel = m.vel.lerp(desired, (5.0 * dt).min(1.0));
                 if to.length() < en.kind.radius() + 1.5 {
+                    let at = etf.translation;
                     if hurt(
                         &mut commands,
                         &kit,
                         &mut combat,
                         &mut en,
-                        etf.translation,
-                        3.0,
+                        at,
+                        MISSILE_DAMAGE,
                     ) {
                         combat.volley_kills_last += 1;
                     }
+                    impacts.push((at, m.target));
                     commands.entity(e).despawn();
                     continue;
                 }
@@ -1168,6 +1275,53 @@ fn projectiles(
         tf.translation += v * dt;
         if v.length_squared() > 1.0 {
             tf.rotation = Quat::from_rotation_arc(Vec3::Y, v.normalize());
+        }
+    }
+    // Impact explosions: trash inside SPLASH_RADIUS dies, tougher enemies take
+    // SPLASH_DAMAGE. One pass over the enemies for all of this frame's impacts.
+    if impacts.is_empty() {
+        return;
+    }
+    for &(at, _) in &impacts {
+        commands.spawn((
+            Boom {
+                t: 0.0,
+                max: 0.3,
+                size: SPLASH_RADIUS,
+            },
+            Mesh3d(kit.boom_mesh.clone()),
+            MeshMaterial3d(kit.splash_mat.clone()),
+            Transform::from_translation(at).with_scale(Vec3::splat(0.1)),
+        ));
+    }
+    for (ent, etf, mut en) in &mut enemies {
+        if en.hp <= 0.0 {
+            continue;
+        }
+        for &(at, target) in &impacts {
+            if ent == target {
+                continue; // already took the direct hit
+            }
+            if etf.translation.distance_squared(at) < (SPLASH_RADIUS + en.kind.radius()).powi(2) {
+                let dmg = if matches!(en.kind, Kind::Trash | Kind::Shooter) {
+                    en.hp
+                } else {
+                    SPLASH_DAMAGE
+                };
+                if hurt(
+                    &mut commands,
+                    &kit,
+                    &mut combat,
+                    &mut en,
+                    etf.translation,
+                    dmg,
+                ) {
+                    combat.splash_kills += 1;
+                }
+                if en.hp <= 0.0 {
+                    break;
+                }
+            }
         }
     }
 }
@@ -1286,12 +1440,17 @@ fn fx(
     }
     for (e, mut tf, mut b) in &mut bursts {
         b.t += dt;
-        let k = b.t / 0.3;
+        let k = b.t / BURST_FX_TIME;
         if k >= 1.0 {
             commands.entity(e).despawn();
         } else {
+            // ease-out so the rings snap open and then settle at the edge
+            let r = BURST_RADIUS * (1.0 - (1.0 - k) * (1.0 - k));
             tf.translation = player.translation;
-            tf.scale = Vec3::splat(BURST_RADIUS * k);
+            tf.scale = Vec3::splat(r.max(0.1));
+            if let Some(base) = b.ring {
+                tf.rotation = base * Quat::from_rotation_z(b.spin * b.t);
+            }
         }
     }
 }
@@ -1366,7 +1525,9 @@ fn hud_gizmos(
     cam: Single<&Transform, With<MainCam>>,
     player: Single<(&Transform, &Player), Without<MainCam>>,
     enemies: Query<(Entity, &Transform, &Enemy), Without<MainCam>>,
+    missiles: Query<&Missile>,
 ) {
+    let chased: std::collections::HashSet<Entity> = missiles.iter().map(|m| m.target).collect();
     let aspect = window.width() / window.height().max(1.0);
     let view = View {
         pos: cam.translation,
@@ -1387,7 +1548,7 @@ fn hud_gizmos(
     for d in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
         view.poly(&mut g, &[d * 0.03, d * 0.05], ch);
     }
-    if intent.lock && combat.volley_cd <= 0.0 {
+    if intent.missiles {
         let r = LOCK_CONE.tan() / view.tan;
         view.ring(&mut g, Vec2::ZERO, r, Color::srgba(0.2, 1.0, 1.0, 0.35));
     }
@@ -1423,7 +1584,7 @@ fn hud_gizmos(
     for (e, tf, en) in &enemies {
         let (s, depth) = view.project(tf.translation);
         let on = view.on_screen(s, depth);
-        let locked = combat.locks.contains(&e);
+        let locked = chased.contains(&e);
         let dist = tf.translation.distance(ptf.translation);
         if on {
             if locked {
@@ -1554,6 +1715,7 @@ fn hud_text(
     combat: Res<Combat>,
     player: Single<&Player>,
     enemies: Query<&Enemy>,
+    missiles: Query<(), With<Missile>>,
     mut text: Single<&mut Text, With<Hud>>,
 ) {
     let fps = diagnostics
@@ -1574,11 +1736,11 @@ fn hud_text(
     };
     text.0 = format!(
         "FPS {fps:.0}   enemies {alive} (trash {} shooter {} elite {} | hunter {} warden {})   target {}\n\
-         mode {}   arrows {}   kills {}  priority kills {}\n\
-         HP {:.0}  downs {}   locks {}/{}   burst {}   dash {}{}\n\
+         mode {}   arrows {}   kills {} (splash {})  priority kills {}\n\
+         HP {:.0}  downs {}   missiles in flight {} (volley {})   burst {}   dash {}{}\n\
          \n\
          WASD move  mouse look  Space/Ctrl up/down  Shift dash\n\
-         LMB gun (aim assist)  RMB hold = mass-lock, release = volley  E/Q radial burst\n\
+         LMB click = homing volley, hold = auto volleys   RMB radial burst   F old gun (aim assist)\n\
          1/2/3 = 100/300/500 enemies  C corridor  I arrows (nearest/all/off)  P autopilot  R reset  Esc free mouse",
         n[0],
         n[1],
@@ -1589,11 +1751,12 @@ fn hud_text(
         if cfg.corridor { "CORRIDOR" } else { "FREE" },
         ["off", "nearest 20", "all"][cfg.arrows as usize],
         combat.kills,
+        combat.splash_kills,
         combat.prio_kills,
         player.hp,
         player.downs,
-        combat.locks.len(),
-        MAX_LOCKS,
+        missiles.iter().count(),
+        VOLLEY_MISSILES,
         cd(combat.burst_cd),
         cd(player.dash_cd),
         if cfg.autoplay { "   [AUTOPILOT]" } else { "" },
