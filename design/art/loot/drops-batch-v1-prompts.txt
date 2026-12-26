@@ -1,0 +1,11 @@
+Built-in image generation, one image per asset. Shared prompt:
+One isolated dropped-item game sprite, a single [subject], centered on a square canvas with generous consistent padding. Grayscale armored mechanical material zones, cute super-deformed sci-fi design, readable chunky silhouette, viewed from an elevated three-quarter angle for an in-battle pickup. Flat pure solid #FF00FF background everywhere, including under the item; no cast shadow, no ground, no glow, no beam, no text, no symbols, no people, no other objects.
+
+engine: compact squat cylindrical engine with twin side fins and a round exhaust nozzle
+extra: compact rectangular equipment pod with two side brackets and a flat front plate
+main-gun: short thick armored cannon with a large single barrel and square rear housing
+armor: thick shield-shaped armored hull plate with layered edges
+side-gun: small automatic twin-barrel turret with a low circular base
+targeting: round targeting lens in a square armored sensor housing
+
+Targeting redraw: One isolated dropped-item game sprite: a compact round targeting lens in a square armored sensor housing, elevated three-quarter view, centered with generous padding on a flat solid #FF00FF background. The ENTIRE OBJECT, including the lens, is neutral grayscale: black, white, and gray only, absolutely no red, blue, or colored light. Cute super-deformed sci-fi armored design. No shadows, glow, beam, text, people, or other objects.
