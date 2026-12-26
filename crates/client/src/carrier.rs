@@ -17,10 +17,12 @@ use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 
 use sim::tuning::{
-    AFTERBURN_DISTANCE, BASTION_DURATION, BASTION_SHIELD, HEAVY_CHARGE_TICKS, HEAVY_MIN_PCT,
-    SCATTER_BOLTS, SHOCKWAVE_PUSH, SHOCKWAVE_RADIUS, TICKS_PER_SEC,
+    upgraded, ECHO_DAMAGE, HEAVY_CHARGE_TICKS, HEAVY_MIN_PCT, REACTIVE_DAMAGE, TICKS_PER_SEC,
+    WEAPON_PCT_PER_LEVEL,
 };
-use sim::{Loadout, MainGun, MissionKind, ShipKind, ShipSheet, Upgrades};
+use sim::{Loadout, MainGun, MissionKind, Module, Modules, ShipKind, ShipSheet, Socket, Upgrades};
+
+use crate::modules;
 
 use crate::art::{self, icon_node, ContentImages};
 use crate::codex::CodexScreen;
@@ -377,11 +379,12 @@ pub const SHIPS: [ShipInfo; 2] = [
     },
 ];
 
-fn sheet(kind: ShipKind, upgrades: Upgrades, gun: MainGun) -> ShipSheet {
+fn sheet(kind: ShipKind, upgrades: Upgrades, gun: MainGun, modules: Modules) -> ShipSheet {
     ShipSheet::new(Loadout {
         ship: kind,
         upgrades,
         gun,
+        modules,
     })
 }
 
@@ -416,34 +419,79 @@ fn secs(ticks: u32) -> String {
 }
 
 /// The Dock's stat card for a battleship with Workshop `upgrades` applied,
-/// carrying main gun `gun`.
+/// carrying main gun `gun` and stock modules.
+#[cfg(test)]
 pub fn ship_card(ship: &ShipInfo, upgrades: Upgrades, gun: MainGun) -> String {
-    let s = sheet(ship.kind, upgrades, gun);
-    let b = sheet(ship.kind, Upgrades::default(), gun);
+    ship_card_fitted(ship, upgrades, gun, Modules::default())
+}
+
+/// [`ship_card`] with `modules` fitted: every number is the one the
+/// battle uses (the "+n" is what upgrades add).
+pub fn ship_card_fitted(
+    ship: &ShipInfo,
+    upgrades: Upgrades,
+    gun: MainGun,
+    modules: Modules,
+) -> String {
+    let s = sheet(ship.kind, upgrades, gun, modules);
+    let b = sheet(ship.kind, Upgrades::default(), gun, modules);
+    let k = s.skills;
     let (q, w) = match ship.kind {
-        ShipKind::Kite => (
-            format!(
-                "Afterburn: dash {AFTERBURN_DISTANCE} px toward the cursor. CD {} s",
-                secs(s.skill1_cooldown)
-            ),
-            format!(
-                "Scatter: {SCATTER_BOLTS} bolts in a 40 deg cone, {} dmg each. CD {} s",
+        ShipKind::Kite => {
+            let mut q = format!("Afterburn: dash {} px toward the cursor.", k.dash_distance);
+            if k.skill1_charges > 1 {
+                q += &format!(" {} charges,", k.skill1_charges);
+            }
+            q += &format!(" CD {} s", secs(s.skill1_cooldown));
+            if k.wake_dps > 0 {
+                q += &format!(
+                    "; trail burns {} dmg/s for {} s",
+                    upgraded(k.wake_dps, WEAPON_PCT_PER_LEVEL, upgrades.weapon),
+                    secs(k.wake_ticks)
+                );
+            }
+            // Bolts span (n - 1) steps of 360/1024 deg.
+            let cone = (k.scatter_bolts - 1) * k.scatter_step * 360 / 1024;
+            let mut w = format!(
+                "Scatter: {} bolts in a {cone} deg cone, {} dmg each",
+                k.scatter_bolts,
                 with_bonus(s.skill2_damage, b.skill2_damage),
-                secs(s.skill2_cooldown)
-            ),
-        ),
-        ShipKind::Bulwark => (
-            format!(
-                "Bastion: shield absorbs the next {BASTION_SHIELD} dmg for {} s. CD {} s",
-                secs(BASTION_DURATION),
+            );
+            if k.scatter_hits > 1 {
+                w += &format!(", each pierces {} enemies", k.scatter_hits);
+            }
+            w += &format!(". CD {} s", secs(s.skill2_cooldown));
+            (q, w)
+        }
+        ShipKind::Bulwark => {
+            let mut q = format!(
+                "Bastion: shield absorbs the next {} dmg for {} s. CD {} s",
+                k.shield,
+                secs(k.shield_ticks),
                 secs(s.skill1_cooldown)
-            ),
-            format!(
-                "Shockwave: {} dmg within {SHOCKWAVE_RADIUS} px, pushes {SHOCKWAVE_PUSH} px. CD {} s",
+            );
+            if k.reactive {
+                q += &format!("; bursts {REACTIVE_DAMAGE} dmg when broken");
+            }
+            if k.overcharge {
+                q += "; absorbed dmg boosts the gun";
+            }
+            let shove = if k.wave_push < 0 {
+                format!("pulls {} px in", -k.wave_push)
+            } else {
+                format!("pushes {} px", k.wave_push)
+            };
+            let mut w = format!(
+                "Shockwave: {} dmg within {} px, {shove}",
                 with_bonus(s.skill2_damage, b.skill2_damage),
-                secs(s.skill2_cooldown)
-            ),
-        ),
+                k.wave_radius,
+            );
+            if k.echo {
+                w += &format!(", echoes for {ECHO_DAMAGE} dmg");
+            }
+            w += &format!(". CD {} s", secs(s.skill2_cooldown));
+            (q, w)
+        }
     };
     let gun_line = match gun {
         MainGun::SemiAuto => format!(
@@ -470,11 +518,11 @@ pub fn ship_card(ship: &ShipInfo, upgrades: Upgrades, gun: MainGun) -> String {
 }
 
 /// What buying the next level of `upgrade` changes, one line per battleship,
-/// each with its own main gun (`guns[i]` for [`SHIPS`]`[i]`).
+/// each with its own main gun and modules (`kits[i]` for [`SHIPS`]`[i]`).
 pub fn upgrade_preview(
     upgrade: Upgrade,
     current: Upgrades,
-    guns: [MainGun; SHIPS.len()],
+    kits: [(MainGun, Modules); SHIPS.len()],
 ) -> Vec<String> {
     let mut next = current;
     let slot = match upgrade {
@@ -488,9 +536,12 @@ pub fn upgrade_preview(
     *slot += 1;
     SHIPS
         .iter()
-        .zip(guns)
-        .map(|(ship, gun)| {
-            let (a, b) = (sheet(ship.kind, current, gun), sheet(ship.kind, next, gun));
+        .zip(kits)
+        .map(|(ship, (gun, m))| {
+            let (a, b) = (
+                sheet(ship.kind, current, gun, m),
+                sheet(ship.kind, next, gun, m),
+            );
             let change = match upgrade {
                 Upgrade::HullPlating => format!("hull {} -> {}", a.hull, b.hull),
                 Upgrade::ThrusterTuning => {
@@ -945,10 +996,16 @@ pub enum Overlay {
     /// prep saves both and runs the Pilot's briefing, which launches.
     Missions { ship: usize, mission: MissionKind },
     /// A Berth's loadout screen (TAKOAI-134): the battleship
-    /// [`SHIPS`]`[index]` and its equipment, today the main gun `gun`
-    /// (switched here and saved for that ship). Skills are shown
-    /// read-only; module slots (TAKOAI-122) go here. It never launches.
-    Loadout { index: usize, gun: MainGun },
+    /// [`SHIPS`]`[index]` and its equipment: the main gun `gun` and the
+    /// ship modules (TAKOAI-122), with [`Socket::ALL`]`[socket]` open in
+    /// the module list. Changes save at once; `message` is the last one's
+    /// feedback. It never launches.
+    Loadout {
+        index: usize,
+        gun: MainGun,
+        socket: usize,
+        message: String,
+    },
     /// The Upgrade Bench's Workshop panel: the selected upgrade row and the
     /// last purchase's feedback.
     Workshop { index: usize, message: String },
@@ -1306,6 +1363,12 @@ enum Click {
     Launch,
     /// The loadout screen's main-gun switch (G).
     Gun,
+    /// The loadout screen: open the module list of [`Socket::ALL`]`[n]`
+    /// (W / S).
+    Socket(usize),
+    /// The loadout screen: fit choice `n` of the open socket's list
+    /// (A / D step through it).
+    Choice(usize),
     /// The mission screen: pick the mission [`MissionKind::ALL`]`[n]` (M
     /// cycles).
     Mission(usize),
@@ -2299,11 +2362,36 @@ fn carrier_input(
                 save.store();
             }
         }
-        Overlay::Loadout { index, gun } => {
+        Overlay::Loadout {
+            index,
+            gun,
+            socket,
+            message,
+        } => {
+            let n = Socket::ALL.len();
+            let up = keys.any_just_pressed([KeyCode::KeyW, KeyCode::ArrowUp]);
+            let down = keys.any_just_pressed([KeyCode::KeyS, KeyCode::ArrowDown]);
+            let left = keys.any_just_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]);
+            let right = keys.any_just_pressed([KeyCode::KeyD, KeyCode::ArrowRight]);
+            let choice = match clicked {
+                Some(Click::Choice(j)) => Some(Step::To(j)),
+                _ if left => Some(Step::Back),
+                _ if right => Some(Step::On),
+                _ => None,
+            };
             if back || leave {
                 next = Some(Overlay::None);
             } else if keys.just_pressed(KeyCode::KeyG) || clicked == Some(Click::Gun) {
                 *gun = switch_gun(save.game.as_mut(), *index);
+                save.store();
+            } else if let Some(Click::Socket(i)) = clicked {
+                *socket = i.min(n - 1);
+            } else if up {
+                *socket = (*socket + n - 1) % n;
+            } else if down {
+                *socket = (*socket + 1) % n;
+            } else if let (Some(step), Some(game)) = (choice, save.game.as_mut()) {
+                *message = refit(game, *index, Socket::ALL[*socket], step);
                 save.store();
             }
         }
@@ -2581,6 +2669,78 @@ pub fn gun_of(game: &SaveGame, ship: usize) -> MainGun {
     game.equipment_of(SHIPS[ship].id).main_gun
 }
 
+/// Which module choice to fit: a given one, or the one before / after the
+/// fitted one (wrapping).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    To(usize),
+    Back,
+    On,
+}
+
+/// The Berth's module refit: fits `step`'s choice for `socket` on
+/// battleship [`SHIPS`]`[ship]` (stock is choice 0) and returns the
+/// feedback line.
+pub fn refit(game: &mut SaveGame, ship: usize, socket: Socket, step: Step) -> String {
+    let id = SHIPS[ship].id;
+    let list = modules::choices(game, id, socket);
+    let here = game.equipment_of(id).modules.get(socket);
+    let cur = list.iter().position(|c| c.item == here).unwrap_or(0);
+    let j = match step {
+        Step::To(j) => j,
+        Step::Back => (cur + list.len() - 1) % list.len(),
+        Step::On => (cur + 1) % list.len(),
+    };
+    let Some(c) = list.get(j) else {
+        return String::new();
+    };
+    match modules::fit(game, id, socket, c.item) {
+        Ok(()) => {
+            let name = c.module.map(Module::name).unwrap_or("Stock");
+            match (&c.elsewhere, c.module) {
+                (Some(from), Some(_)) => format!(
+                    "Fitted {name} in {}, moved from the {}.",
+                    socket.name(),
+                    SHIPS[ship_index(from)].name
+                ),
+                _ => format!("Fitted {name} in {}.", socket.name()),
+            }
+        }
+        Err(e) => format!("Can't fit that here ({e:?})."),
+    }
+}
+
+/// The placeholder icon colour for a socket's modules (until Art's module
+/// icons, TAKOAI-121).
+fn socket_color(socket: Socket) -> Color {
+    match socket {
+        Socket::Engine => Color::srgb(0.95, 0.6, 0.25),
+        Socket::Extra => Color::srgb(0.7, 0.5, 0.95),
+        Socket::MainGun => Color::srgb(0.95, 0.35, 0.35),
+        Socket::Armor => Color::srgb(0.55, 0.65, 0.78),
+        Socket::Targeting => Color::srgb(0.4, 0.85, 0.5),
+    }
+}
+
+/// A module's name colour: uniques in the design's Unique orange
+/// (#FF953D, BATTLE.md § Rarity and drops); stock grey.
+fn module_color(m: Option<Module>) -> Color {
+    match m {
+        Some(m) if m.unique() => Color::srgb_u8(0xFF, 0x95, 0x3D),
+        Some(_) => Color::WHITE,
+        None => Color::srgb(0.62, 0.66, 0.7),
+    }
+}
+
+/// A module's line on the Berth: name, plus "(Unique)".
+fn module_label(m: Option<Module>) -> String {
+    match m {
+        Some(m) if m.unique() => format!("{} (Unique)", m.name()),
+        Some(m) => m.name().to_string(),
+        None => "Stock".to_string(),
+    }
+}
+
 /// The mission screen's line for a mission: what wins it.
 pub fn mission_brief(mission: MissionKind, kill_target: u32) -> String {
     match mission {
@@ -2629,6 +2789,8 @@ pub fn interact_with(hotspot: Hotspot, game: Option<&mut SaveGame>, overlay: &mu
         Hotspot::Berth(index) => Overlay::Loadout {
             index,
             gun: game.as_ref().map(|g| gun_of(g, index)).unwrap_or_default(),
+            socket: 0,
+            message: String::new(),
         },
         Hotspot::UpgradeBench => Overlay::workshop(0, String::new()),
         Hotspot::SampleAnalyzer => Overlay::None,
@@ -3628,7 +3790,12 @@ fn sync_overlay(
                         font(15.0, Color::srgb(0.7, 0.76, 0.8)),
                     ));
                     p.spawn((
-                        Text::new(ship_card(chosen, levels, gun)),
+                        Text::new(ship_card_fitted(
+                            chosen,
+                            levels,
+                            gun,
+                            modules::sim_modules(&game, chosen.id),
+                        )),
                         font(14.0, Color::srgb(0.82, 0.86, 0.9)),
                     ));
                     p.spawn(Node {
@@ -3641,8 +3808,49 @@ fn sync_overlay(
                     });
                 });
         }
-        Overlay::Loadout { index, gun } => {
+        Overlay::Loadout {
+            index,
+            gun,
+            socket,
+            message,
+        } => {
             let ship = &SHIPS[*index];
+            let fitted = game.equipment_of(ship.id).modules;
+            let mods = modules::sim_modules(&game, ship.id);
+            let open = Socket::ALL[(*socket).min(Socket::ALL.len() - 1)];
+            let row_bg = |selected: bool| {
+                (
+                    BackgroundColor(if selected {
+                        Color::srgb(0.10, 0.22, 0.28)
+                    } else {
+                        Color::srgb(0.07, 0.08, 0.10)
+                    }),
+                    BorderColor::all(if selected {
+                        Color::srgb(0.5, 0.9, 1.0)
+                    } else {
+                        Color::srgb(0.25, 0.3, 0.34)
+                    }),
+                    Node {
+                        padding: UiRect::axes(px(8), px(3)),
+                        border: UiRect::all(px(1)),
+                        column_gap: px(8),
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                )
+            };
+            // A placeholder module icon: a swatch in the socket's colour.
+            let swatch = |socket: Socket| {
+                (
+                    BackgroundColor(socket_color(socket)),
+                    Node {
+                        width: px(12),
+                        height: px(12),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                )
+            };
             commands
                 .spawn((
                     ScreenEntity,
@@ -3651,62 +3859,144 @@ fn sync_overlay(
                     border,
                     Node {
                         position_type: PositionType::Absolute,
-                        // Beside the ship, not over it.
-                        left: if *index % 2 == 1 { px(30) } else { auto() },
-                        right: if *index % 2 == 0 { px(30) } else { auto() },
-                        top: px(100),
-                        width: px(520),
+                        left: px(24),
+                        right: px(24),
+                        // Below the wallet box in the top-right corner.
+                        top: px(112),
                         flex_direction: FlexDirection::Column,
-                        padding: UiRect::all(px(14)),
-                        row_gap: px(10),
+                        padding: UiRect::all(px(12)),
+                        row_gap: px(8),
                         border: UiRect::all(px(1)),
                         ..default()
                     },
                 ))
                 .with_children(|p| {
-                    p.spawn((
-                        Text::new(format!("{} - Loadout", ship.name)),
-                        font(22.0, Color::WHITE),
-                    ));
-                    p.spawn((
-                        Text::new(ship_card(ship, levels, *gun)),
-                        font(14.0, Color::srgb(0.82, 0.86, 0.9)),
-                    ));
-                    p.spawn((
-                        Text::new("Main gun"),
-                        font(15.0, Color::srgb(0.7, 0.76, 0.8)),
-                    ));
                     p.spawn(Node {
-                        column_gap: px(10),
+                        column_gap: px(24),
+                        align_items: AlignItems::Center,
                         ..default()
                     })
-                    .with_children(|row| {
-                        text_button(
-                            row,
-                            Click::Gun,
-                            &format!("[Click / G] Gun: {}", gun_name(*gun)),
-                        );
+                    .with_children(|title| {
+                        title.spawn((
+                            Text::new(format!("{} - Loadout", ship.name)),
+                            font(22.0, Color::WHITE),
+                        ));
+                        text_button(title, Click::Leave, "[Click / X] Close");
                     });
-                    p.spawn((
-                        Text::new("Skills 1 / 2 come with the hull (shown above)."),
-                        font(14.0, Color::srgb(0.7, 0.76, 0.8)),
-                    ));
-                    // Placeholder for the module slots (TAKOAI-122).
-                    p.spawn((
-                        Text::new("Module slots: not installed yet"),
-                        font(14.0, Color::srgb(0.5, 0.55, 0.6)),
-                    ));
+                    p.spawn(Node {
+                        column_gap: px(16),
+                        ..default()
+                    })
+                    .with_children(|cols| {
+                        cols.spawn(Node {
+                            width: px(470),
+                            flex_shrink: 0.0,
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(6),
+                            ..default()
+                        })
+                        .with_children(|l| {
+                            l.spawn((
+                                Text::new(ship_card_fitted(ship, levels, *gun, mods)),
+                                font(13.0, Color::srgb(0.82, 0.86, 0.9)),
+                            ));
+                            text_button(
+                                l,
+                                Click::Gun,
+                                &format!("[Click / G] Gun: {}", gun_name(*gun)),
+                            );
+                            l.spawn((
+                                Text::new("Modules  [W / S] pick a socket"),
+                                font(15.0, Color::srgb(0.7, 0.76, 0.8)),
+                            ));
+                            for (i, s) in Socket::ALL.into_iter().enumerate() {
+                                let m = fitted
+                                    .get(s)
+                                    .and_then(|id| modules::item(&game, id))
+                                    .and_then(|it| it.module());
+                                l.spawn((row_bg(s == open), Button, Click::Socket(i)))
+                                    .with_children(|r| {
+                                        r.spawn(swatch(s));
+                                        r.spawn((
+                                            Text::new(format!("{}:", s.name())),
+                                            font(14.0, Color::srgb(0.7, 0.76, 0.8)),
+                                        ));
+                                        r.spawn((
+                                            Text::new(module_label(m)),
+                                            font(14.0, module_color(m)),
+                                        ));
+                                    });
+                            }
+                            l.spawn((
+                                Text::new("Side gun: not in this build yet."),
+                                font(13.0, Color::srgb(0.5, 0.55, 0.6)),
+                            ));
+                        });
+                        cols.spawn(Node {
+                            flex_grow: 1.0,
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(4),
+                            ..default()
+                        })
+                        .with_children(|r| {
+                            r.spawn((
+                                Text::new(format!(
+                                    "{}  [A / D] or click to fit; saved at once",
+                                    open.name()
+                                )),
+                                font(15.0, Color::srgb(0.7, 0.76, 0.8)),
+                            ));
+                            for (j, c) in modules::choices(&game, ship.id, open)
+                                .into_iter()
+                                .enumerate()
+                            {
+                                let here = fitted.get(open) == c.item;
+                                let mut name = module_label(c.module);
+                                if here {
+                                    name += "  - fitted";
+                                } else if let Some(other) = &c.elsewhere {
+                                    name += &format!(
+                                        "  - on the {} (moves here)",
+                                        SHIPS[ship_index(other)].name
+                                    );
+                                }
+                                let text = match c.module {
+                                    Some(m) => m.description(),
+                                    None => open.stock(ship.kind),
+                                };
+                                r.spawn((row_bg(here), Button, Click::Choice(j)))
+                                    .with_children(|b| {
+                                        b.spawn(swatch(open));
+                                        b.spawn(Node {
+                                            flex_direction: FlexDirection::Column,
+                                            ..default()
+                                        })
+                                        .with_children(
+                                            |t| {
+                                                t.spawn((
+                                                    Text::new(name),
+                                                    font(14.0, module_color(c.module)),
+                                                ));
+                                                t.spawn((
+                                                    Text::new(text),
+                                                    font(12.0, Color::srgb(0.75, 0.8, 0.85)),
+                                                ));
+                                            },
+                                        );
+                                    });
+                            }
+                        });
+                    });
+                    if !message.is_empty() {
+                        p.spawn((
+                            Text::new(message.clone()),
+                            font(14.0, Color::srgb(0.5, 0.9, 1.0)),
+                        ));
+                    }
                     p.spawn((
                         Text::new("Launch missions from the Command Console on the Bridge."),
-                        font(14.0, Color::srgb(0.5, 0.9, 1.0)),
+                        font(13.0, Color::srgb(0.5, 0.9, 1.0)),
                     ));
-                    p.spawn(Node {
-                        column_gap: px(10),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        text_button(row, Click::Leave, "[Click / X] Close");
-                    });
                 });
         }
         Overlay::Workshop { index, message } => {
@@ -3819,7 +4109,7 @@ fn sync_overlay(
                             Text::new(format!(
                                 "{} next level:\n  {}",
                                 upgrade.name(),
-                                upgrade_preview(upgrade, levels, [0, 1].map(|i| gun_of(&game, i))).join("\n  ")
+                                upgrade_preview(upgrade, levels, [0, 1].map(|i| (gun_of(&game, i), modules::sim_modules(&game, SHIPS[i].id)))).join("\n  ")
                             )),
                             font(15.0, Color::srgb(0.82, 0.86, 0.9)),
                         ));
@@ -5235,7 +5525,9 @@ mod tests {
             overlay,
             Overlay::Loadout {
                 index: 1,
-                gun: MainGun::Heavy
+                gun: MainGun::Heavy,
+                socket: 0,
+                message: String::new(),
             }
         );
         assert_eq!(Hotspot::Berth(1).verb(), "Bulwark loadout");
@@ -5389,7 +5681,7 @@ mod tests {
         let p = upgrade_preview(
             Upgrade::WeaponTuning,
             Upgrades::default(),
-            [MainGun::SemiAuto; 2],
+            [(MainGun::SemiAuto, Modules::default()); 2],
         );
         assert_eq!(p.len(), 2);
         assert!(p[0].contains("gun 6 -> 7"), "{p:?}");
@@ -5397,7 +5689,10 @@ mod tests {
         let p = upgrade_preview(
             Upgrade::WeaponTuning,
             Upgrades::default(),
-            [MainGun::SemiAuto, MainGun::Heavy],
+            [
+                (MainGun::SemiAuto, Modules::default()),
+                (MainGun::Heavy, Modules::default()),
+            ],
         );
         assert!(p[0].contains("gun 6 -> 7"), "{p:?}");
         assert!(p[1].contains("gun 40 -> 50"), "{p:?}");
@@ -5406,7 +5701,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            upgrade_preview(Upgrade::HullPlating, maxed, [MainGun::SemiAuto; 2]).len(),
+            upgrade_preview(
+                Upgrade::HullPlating,
+                maxed,
+                [(MainGun::SemiAuto, Modules::default()); 2]
+            )
+            .len(),
             1
         );
     }

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::Attack;
 use crate::fixed::FxVec2;
+use crate::module::{pct, Modules, SkillParams};
 use crate::tuning::*;
 
 /// Which battleship a player flies (Demo Spec § Battleships).
@@ -51,6 +52,10 @@ pub struct Loadout {
     pub upgrades: Upgrades,
     /// Chosen at the Berth and saved with the loadout.
     pub gun: MainGun,
+    /// The fitted ship modules (TAKOAI-122); stock when empty. Anything
+    /// that doesn't fit the hull is treated as stock.
+    #[serde(default)]
+    pub modules: Modules,
 }
 
 /// A ship's numbers after upgrades in human units (px, px/s, ticks), the
@@ -75,45 +80,38 @@ pub struct ShipSheet {
     pub skill2_damage: i32,
     pub skill1_cooldown: u32,
     pub skill2_cooldown: u32,
+    /// What the fitted modules change (stock values without modules).
+    pub skills: SkillParams,
 }
 
 impl ShipSheet {
     pub fn new(loadout: Loadout) -> Self {
         let up = loadout.upgrades;
+        let p = SkillParams::new(loadout.ship, loadout.modules);
         let weapon = |base| upgraded(base, WEAPON_PCT_PER_LEVEL, up.weapon);
-        let (hull, speed, radius, skill2_dmg, cd1, cd2) = match loadout.ship {
-            ShipKind::Kite => (
-                KITE_HULL,
-                KITE_SPEED,
-                KITE_RADIUS,
-                SCATTER_DAMAGE,
-                AFTERBURN_COOLDOWN,
-                SCATTER_COOLDOWN,
-            ),
-            ShipKind::Bulwark => (
-                BULWARK_HULL,
-                BULWARK_SPEED,
-                BULWARK_RADIUS,
-                SHOCKWAVE_DAMAGE,
-                BASTION_COOLDOWN,
-                SHOCKWAVE_COOLDOWN,
-            ),
+        let (hull, speed, radius, skill2_dmg) = match loadout.ship {
+            ShipKind::Kite => (KITE_HULL, KITE_SPEED, KITE_RADIUS, p.scatter_damage),
+            ShipKind::Bulwark => (BULWARK_HULL, BULWARK_SPEED, BULWARK_RADIUS, p.wave_damage),
         };
         let (dmg, interval, range) = match loadout.gun {
             MainGun::SemiAuto => (SEMI_DAMAGE, SEMI_INTERVAL, SEMI_RANGE),
             MainGun::Heavy => (HEAVY_DAMAGE, HEAVY_RECOVERY, HEAVY_RANGE),
         };
         Self {
-            hull: upgraded(hull, HULL_PCT_PER_LEVEL, up.hull),
-            speed: upgraded(speed, THRUSTER_PCT_PER_LEVEL, up.thruster),
+            hull: pct(upgraded(hull, HULL_PCT_PER_LEVEL, up.hull), p.hull_pct),
+            speed: pct(
+                upgraded(speed, THRUSTER_PCT_PER_LEVEL, up.thruster),
+                p.speed_pct,
+            ),
             radius,
             gun: loadout.gun,
-            basic_damage: weapon(dmg),
-            basic_interval: interval,
-            basic_range: range,
+            basic_damage: pct(weapon(dmg), p.gun_damage_pct),
+            basic_interval: (interval * p.gun_interval_pct + 50) / 100,
+            basic_range: pct(range, p.gun_range_pct),
             skill2_damage: weapon(skill2_dmg),
-            skill1_cooldown: trained(cd1, up.training),
-            skill2_cooldown: trained(cd2, up.training),
+            skill1_cooldown: trained(p.skill1_cooldown, up.training),
+            skill2_cooldown: trained(p.skill2_cooldown, up.training),
+            skills: p,
         }
     }
 }
@@ -136,6 +134,8 @@ pub struct ShipStats {
     /// Skill 1 / 2 cooldowns in ticks (Training Room applied).
     pub skill1_cooldown: u32,
     pub skill2_cooldown: u32,
+    /// What the fitted modules change.
+    pub skills: SkillParams,
 }
 
 impl ShipStats {
@@ -152,6 +152,7 @@ impl ShipStats {
             weapon_level: loadout.upgrades.weapon,
             skill1_cooldown: sheet.skill1_cooldown,
             skill2_cooldown: sheet.skill2_cooldown,
+            skills: sheet.skills,
         }
     }
 
@@ -195,6 +196,33 @@ pub struct Ship {
     /// `NetInput::buttons` from the previous tick. Skills fire on the tick
     /// their button goes down (edge), not while it is held.
     pub prev_buttons: u16,
+    /// Module state (TAKOAI-122); all zero / false without modules.
+    pub mods: ShipModState,
+}
+
+/// What a ship's modules keep track of during a mission.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize)]
+pub struct ShipModState {
+    /// Skill 1 charges ready (Twin Burn has 2; everything else 1). While
+    /// below the maximum, `Ship::skill1_cooldown` counts down to the next.
+    pub charges: u8,
+    /// Overcharge: bonus gun damage %, and ticks left on it.
+    pub overcharge_pct: i32,
+    pub overcharge_ticks: u32,
+    /// Echo: ticks until the second pulse (0: none pending).
+    pub echo_ticks: u32,
+    /// Reactive Plating: damage broke the shield this tick (burst pending).
+    pub reactive_burst: bool,
+    /// Recovery Rig: ticks since the hull last took damage, the repair
+    /// accumulator (hundredths of a hull point x 60) and hull repaired so far.
+    pub calm_ticks: u32,
+    pub repair_acc: i32,
+    pub repaired: i32,
+    /// Ablative: ticks until the next hit is halved again (0: ready).
+    pub ablative_ticks: u32,
+    /// Emergency Bulkhead: spent this mission, and immunity ticks left.
+    pub bulkhead_used: bool,
+    pub immune_ticks: u32,
 }
 
 impl Ship {
@@ -218,11 +246,23 @@ impl Ship {
             dash_ticks: 0,
             chill: 0,
             prev_buttons: 0,
+            mods: ShipModState {
+                charges: stats.skills.skill1_charges,
+                ..ShipModState::default()
+            },
         }
     }
 
     pub fn alive(&self) -> bool {
         self.hull > 0
+    }
+
+    /// Use one skill 1 charge; the recharge starts if it wasn't running.
+    pub fn spend_skill1(&mut self) {
+        self.mods.charges = self.mods.charges.saturating_sub(1);
+        if self.skill1_cooldown == 0 {
+            self.skill1_cooldown = self.stats.skill1_cooldown;
+        }
     }
 
     /// Whether the heavy gun is charging (the ship is slowed).
@@ -254,13 +294,44 @@ impl Ship {
         self.stats.skill2_cooldown
     }
 
-    /// Apply incoming damage: the shield absorbs first, then the hull.
-    /// Returns the hull lost.
+    /// Apply incoming damage: modules first (Bulkhead immunity, Ablative
+    /// halving), then the shield absorbs, then the hull. Overcharge banks
+    /// what the shield absorbed, Reactive Plating flags a burst when damage
+    /// breaks the shield, the Emergency Bulkhead turns the first fatal hit
+    /// into 1 hull. Returns the hull lost.
     pub fn take_damage(&mut self, amount: i32) -> i32 {
+        let sk = self.stats.skills;
+        if self.mods.immune_ticks > 0 || amount <= 0 {
+            return 0;
+        }
+        let mut amount = amount;
+        if sk.ablative && self.mods.ablative_ticks == 0 {
+            amount -= amount / 2;
+            self.mods.ablative_ticks = ABLATIVE_TICKS;
+        }
+        let had_shield = self.shield > 0;
         let absorbed = amount.min(self.shield);
         self.shield -= absorbed;
-        self.hull -= amount - absorbed;
-        amount - absorbed
+        if sk.overcharge && absorbed > 0 {
+            self.mods.overcharge_pct =
+                (self.mods.overcharge_pct + absorbed).min(OVERCHARGE_MAX_PCT);
+            self.mods.overcharge_ticks = OVERCHARGE_TICKS;
+        }
+        if sk.reactive && had_shield && self.shield == 0 {
+            self.mods.reactive_burst = true;
+            self.shield_ticks = 0;
+        }
+        let mut lost = amount - absorbed;
+        if sk.bulkhead && !self.mods.bulkhead_used && lost >= self.hull && self.hull > 0 {
+            self.mods.bulkhead_used = true;
+            self.mods.immune_ticks = BULKHEAD_IMMUNE_TICKS;
+            lost = self.hull - 1;
+        }
+        self.hull -= lost;
+        if lost > 0 {
+            self.mods.calm_ticks = 0;
+        }
+        lost
     }
 }
 
@@ -391,6 +462,17 @@ pub struct Enemy {
     /// ship comes near or a fight breaks out beside it
     /// (`SimState::wake_dormant`).
     pub dormant: bool,
+    /// Incendiary burns on it, at most one per ship (a re-hit refreshes).
+    pub burns: Vec<Burn>,
+}
+
+/// An Incendiary burn: `dps` damage once a second for `ticks` more ticks.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct Burn {
+    /// The ship whose gun lit it.
+    pub owner: usize,
+    pub dps: i32,
+    pub ticks: u32,
 }
 
 impl Enemy {
@@ -416,6 +498,7 @@ impl Enemy {
             elite: None,
             boss: None,
             dormant: false,
+            burns: Vec::new(),
         }
     }
 
@@ -668,6 +751,21 @@ pub fn elite_name(seed: u32) -> String {
     format!("{head}{tail} {title}")
 }
 
+/// One point of an Ion Wake trail (module, TAKOAI-122): dropped on every
+/// tick of an Afterburn dash, so the points overlap into a 24 px wide
+/// line. Enemies in any trail take damage once a second (trails don't stack).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct Trail {
+    /// Stable entity ID (unique within the mission).
+    pub id: u32,
+    pub owner: usize,
+    pub pos: FxVec2,
+    /// Damage per second to an enemy in it.
+    pub dps: i32,
+    /// Ticks left.
+    pub ttl: u32,
+}
+
 /// A Scorching elite's burning patch: hurts ships standing in it.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Patch {
@@ -719,6 +817,14 @@ pub struct Projectile {
     /// once (`pierced` holds the IDs it has hit), until its range runs out.
     pub pierce: bool,
     pub pierced: Vec<u32>,
+    /// With `pierce`: the most enemies it can hit (0: no limit). Rail and
+    /// Flechettes pierce a few; a full heavy charge has no limit.
+    #[serde(default)]
+    pub pierce_limit: u8,
+    /// A main-gun shot (not a skill bolt or a splinter): Chain, Incendiary
+    /// and Splinter trigger on its hits only.
+    #[serde(default)]
+    pub primary: bool,
     /// Enemy shots: fired by a Chilling elite, so a hit slows the ship.
     pub chill: bool,
 }
@@ -773,6 +879,7 @@ mod tests {
                 training: 0,
             },
             gun: MainGun::SemiAuto,
+            modules: crate::module::Modules::STOCK,
         })
     }
 
@@ -807,6 +914,7 @@ mod tests {
                             ..Default::default()
                         },
                         gun: MainGun::SemiAuto,
+                        modules: crate::module::Modules::STOCK,
                     }
                 })
                 .basic_damage
@@ -834,6 +942,7 @@ mod tests {
                 training: 0,
             },
             gun: MainGun::Heavy,
+            modules: crate::module::Modules::STOCK,
         };
         let (sheet, stats) = (ShipSheet::new(loadout), ShipStats::new(loadout));
         assert_eq!(stats.max_hull, sheet.hull);

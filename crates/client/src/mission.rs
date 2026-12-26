@@ -28,6 +28,9 @@ pub struct ShipLoadout {
     /// The main gun chosen at the Berth (design/BATTLE.md B8).
     #[serde(default)]
     pub gun: MainGun,
+    /// The modules fitted at the Berth (TAKOAI-122).
+    #[serde(default)]
+    pub modules: sim::Modules,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +170,7 @@ pub fn config_from_save(save: &SaveGame, kill_target: Option<u32>) -> MissionCon
             battleship_id: save.selected_battleship.clone(),
             upgrade_ids: upgrade_ids(save),
             gun: save.equipment_of(&save.selected_battleship).main_gun,
+            modules: crate::modules::sim_modules(save, &save.selected_battleship),
         }],
         seed,
         kill_target,
@@ -182,6 +186,7 @@ pub fn sim_loadouts(config: &MissionConfig) -> Vec<Loadout> {
             ship: ship_kind(&l.battleship_id),
             upgrades: upgrade_levels(&l.upgrade_ids),
             gun: l.gun,
+            modules: l.modules,
         })
         .collect()
 }
@@ -264,6 +269,7 @@ mod tests {
                 battleship_id: ship.to_string(),
                 upgrade_ids: upgrades.iter().map(|s| s.to_string()).collect(),
                 gun: MainGun::SemiAuto,
+                modules: sim::Modules::default(),
             }],
             seed: 1,
             kill_target: sim::tuning::KILL_TARGET_MAX,

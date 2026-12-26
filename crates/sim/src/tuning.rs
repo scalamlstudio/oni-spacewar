@@ -517,3 +517,38 @@ pub const PICKUP_DRIFT_SPEED: i32 = 240;
 pub const PICKUP_LIFETIME: u32 = ticks(20, 1);
 /// A Void Crystal drop lands this far from the credits drop (visual, engine default).
 pub const CRYSTAL_DROP_OFFSET: i32 = 8;
+
+// Ship modules (design/BATTLE.md § Ship modules, TAKOAI-122). The per-module
+// numbers live in `module::SkillParams`; these are the shared effect ones.
+
+/// Ion Wake trail: damage per second to enemies in it and how long it lasts.
+pub const ION_WAKE_DPS: i32 = 4;
+pub const ION_WAKE_TICKS: u32 = ticks(2, 1);
+/// Furnace Core (unique Ion Wake).
+pub const FURNACE_WAKE_DPS: i32 = 8;
+pub const FURNACE_WAKE_TICKS: u32 = ticks(3, 1);
+/// Half the trail's 24 px width: an enemy within this of a trail point is in it.
+pub const WAKE_RADIUS: i32 = 12;
+/// Chain: how far a hit jumps to the next enemy, px.
+pub const CHAIN_RANGE: i32 = 100;
+/// Incendiary burn length.
+pub const BURN_TICKS: u32 = ticks(3, 1);
+/// Splinter bolts: range, px.
+pub const SPLINTER_RANGE: i32 = 100;
+/// Reactive Plating: the burst when damage breaks the shield.
+pub const REACTIVE_DAMAGE: i32 = 20;
+pub const REACTIVE_RADIUS: i32 = 100;
+/// Overcharge: +1% gun damage per absorbed damage, up to this, for this long.
+pub const OVERCHARGE_MAX_PCT: i32 = 30;
+pub const OVERCHARGE_TICKS: u32 = ticks(4, 1);
+/// Echo: the second pulse's delay and damage (radius: stock Shockwave).
+pub const ECHO_DELAY: u32 = ticks(1, 2);
+pub const ECHO_DAMAGE: i32 = 8;
+/// Recovery Rig: quiet time before repairs start, and the per-mission cap
+/// (% of max hull). Repairs run at 1% of max hull per second.
+pub const RECOVERY_DELAY: u32 = ticks(6, 1);
+pub const RECOVERY_CAP_PCT: i32 = 20;
+/// Ablative: one halved hit every this long (the timer starts on that hit).
+pub const ABLATIVE_TICKS: u32 = ticks(8, 1);
+/// Emergency Bulkhead: immunity after it saves the ship.
+pub const BULKHEAD_IMMUNE_TICKS: u32 = ticks(1, 1);
