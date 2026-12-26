@@ -1,0 +1,11 @@
+Built-in image generation, one image per asset. Shared prompt:
+One isolated game VFX texture: [subject]. Centered fully inside a square image with ample padding; show only this one effect. The entire background outside the effect is a completely flat solid #FF00FF magenta. Clean readable stylized game art, no floor surface, no item, no text, no people, no border, no other objects.
+
+beam-common: a very short pale white #D9DEE8 vertical sparkle with a tiny four-point star, subtle common loot cue
+beam-magic: a short vertical luminous blue #559DFF pillar with two simple upward glints
+beam-rare: a taller vertical luminous golden yellow #FFD45A pillar with three sharp glints
+beam-unique: a dramatic tall orange #FF953D light pillar with a bright central core, concentric horizontal pulse rings and four pointed sparks
+glow-common: a small flat elliptical white #D9DEE8 ground ring with one four-point sparkle
+glow-magic: a flat elliptical blue #559DFF ground ring with two small arc marks
+glow-rare: a flat elliptical yellow #FFD45A ground ring with three angular points
+glow-unique: an ornate flat elliptical orange #FF953D ground glow with concentric rings and four cardinal flares
