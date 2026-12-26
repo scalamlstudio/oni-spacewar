@@ -1,0 +1,11 @@
+Built-in image generation, one image per icon. Shared prompt:
+One single centered square game inventory icon on a completely flat solid #FF00FF magenta background, no other objects, generous equal padding. Grayscale only. Consistent base silhouette: compact armored sci-fi engine module, squat symmetrical cylinder with two short side fins and one central round exhaust, viewed front three-quarter. On its front plate, a large high-contrast white emblem depicting [emblem]. Cute super-deformed proportions with cool armored mechanical design; clean bold readable shape, subtle shaded metal. No letters, text, labels, humans, frame, shadow, or other icons.
+
+ion-wake: a dash chevron leaving a burning trail
+twin-burn: two parallel dash chevrons
+long-burn: one long forward arrow
+reactive-plating: a shield with an outward burst
+overcharge: a shield with a lightning bolt
+deep-bastion: a large solid shield
+cruise-drive: a speedometer with a forward arrow
+furnace-core: an ornate flame surrounded by a halo
