@@ -1,4 +1,5 @@
-//! THROWAWAY prototype for TAKOAI-146 (round 2: TAKOAI-147): a 3D
+//! THROWAWAY prototype for TAKOAI-146 (round 2: TAKOAI-147, round 3:
+//! TAKOAI-148): a 3D
 //! space-flight battle with high enemy density (Archwing / Ace Combat / Rez
 //! style test).
 //!
@@ -22,18 +23,21 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 const FISSURE: Vec3 = Vec3::new(0.0, 0.0, -450.0);
 const FOV: f32 = 70.0 * PI / 180.0;
 const HUD_D: f32 = 1.0; // distance of the HUD plane in front of the camera
-                        // ---- tuning (TAKOAI-147: Wei asks for tweaks by these names)
-/// Missiles per second while the left button is held (a steady stream, no cooldown).
-const MISSILE_RATE: f32 = 24.0;
+                        // ---- tuning (TAKOAI-147/148: Wei asks for tweaks by these names)
+/// Missiles launched together in one batch while the left button is held.
+const MISSILES_PER_BATCH: usize = 24;
+/// Batches per second while held (24 x 2 = 48 missiles/s). The first leaves on the press.
+const BATCHES_PER_SECOND: f32 = 2.0;
 /// Half-angle of the forward cone missile targets are picked from.
 const LOCK_CONE: f32 = 20.0 * PI / 180.0;
 /// Max distance of a missile target from the camera.
 const LOCK_RANGE: f32 = 420.0;
-/// Damage of a direct missile hit (trash has 1 HP, elite 6, hunter 80, warden 450).
+/// Damage of a direct missile hit to elites / priority targets (elite 6 HP,
+/// hunter 80, warden 450). Trash and shooters die from any hit (`one_hit`).
 const MISSILE_DAMAGE: f32 = 3.0;
 /// Radius of the explosion at each missile impact; trash inside dies.
 const SPLASH_RADIUS: f32 = 7.0;
-/// Splash damage to elites / priority targets (never one-shots them).
+/// Splash damage to elites / priority targets (trash and shooters inside die).
 const SPLASH_DAMAGE: f32 = 1.0;
 /// Radial burst (right mouse) radius and cooldown.
 const BURST_RADIUS: f32 = 50.0;
@@ -218,6 +222,10 @@ impl Kind {
     fn trash_like(self) -> bool {
         !self.priority()
     }
+    /// Trash and shooters die from any missile hit, splash or burst (TAKOAI-148).
+    fn one_hit(self) -> bool {
+        matches!(self, Kind::Trash | Kind::Shooter)
+    }
 }
 
 #[derive(Component)]
@@ -263,9 +271,11 @@ struct BurstFx {
 
 #[derive(Resource, Default)]
 struct Combat {
-    /// Fractional missiles owed by the stream (MISSILE_RATE * held time).
-    stream_acc: f32,
+    /// Time until the next batch may launch (counts down whether held or not,
+    /// so tapping can't beat BATCHES_PER_SECOND).
+    batch_cd: f32,
     fired: u32,
+    batches: u32,
     burst_cd: f32,
     kills: u32,
     prio_kills: u32,
@@ -281,7 +291,7 @@ struct Intent {
     mv: Vec3,
     look: Vec2,
     abs_look: Option<(f32, f32)>,
-    /// Left mouse held: missile stream.
+    /// Left mouse held: missile batches.
     missiles: bool,
     /// Right mouse pressed: radial burst.
     burst: bool,
@@ -711,7 +721,9 @@ fn autopilot(
     let yaw_f = (-to_f.x).atan2(-to_f.z);
     let yaw = yaw_f
         + 0.55 * (0.33 * t).sin()
-        + if (t / 9.0) as i32 % 3 == 2 {
+        // turn away from the front during 9-18 s, so the capture window
+        // (5-15 s) shows both on-screen targets and off-screen pointers
+        + if (t / 9.0) as i32 % 3 == 1 {
             PI * 0.8
         } else {
             0.0
@@ -818,11 +830,11 @@ fn angle_to(cam: &Transform, p: Vec3) -> (f32, f32) {
     (c.acos(), dist)
 }
 
-/// Picks the next stream missile's target. Candidates are everything in the
-/// forward cone as (entity, angle to crosshair, kind, hp). The stream spreads:
+/// Picks the next batch missile's target. Candidates are everything in the
+/// forward cone as (entity, angle to crosshair, kind, hp). A batch spreads:
 /// the target with the fewest missiles already inbound wins, priority targets
 /// break ties first, then the one nearest the crosshair. Targets whose inbound
-/// missiles already kill them (trash after one) are skipped.
+/// missiles already kill them (trash and shooters after one) are skipped.
 fn pick_target(
     cands: &[(Entity, f32, Kind, f32)],
     inbound: &std::collections::HashMap<Entity, u32>,
@@ -831,7 +843,12 @@ fn pick_target(
         .iter()
         .filter_map(|&(e, a, k, hp)| {
             let n = inbound.get(&e).copied().unwrap_or(0);
-            (n as f32 * MISSILE_DAMAGE < hp).then_some((e, a, k, n))
+            let needed = if k.one_hit() {
+                n == 0
+            } else {
+                n as f32 * MISSILE_DAMAGE < hp
+            };
+            needed.then_some((e, a, k, n))
         })
         .min_by(|x, y| {
             x.3.cmp(&y.3)
@@ -839,6 +856,25 @@ fn pick_target(
                 .then(x.1.total_cmp(&y.1))
         })
         .map(|c| c.0)
+}
+
+/// Targets for one batch of up to `n` missiles: repeated `pick_target`, so
+/// the batch spreads over as many different enemies as the cone holds before
+/// any gets a second missile. Missiles nobody needs are not launched.
+fn pick_batch(
+    cands: &[(Entity, f32, Kind, f32)],
+    inbound: &mut std::collections::HashMap<Entity, u32>,
+    n: usize,
+) -> Vec<Entity> {
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        let Some(t) = pick_target(cands, inbound) else {
+            break;
+        };
+        *inbound.entry(t).or_default() += 1;
+        out.push(t);
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -859,14 +895,11 @@ fn weapons(
     let cam = *cam;
     let origin = player.translation + player.rotation * (Vec3::new(0.0, 0.3, -2.0) * MECH_SCALE);
 
-    // Homing stream: while held, MISSILE_RATE missiles per second, each with
-    // its own target. The first missile leaves on the press itself.
-    if intent.missiles {
-        combat.stream_acc += dt * MISSILE_RATE;
-    } else {
-        combat.stream_acc = 1.0; // next press fires at once
-    }
-    if intent.missiles && combat.stream_acc >= 1.0 {
+    // Homing batches: while held, BATCHES_PER_SECOND batches of
+    // MISSILES_PER_BATCH missiles, all launched together, each with its own
+    // target (spread rules in `pick_target`). The first batch leaves on the press.
+    combat.batch_cd -= dt;
+    if intent.missiles && combat.batch_cd <= 0.0 {
         let mut inbound: std::collections::HashMap<Entity, u32> = std::collections::HashMap::new();
         for m in &missiles {
             *inbound.entry(m.target).or_default() += 1;
@@ -879,28 +912,38 @@ fn weapons(
                 (dist < LOCK_RANGE && a < LOCK_CONE).then_some((e, a, en.kind, en.hp))
             })
             .collect();
-        let fwd = player.rotation * Vec3::NEG_Z;
-        while combat.stream_acc >= 1.0 {
-            let Some(target) = pick_target(&cands, &inbound) else {
-                // nothing left to shoot at: hold one missile ready for when a target shows up
-                combat.stream_acc = 1.0;
-                break;
-            };
-            *inbound.entry(target).or_default() += 1;
-            combat.stream_acc -= 1.0;
-            combat.fired += 1;
-            let spread = (rng.unit() + fwd * 1.2).normalize() * 70.0;
-            commands.spawn((
-                Missile {
-                    target,
-                    vel: spread,
-                    life: 4.0,
-                },
-                Mesh3d(kit.missile_mesh.clone()),
-                MeshMaterial3d(kit.missile_mat.clone()),
-                Transform::from_translation(origin),
-            ));
+        let targets = pick_batch(&cands, &mut inbound, MISSILES_PER_BATCH);
+        if !targets.is_empty() {
+            // Cooldown starts only once something launched, so a press with
+            // nothing in the cone fires as soon as a target shows up.
+            combat.batch_cd = combat.batch_cd.max(0.0) + 1.0 / BATCHES_PER_SECOND;
+            combat.batches += 1;
+            let fwd = player.rotation * Vec3::NEG_Z;
+            let right = player.rotation * Vec3::X;
+            let up = player.rotation * Vec3::Y;
+            let n = targets.len();
+            for (i, target) in targets.into_iter().enumerate() {
+                combat.fired += 1;
+                // Fan: a ring around the nose, alternating wide/narrow, then homing.
+                let a = i as f32 / n as f32 * TAU + rng.range(-0.1, 0.1);
+                let wide = if i % 2 == 0 { 1.1 } else { 0.6 };
+                let side = (right * a.cos() + up * a.sin()) * wide;
+                let launch = (fwd * 0.8 + side).normalize() * 70.0;
+                commands.spawn((
+                    Missile {
+                        target,
+                        vel: launch,
+                        life: 4.0,
+                    },
+                    Mesh3d(kit.missile_mesh.clone()),
+                    MeshMaterial3d(kit.missile_mat.clone()),
+                    Transform::from_translation(origin),
+                ));
+            }
         }
+    }
+    if !intent.missiles {
+        combat.batch_cd = combat.batch_cd.max(0.0);
     }
 
     // Radial burst (right mouse).
@@ -939,7 +982,7 @@ fn weapons(
             let d = tf.translation - player.translation;
             if d.length() < BURST_RADIUS + en.kind.radius() {
                 let dmg = match en.kind {
-                    Kind::Trash | Kind::Shooter => 5.0,
+                    Kind::Trash | Kind::Shooter => 1.0, // one_hit: any damage kills
                     Kind::Elite => 10.0,
                     Kind::Hunter => 20.0,
                     Kind::Warden => 30.0,
@@ -969,7 +1012,7 @@ fn hurt(
     if en.hp <= 0.0 {
         return false;
     }
-    en.hp -= dmg;
+    en.hp -= if en.kind.one_hit() { en.hp } else { dmg };
     if en.hp <= 0.0 {
         combat.kills += 1;
         match en.kind {
@@ -1240,7 +1283,7 @@ fn projectiles(
             tf.rotation = Quat::from_rotation_arc(Vec3::Y, v.normalize());
         }
     }
-    // Impact explosions: trash inside SPLASH_RADIUS dies, tougher enemies take
+    // Impact explosions: trash and shooters inside SPLASH_RADIUS die, tougher enemies take
     // SPLASH_DAMAGE. One pass over the enemies for all of this frame's impacts.
     if impacts.is_empty() {
         return;
@@ -1266,11 +1309,7 @@ fn projectiles(
                 continue; // already took the direct hit
             }
             if etf.translation.distance_squared(at) < (SPLASH_RADIUS + en.kind.radius()).powi(2) {
-                let dmg = if matches!(en.kind, Kind::Trash | Kind::Shooter) {
-                    en.hp
-                } else {
-                    SPLASH_DAMAGE
-                };
+                let dmg = SPLASH_DAMAGE; // trash/shooters: one_hit in `hurt`
                 if hurt(
                     &mut commands,
                     &kit,
@@ -1466,6 +1505,35 @@ impl View {
             color,
         );
     }
+    /// Health bar centred on `c`, half-width `w`: a frame in the enemy's HUD
+    /// colour and a fill that goes green -> yellow -> red as HP drops.
+    fn hp_bar(&self, g: &mut Gizmos, c: Vec2, w: f32, frac: f32, frame: Color) {
+        let f = frac.clamp(0.0, 1.0);
+        let h = HP_BAR_H;
+        let (x0, x1) = (c.x - w, c.x + w);
+        self.poly(
+            g,
+            &[
+                Vec2::new(x0 - 0.003, c.y - h),
+                Vec2::new(x1 + 0.003, c.y - h),
+                Vec2::new(x1 + 0.003, c.y + h),
+                Vec2::new(x0 - 0.003, c.y + h),
+                Vec2::new(x0 - 0.003, c.y - h),
+            ],
+            frame,
+        );
+        let fill = if f > 0.5 {
+            Color::srgb(2.0 * (1.0 - f), 1.0, 0.15)
+        } else {
+            Color::srgb(1.0, 2.0 * f, 0.1)
+        };
+        let xf = x0 + 2.0 * w * f;
+        // a few stacked lines so the fill reads as a solid strip
+        for k in 0..4 {
+            let y = c.y - h * 0.6 + h * 0.4 * k as f32;
+            self.poly(g, &[Vec2::new(x0, y), Vec2::new(xf, y)], fill);
+        }
+    }
     fn square(&self, g: &mut Gizmos, c: Vec2, r: f32, color: Color) {
         let (a, b) = (Vec2::new(r, r), Vec2::new(r, -r));
         self.poly(g, &[c + a, c + b, c - a, c - b, c + a], color);
@@ -1477,6 +1545,19 @@ const C_ELITE: Color = Color::srgb(1.0, 0.6, 0.1);
 const C_HUNTER: Color = Color::srgb(1.0, 0.2, 1.0);
 const C_WARDEN: Color = Color::srgb(1.0, 0.9, 0.2);
 const C_LOCK: Color = Color::srgb(0.2, 1.0, 1.0);
+/// Half-height of an HP bar and half-widths on targets / pointers (screen units).
+const HP_BAR_H: f32 = 0.006;
+const HP_BAR_W_ELITE: f32 = 0.035;
+const HP_BAR_W_POINTER: f32 = 0.04;
+
+fn kind_color(k: Kind) -> Color {
+    match k {
+        Kind::Trash | Kind::Shooter => C_TRASH,
+        Kind::Elite => C_ELITE,
+        Kind::Hunter => C_HUNTER,
+        Kind::Warden => C_WARDEN,
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn hud_gizmos(
@@ -1540,9 +1621,15 @@ fn hud_gizmos(
             );
             view.poly(g, &[tip, base], color);
         }
+        c
+    };
+    // Pointer HP bar: just inside the arrow, towards the screen centre.
+    let pointer_bar = |g: &mut Gizmos, c: Vec2, d: Vec2, size: f32, en: &Enemy| {
+        let at = c - d * (size + 0.03);
+        view.hp_bar(g, at, HP_BAR_W_POINTER, en.hp / en.max, kind_color(en.kind));
     };
 
-    let mut small: Vec<(f32, Vec2, f32, Color)> = Vec::new();
+    let mut small: Vec<(f32, Vec2, f32, Color, Option<&Enemy>)> = Vec::new();
     for (e, tf, en) in &enemies {
         let (s, depth) = view.project(tf.translation);
         let on = view.on_screen(s, depth);
@@ -1563,6 +1650,13 @@ fn hud_gizmos(
                             s + Vec2::new(0.0, r * 0.8),
                             s + Vec2::new(-r, r * 1.6),
                         ],
+                        C_ELITE,
+                    );
+                    view.hp_bar(
+                        &mut g,
+                        s + Vec2::Y * (r * 1.6 + 0.02),
+                        HP_BAR_W_ELITE,
+                        en.hp / en.max,
                         C_ELITE,
                     );
                 }
@@ -1586,26 +1680,16 @@ fn hud_gizmos(
                             col,
                         );
                     }
+                    let icon = s + Vec2::Y * (r + 0.035);
                     if en.kind == Kind::Hunter {
-                        view.diamond(&mut g, s + Vec2::Y * (r + 0.035), 0.015, col);
+                        view.diamond(&mut g, icon, 0.015, col);
                     } else {
-                        view.square(&mut g, s + Vec2::Y * (r + 0.035), 0.013, col);
-                        view.square(&mut g, s + Vec2::Y * (r + 0.035), 0.007, col);
+                        view.square(&mut g, icon, 0.013, col);
+                        view.square(&mut g, icon, 0.007, col);
                     }
-                    // hp bar
-                    let w = r * 1.6;
-                    let y = s.y - r - 0.02;
-                    view.poly(
-                        &mut g,
-                        &[Vec2::new(s.x - w, y), Vec2::new(s.x + w, y)],
-                        Color::srgba(0.3, 0.3, 0.3, 0.8),
-                    );
-                    let f = (en.hp / en.max).clamp(0.0, 1.0);
-                    view.poly(
-                        &mut g,
-                        &[Vec2::new(s.x - w, y), Vec2::new(s.x - w + 2.0 * w * f, y)],
-                        col,
-                    );
+                    // hp bar above the icon
+                    let w = (r * 1.2).max(HP_BAR_W_POINTER);
+                    view.hp_bar(&mut g, icon + Vec2::Y * 0.03, w, en.hp / en.max, col);
                 }
                 _ => {}
             }
@@ -1623,13 +1707,20 @@ fn hud_gizmos(
                         C_WARDEN
                     };
                     let size = 0.035 + 0.06 * (1.0 - (dist / 500.0).min(1.0));
-                    arrow(&mut g, d, size, col, true);
+                    let c = arrow(&mut g, d, size, col, true);
+                    pointer_bar(&mut g, c, d, size, en);
                 }
                 Kind::Elite if dist < 250.0 => {
-                    small.push((dist * 0.6, d, 0.02 + 0.04 * (1.0 - dist / 250.0), C_ELITE));
+                    small.push((
+                        dist * 0.6,
+                        d,
+                        0.02 + 0.04 * (1.0 - dist / 250.0),
+                        C_ELITE,
+                        Some(en),
+                    ));
                 }
                 Kind::Trash | Kind::Shooter if dist < 150.0 => {
-                    small.push((dist, d, 0.012 + 0.05 * (1.0 - dist / 150.0), C_TRASH));
+                    small.push((dist, d, 0.012 + 0.05 * (1.0 - dist / 150.0), C_TRASH, None));
                 }
                 _ => {}
             }
@@ -1639,8 +1730,11 @@ fn hud_gizmos(
         small.sort_by(|a, b| a.0.total_cmp(&b.0));
         small.truncate(20);
     }
-    for (_, d, size, col) in small {
-        arrow(&mut g, d, size, col, false);
+    for (_, d, size, col, bar) in small {
+        let c = arrow(&mut g, d, size, col, false);
+        if let Some(en) = bar {
+            pointer_bar(&mut g, c, d, size, en);
+        }
     }
     // Fissure marker (where the "front" is).
     let (s, depth) = view.project(FISSURE);
@@ -1696,10 +1790,10 @@ fn hud_text(
     text.0 = format!(
         "FPS {fps:.0}   enemies {alive} (trash {} shooter {} elite {} | hunter {} warden {})   target {}\n\
          mode {}   arrows {}   kills {} (splash {})  priority kills {}\n\
-         HP {:.0}  downs {}   missiles in flight {} (stream {}/s, fired {})   burst {}   dash {}{}\n\
+         HP {:.0}  downs {}   missiles in flight {} ({}x{}/s, batches {}, fired {})   burst {}   dash {}{}\n\
          \n\
          WASD move  mouse look  Space/Ctrl up/down  Shift dash\n\
-         LMB hold = homing missile stream   RMB radial burst\n\
+         LMB hold = homing missile batches  RMB radial burst\n\
          1/2/3 = 100/300/500 enemies  C corridor  I arrows (nearest/all/off)  P autopilot  R reset  Esc free mouse",
         n[0],
         n[1],
@@ -1715,7 +1809,9 @@ fn hud_text(
         player.hp,
         player.downs,
         missiles.iter().count(),
-        MISSILE_RATE,
+        MISSILES_PER_BATCH,
+        BATCHES_PER_SECOND,
+        combat.batches,
         combat.fired,
         cd(combat.burst_cd),
         cd(player.dash_cd),
@@ -1769,8 +1865,8 @@ fn bench_and_capture(
         }
     }
     if let Some(dir) = cfg.capture.clone() {
-        // 15 fps capture for 8 s after a 5 s warm-up.
-        if bench.t > 5.0 && bench.shots < 120 {
+        // 15 fps capture for 10 s after a 5 s warm-up.
+        if bench.t > 5.0 && bench.shots < 150 {
             bench.shot_t -= dt;
             if bench.shot_t <= 0.0 {
                 bench.shot_t += 1.0 / 15.0;
@@ -1781,7 +1877,7 @@ fn bench_and_capture(
                 bench.shots += 1;
             }
         }
-        if bench.shots >= 120 && bench.t > 15.0 {
+        if bench.shots >= 150 && bench.t > 17.0 {
             exit.write(AppExit::Success);
         }
     }
@@ -1811,4 +1907,57 @@ fn make_gif(dir: &str, out: &str) {
         .unwrap();
     }
     println!("wrote {out}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn ents(n: u32) -> Vec<Entity> {
+        (0..n)
+            .map(|i| Entity::from_raw_u32(i + 1).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn batch_spreads_one_missile_per_trash_before_doubling_up() {
+        let e = ents(30);
+        let cands: Vec<_> = e
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| (x, i as f32 * 0.01, Kind::Trash, 1.0))
+            .collect();
+        let mut inbound = HashMap::new();
+        let t = pick_batch(&cands, &mut inbound, MISSILES_PER_BATCH);
+        assert_eq!(t.len(), MISSILES_PER_BATCH);
+        let uniq: std::collections::HashSet<_> = t.iter().collect();
+        assert_eq!(
+            uniq.len(),
+            MISSILES_PER_BATCH,
+            "every missile has its own target"
+        );
+    }
+
+    #[test]
+    fn spare_missiles_go_to_tough_targets_and_the_rest_are_not_launched() {
+        let e = ents(3);
+        let cands = vec![
+            (e[0], 0.1, Kind::Trash, 1.0),
+            (e[1], 0.2, Kind::Shooter, 1.0),
+            (e[2], 0.3, Kind::Elite, 6.0),
+        ];
+        let mut inbound = HashMap::new();
+        let t = pick_batch(&cands, &mut inbound, MISSILES_PER_BATCH);
+        // one each for trash + shooter, elite needs ceil(6 / MISSILE_DAMAGE)
+        let elite_need = (6.0 / MISSILE_DAMAGE).ceil() as usize;
+        assert_eq!(t.len(), 2 + elite_need);
+        assert_eq!(t.iter().filter(|&&x| x == e[2]).count(), elite_need);
+    }
+
+    #[test]
+    fn trash_and_shooters_are_one_hit_elites_are_not() {
+        assert!(Kind::Trash.one_hit() && Kind::Shooter.one_hit());
+        assert!(!Kind::Elite.one_hit() && !Kind::Hunter.one_hit() && !Kind::Warden.one_hit());
+    }
 }
