@@ -1,0 +1,11 @@
+Built-in image generation, one image per icon. Shared prompt:
+One single centered square game inventory icon on a completely flat solid #FF00FF magenta background, no other objects, generous equal padding. Grayscale only. Consistent base silhouette: compact armored sci-fi extra-equipment module, a squat horizontal rounded rectangular metal pod with two short side brackets and a large dark front plate, viewed front three-quarter. On its front plate, a large high-contrast white emblem depicting [emblem]. Cute super-deformed proportions with cool armored mechanical design; clean bold readable shape, subtle shaded metal. No letters, text, labels, humans, frame, shadow, or other icons.
+
+flechettes: three parallel pointed darts piercing three small rings
+focus-barrel: three tight converging projectiles
+wide-sweep: seven rays spreading out in a wide fan
+implosion: four arrows pointing inward to a central dot
+echo: two concentric pulse rings
+repulsor: four arrows pointing outward from a central dot
+recovery-rig: a medical cross inside a circular repair arrow
+gravity-heart: an ornate central orb surrounded by inward-curving arrows
