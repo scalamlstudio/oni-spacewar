@@ -19,6 +19,7 @@ mod input;
 mod layout;
 mod loading;
 mod mission;
+mod modules;
 mod net;
 mod pacing;
 mod render;
@@ -405,6 +406,7 @@ fn main() {
 /// handles 1 and 2 carry the heavy gun and the rest the semi-auto (both
 /// guns on both ships with 4 players); handles 2 and up have the Combat
 /// Simulator (`Upgrades::training`), so the gate covers its cooldowns too.
+/// Every handle also carries ship modules ([`test_modules`]).
 fn test_loadouts(players: usize) -> Vec<Loadout> {
     (0..players)
         .map(|h| Loadout {
@@ -422,8 +424,29 @@ fn test_loadouts(players: usize) -> Vec<Loadout> {
                 training: u8::from(h >= 2),
                 ..Default::default()
             },
+            modules: test_modules(h),
         })
         .collect()
+}
+
+/// The SyncTest fleet's modules (TAKOAI-122): with 4 players every
+/// gameplay module is fitted on some ship, so the determinism gate covers
+/// trails, chains, burns, splinters, shields, pulses and repairs.
+fn test_modules(handle: usize) -> sim::Modules {
+    use sim::Module::*;
+    let [engine, extra, main_gun, armor, targeting] = match handle {
+        0 => [IonWake, Flechettes, Chain, Ablative, LongLens],
+        1 => [ReactivePlating, Echo, Incendiary, Reinforced, CloseTracker],
+        2 => [TwinBurn, WideSweep, Splinter, EmergencyBulkhead, LongLens],
+        _ => [Overcharge, Implosion, Rail, Lightweight, CloseTracker],
+    };
+    sim::Modules {
+        engine: Some(engine),
+        extra: Some(extra),
+        main_gun: Some(main_gun),
+        armor: Some(armor),
+        targeting: Some(targeting),
+    }
 }
 
 fn load_content_status() -> String {

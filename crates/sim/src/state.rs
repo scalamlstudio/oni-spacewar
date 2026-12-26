@@ -62,6 +62,8 @@ pub struct SimState {
     pub blasts: Vec<Blast>,
     /// Scorching elites' burning patches.
     pub patches: Vec<Patch>,
+    /// Ion Wake trail points (ship module).
+    pub trails: Vec<Trail>,
     /// Where enemies come from; placed once at mission start.
     pub fissures: Vec<Fissure>,
     pub mission: Mission,
@@ -288,6 +290,7 @@ impl SimState {
             pickups: Vec::new(),
             blasts: Vec::new(),
             patches: Vec::new(),
+            trails: Vec::new(),
             fissures,
             next_id,
             events: Vec::new(),
@@ -341,6 +344,7 @@ impl SimState {
             self.separate();
             self.update_blasts();
             self.update_patches();
+            self.ship_modules();
             self.kill_and_drop();
             self.wake_dormant();
             self.update_pickups();
@@ -493,7 +497,17 @@ impl SimState {
         for i in 0..self.ships.len() {
             let ship = &mut self.ships[i];
             ship.basic_cooldown = ship.basic_cooldown.saturating_sub(1);
-            ship.skill1_cooldown = ship.skill1_cooldown.saturating_sub(1);
+            // Skill 1 recharges one charge at a time (Twin Burn has two).
+            let max = ship.stats.skills.skill1_charges;
+            if ship.mods.charges < max {
+                ship.skill1_cooldown = ship.skill1_cooldown.saturating_sub(1);
+                if ship.skill1_cooldown == 0 {
+                    ship.mods.charges += 1;
+                    if ship.mods.charges < max {
+                        ship.skill1_cooldown = ship.stats.skill1_cooldown;
+                    }
+                }
+            }
             ship.skill2_cooldown = ship.skill2_cooldown.saturating_sub(1);
             ship.shield_ticks = ship.shield_ticks.saturating_sub(1);
             ship.chill = ship.chill.saturating_sub(1);
@@ -521,7 +535,7 @@ impl SimState {
             {
                 ship.charge = (ship.charge + 1).min(HEAVY_CHARGE_TICKS);
             }
-            if down & INPUT_SKILL_1 != 0 && ship.skill1_cooldown == 0 {
+            if down & INPUT_SKILL_1 != 0 && ship.mods.charges > 0 {
                 self.skill_1(i, aim);
             }
             if down & INPUT_SKILL_2 != 0 && self.ships[i].skill2_cooldown == 0 {
@@ -535,14 +549,14 @@ impl SimState {
         match ship.kind {
             ShipKind::Kite => {
                 // Afterburn: dash toward the cursor.
-                let vel =
-                    (aim - ship.pos).scale_to(px(AFTERBURN_DISTANCE) / AFTERBURN_TICKS as i32);
+                let dist = ship.stats.skills.dash_distance;
+                let vel = (aim - ship.pos).scale_to(px(dist) / AFTERBURN_TICKS as i32);
                 if vel == FxVec2::ZERO {
                     return;
                 }
                 ship.dash_vel = vel;
                 ship.dash_ticks = AFTERBURN_TICKS;
-                ship.skill1_cooldown = ship.stats.skill1_cooldown;
+                ship.spend_skill1();
                 self.events.push(SimEvent::SkillUsed {
                     ship: ship.handle,
                     skill: Skill::Afterburn,
@@ -551,9 +565,9 @@ impl SimState {
             }
             ShipKind::Bulwark => {
                 // Bastion: absorb the next N damage for a while.
-                ship.shield = BASTION_SHIELD;
-                ship.shield_ticks = BASTION_DURATION;
-                ship.skill1_cooldown = ship.stats.skill1_cooldown;
+                ship.shield = ship.stats.skills.shield;
+                ship.shield_ticks = ship.stats.skills.shield_ticks;
+                ship.spend_skill1();
                 self.events.push(SimEvent::SkillUsed {
                     ship: ship.handle,
                     skill: Skill::Bastion,
@@ -572,10 +586,11 @@ impl SimState {
                 if dir == FxVec2::ZERO {
                     return;
                 }
-                let damage = ship.stats.skill_damage(SCATTER_DAMAGE);
+                let sk = ship.stats.skills;
+                let damage = ship.stats.skill_damage(sk.scatter_damage);
                 let (owner, pos) = (ship.handle, ship.pos);
-                for k in 0..SCATTER_BOLTS {
-                    let angle = (k - SCATTER_BOLTS / 2) * SCATTER_STEP;
+                for k in 0..sk.scatter_bolts {
+                    let angle = (k - sk.scatter_bolts / 2) * sk.scatter_step;
                     self.projectiles.push(Projectile {
                         id: new_id(&mut self.next_id),
                         owner,
@@ -586,8 +601,10 @@ impl SimState {
                         radius: SCATTER_RADIUS,
                         attack: Attack::Scatter,
                         chill: false,
-                        pierce: false,
+                        pierce: sk.scatter_hits > 1,
                         pierced: Vec::new(),
+                        pierce_limit: sk.scatter_hits,
+                        primary: false,
                     });
                 }
                 self.ships[i].skill2_cooldown = self.ships[i].stats.skill2_cooldown;
@@ -598,44 +615,62 @@ impl SimState {
                 });
             }
             ShipKind::Bulwark => {
-                // Shockwave: damage and push back every enemy in range.
-                let (centre, damage) = (ship.pos, ship.stats.skill_damage(SHOCKWAVE_DAMAGE));
+                // Shockwave: damage and push back (Implosion: pull in)
+                // every enemy in range; Echo pulses again a moment later.
+                let sk = ship.stats.skills;
+                let (centre, damage) = (ship.pos, ship.stats.skill_damage(sk.wave_damage));
                 let handle = ship.handle;
                 self.events.push(SimEvent::SkillUsed {
                     ship: handle,
                     skill: Skill::Shockwave,
                     pos: centre,
                 });
-                let dealt: Vec<i32> = (0..self.enemies.len())
-                    .map(|j| damage_to(&self.enemies, j, damage))
-                    .collect();
-                for (e, dealt) in self.enemies.iter_mut().zip(dealt) {
-                    if !overlaps(centre, px(SHOCKWAVE_RADIUS), e.pos, px(e.radius())) {
-                        continue;
-                    }
-                    e.hp -= dealt;
-                    self.events.push(SimEvent::Hit {
-                        enemy: e.id,
-                        ship: handle,
-                        attack: Attack::Shockwave,
-                        source: 0,
-                        amount: dealt,
-                        pos: e.pos,
-                    });
-                    if e.boss.is_some() {
-                        // The Guardian doesn't budge.
-                        continue;
-                    }
-                    let d = e.pos - centre;
-                    let push = if d == FxVec2::ZERO {
-                        FxVec2::new(px(SHOCKWAVE_PUSH), 0)
-                    } else {
-                        d.scale_to(px(SHOCKWAVE_PUSH))
-                    };
-                    e.pos = e.pos + push;
+                self.pulse(handle, centre, sk.wave_radius, damage, sk.wave_push);
+                if sk.echo {
+                    self.ships[i].mods.echo_ticks = ECHO_DELAY;
                 }
                 self.ships[i].skill2_cooldown = self.ships[i].stats.skill2_cooldown;
             }
+        }
+    }
+
+    /// A Shockwave pulse from ship `handle` at `centre`: `damage` to every
+    /// enemy within `radius` px, then a push of `push` px away from the
+    /// centre (negative: a pull toward it, never past it). Nothing moves
+    /// the Guardian.
+    fn pulse(&mut self, handle: usize, centre: FxVec2, radius: i32, damage: i32, push: i32) {
+        let dealt: Vec<i32> = (0..self.enemies.len())
+            .map(|j| damage_to(&self.enemies, j, damage))
+            .collect();
+        for (e, dealt) in self.enemies.iter_mut().zip(dealt) {
+            if !overlaps(centre, px(radius), e.pos, px(e.radius())) {
+                continue;
+            }
+            e.hp -= dealt;
+            self.events.push(SimEvent::Hit {
+                enemy: e.id,
+                ship: handle,
+                attack: Attack::Shockwave,
+                source: 0,
+                amount: dealt,
+                pos: e.pos,
+            });
+            if e.boss.is_some() || push == 0 {
+                // The Guardian doesn't budge.
+                continue;
+            }
+            let d = e.pos - centre;
+            let shift = if push > 0 {
+                if d == FxVec2::ZERO {
+                    FxVec2::new(px(push), 0)
+                } else {
+                    d.scale_to(px(push))
+                }
+            } else {
+                let len = (px(-push) as i64).min(d.length()) as i32;
+                d.scale_to(-len)
+            };
+            e.pos = e.pos + shift;
         }
     }
 
@@ -647,6 +682,16 @@ impl SimState {
             if ship.dash_ticks > 0 {
                 ship.pos = ship.pos + ship.dash_vel;
                 ship.dash_ticks -= 1;
+                let sk = ship.stats.skills;
+                if sk.wake_dps > 0 {
+                    self.trails.push(Trail {
+                        id: new_id(&mut self.next_id),
+                        owner: ship.handle,
+                        pos: ship.pos,
+                        dps: ship.stats.skill_damage(sk.wake_dps),
+                        ttl: sk.wake_ticks,
+                    });
+                }
                 continue;
             }
             let (tx, ty) = ship.thrust;
@@ -701,6 +746,11 @@ impl SimState {
             if vel == FxVec2::ZERO {
                 continue;
             }
+            // Overcharge: banked shield damage adds to the gun's.
+            let damage = damage * (100 + ship.mods.overcharge_pct) / 100;
+            // Rail pierces a few; a full heavy charge pierces everything.
+            let rail = ship.stats.skills.gun_pierce;
+            let (pierce, pierce_limit) = if pierce { (true, 0) } else { (rail > 0, rail) };
             let id = new_id(&mut self.next_id);
             self.projectiles.push(Projectile {
                 id,
@@ -714,6 +764,8 @@ impl SimState {
                 chill: false,
                 pierce,
                 pierced: Vec::new(),
+                pierce_limit,
+                primary: true,
             });
             ship.basic_cooldown = ship.stats.basic_interval;
             ship.charge = 0;
@@ -802,6 +854,8 @@ impl SimState {
                                 chill: e.has(Affix::Chilling),
                                 pierce: false,
                                 pierced: Vec::new(),
+                                pierce_limit: 0,
+                                primary: false,
                             });
                             e.cooldown = SPITTER_FIRE_INTERVAL - SPITTER_WINDUP;
                         }
@@ -1006,6 +1060,8 @@ impl SimState {
                                             chill: false,
                                             pierce: false,
                                             pierced: Vec::new(),
+                                            pierce_limit: 0,
+                                            primary: false,
                                         });
                                     }
                                     self.events
@@ -1188,10 +1244,14 @@ impl SimState {
     }
 
     /// Each shot damages the first living target it overlaps and is spent;
-    /// a piercing shot (full heavy charge) instead hits every enemy it
-    /// overlaps, each once, and flies on. A ship's shot also knocks the
-    /// enemy back a little along its flight.
+    /// a piercing shot (full heavy charge, Rail, Flechettes) instead hits
+    /// every enemy it overlaps, each once, and flies on (up to its
+    /// `pierce_limit`). A ship's shot also knocks the enemy back a little
+    /// along its flight. Main-gun hits then trigger the gun's module
+    /// (`gun_modules`): Chain jumps, Incendiary burns, Splinter bolts.
     fn projectile_hits(&mut self) {
+        // (owner, enemy index, shot damage, shot velocity) per main-gun hit.
+        let mut gun_hits: Vec<(usize, usize, i32, FxVec2)> = Vec::new();
         for p in &mut self.projectiles {
             loop {
                 let hit = self.enemies.iter().position(|e| {
@@ -1206,7 +1266,7 @@ impl SimState {
                 let e = &mut self.enemies[i];
                 e.hp -= dealt;
                 let knockback = match p.attack {
-                    Attack::Scatter => SCATTER_KNOCKBACK,
+                    Attack::Scatter | Attack::Splinter => SCATTER_KNOCKBACK,
                     Attack::Heavy => (HEAVY_KNOCKBACK * p.radius / HEAVY_RADIUS).max(1),
                     _ => BOLT_KNOCKBACK,
                 };
@@ -1221,13 +1281,21 @@ impl SimState {
                     amount: dealt,
                     pos: e.pos,
                 });
+                if p.primary {
+                    gun_hits.push((p.owner, i, p.damage, p.vel));
+                }
                 if !p.pierce {
                     p.ttl = 0;
                     break;
                 }
                 p.pierced.push(e.id);
+                if p.pierce_limit > 0 && p.pierced.len() >= p.pierce_limit as usize {
+                    p.ttl = 0;
+                    break;
+                }
             }
         }
+        self.gun_modules(gun_hits);
         for p in &mut self.enemy_projectiles {
             let hit = self
                 .ships
@@ -1366,6 +1434,195 @@ impl SimState {
                 hull_lost,
                 pos: ship.pos,
             });
+        }
+    }
+
+    /// What the main-gun module does with this tick's gun hits, in hit
+    /// order. Secondary damage never triggers anything again.
+    /// - Chain / Storm Relay: the hit jumps to the nearest living enemy not
+    ///   yet in the chain within `CHAIN_RANGE` px (ties: lowest ID).
+    /// - Incendiary: the enemy burns (one burn per ship; a re-hit refreshes).
+    /// - Splinter: a gun kill bursts into bolts 120 deg apart.
+    fn gun_modules(&mut self, hits: Vec<(usize, usize, i32, FxVec2)>) {
+        for (owner, i, damage, vel) in hits {
+            let sk = self.ships[owner].stats.skills;
+            if sk.burn_pct > 0 && self.enemies[i].hp > 0 {
+                let dps = (damage * sk.burn_pct / 100).max(1);
+                let burns = &mut self.enemies[i].burns;
+                match burns.iter_mut().find(|b| b.owner == owner) {
+                    Some(b) => {
+                        *b = Burn {
+                            owner,
+                            dps,
+                            ticks: BURN_TICKS,
+                        }
+                    }
+                    None => burns.push(Burn {
+                        owner,
+                        dps,
+                        ticks: BURN_TICKS,
+                    }),
+                }
+            }
+            if sk.splinters > 0 && self.enemies[i].hp <= 0 {
+                let pos = self.enemies[i].pos;
+                let dir = vel.scale_to(px_per_tick(SCATTER_SPEED));
+                for k in 0..sk.splinters as i32 {
+                    self.projectiles.push(Projectile {
+                        id: new_id(&mut self.next_id),
+                        owner,
+                        pos,
+                        vel: rotate(dir, k * ANGLE_STEPS / sk.splinters as i32),
+                        ttl: (SPLINTER_RANGE * TICKS_PER_SEC / SCATTER_SPEED) as u32 + 1,
+                        damage: (damage / 2).max(1),
+                        radius: SCATTER_RADIUS,
+                        attack: Attack::Splinter,
+                        chill: false,
+                        pierce: false,
+                        pierced: Vec::new(),
+                        pierce_limit: 0,
+                        primary: false,
+                    });
+                }
+            }
+            let mut chain = vec![self.enemies[i].id];
+            let mut from = self.enemies[i].pos;
+            for jump in 0..sk.chain_jumps {
+                let reach = px(CHAIN_RANGE) as i64;
+                let next = (0..self.enemies.len())
+                    .filter(|&j| {
+                        let e = &self.enemies[j];
+                        e.hp > 0 && !chain.contains(&e.id) && (e.pos - from).length() <= reach
+                    })
+                    .min_by_key(|&j| {
+                        (
+                            (self.enemies[j].pos - from).length_squared(),
+                            self.enemies[j].id,
+                        )
+                    });
+                let Some(j) = next else {
+                    break;
+                };
+                let p = if jump == 0 {
+                    sk.chain_first_pct
+                } else {
+                    sk.chain_later_pct
+                };
+                let amount = damage_to(&self.enemies, j, (damage * p / 100).max(1));
+                self.hurt(j, owner, Attack::Chain, amount);
+                chain.push(self.enemies[j].id);
+                from = self.enemies[j].pos;
+            }
+        }
+    }
+
+    /// Enemy `j` takes `amount` (already after Wardens) from ship `owner`'s
+    /// module effect, reported with a fresh source ID.
+    fn hurt(&mut self, j: usize, owner: usize, attack: Attack, amount: i32) {
+        let source = new_id(&mut self.next_id);
+        let e = &mut self.enemies[j];
+        e.hp -= amount;
+        self.events.push(SimEvent::Hit {
+            enemy: e.id,
+            ship: owner,
+            attack,
+            source,
+            amount,
+            pos: e.pos,
+        });
+    }
+
+    /// Ship modules over time (TAKOAI-122), in a fixed order: module
+    /// timers and Recovery Rig repairs, Reactive Plating bursts, Echo's
+    /// second pulse, Ion Wake trails (once a second, the strongest trail
+    /// an enemy stands in), then Incendiary burns (once a second each).
+    fn ship_modules(&mut self) {
+        for ship in self.ships.iter_mut() {
+            let alive = ship.alive();
+            let m = &mut ship.mods;
+            m.ablative_ticks = m.ablative_ticks.saturating_sub(1);
+            m.immune_ticks = m.immune_ticks.saturating_sub(1);
+            m.overcharge_ticks = m.overcharge_ticks.saturating_sub(1);
+            if m.overcharge_ticks == 0 {
+                m.overcharge_pct = 0;
+            }
+            m.calm_ticks = m.calm_ticks.saturating_add(1);
+            if !alive {
+                m.echo_ticks = 0;
+                m.reactive_burst = false;
+                continue;
+            }
+            let max = ship.stats.max_hull;
+            let cap = max * RECOVERY_CAP_PCT / 100;
+            if ship.stats.skills.recovery && m.calm_ticks > RECOVERY_DELAY && m.repaired < cap {
+                // 1% of max hull per second, kept in 1/6000ths of a point.
+                m.repair_acc += max;
+                while m.repair_acc >= 100 * TICKS_PER_SEC && m.repaired < cap {
+                    m.repair_acc -= 100 * TICKS_PER_SEC;
+                    if ship.hull < max {
+                        ship.hull += 1;
+                        m.repaired += 1;
+                    }
+                }
+            }
+        }
+        for h in 0..self.ships.len() {
+            if core::mem::take(&mut self.ships[h].mods.reactive_burst) {
+                let centre = self.ships[h].pos;
+                let damage = self.ships[h].stats.skill_damage(REACTIVE_DAMAGE);
+                for j in 0..self.enemies.len() {
+                    let e = &self.enemies[j];
+                    if e.hp > 0 && overlaps(centre, px(REACTIVE_RADIUS), e.pos, px(e.radius())) {
+                        let amount = damage_to(&self.enemies, j, damage);
+                        self.hurt(j, h, Attack::Reactive, amount);
+                    }
+                }
+            }
+            let ship = &mut self.ships[h];
+            if ship.mods.echo_ticks > 0 {
+                ship.mods.echo_ticks -= 1;
+                if ship.mods.echo_ticks == 0 {
+                    let (centre, damage) = (ship.pos, ship.stats.skill_damage(ECHO_DAMAGE));
+                    self.events.push(SimEvent::SkillUsed {
+                        ship: h,
+                        skill: Skill::Shockwave,
+                        pos: centre,
+                    });
+                    self.pulse(h, centre, SHOCKWAVE_RADIUS, damage, 0);
+                }
+            }
+        }
+        for t in &mut self.trails {
+            t.ttl = t.ttl.saturating_sub(1);
+        }
+        self.trails.retain(|t| t.ttl > 0);
+        if self.frame.is_multiple_of(TICKS_PER_SEC as u32) && !self.trails.is_empty() {
+            for j in 0..self.enemies.len() {
+                let e = &self.enemies[j];
+                let worst = self
+                    .trails
+                    .iter()
+                    .filter(|t| overlaps(t.pos, px(WAKE_RADIUS), e.pos, px(e.radius())))
+                    .max_by_key(|t| (t.dps, core::cmp::Reverse(t.id)));
+                if let (true, Some(t)) = (e.hp > 0, worst) {
+                    let (owner, dps) = (t.owner, t.dps);
+                    let amount = damage_to(&self.enemies, j, dps);
+                    self.hurt(j, owner, Attack::Wake, amount);
+                }
+            }
+        }
+        for j in 0..self.enemies.len() {
+            for k in 0..self.enemies[j].burns.len() {
+                let b = &mut self.enemies[j].burns[k];
+                b.ticks -= 1;
+                let (owner, dps, tick) =
+                    (b.owner, b.dps, b.ticks.is_multiple_of(TICKS_PER_SEC as u32));
+                if tick && self.enemies[j].hp > 0 {
+                    let amount = damage_to(&self.enemies, j, dps);
+                    self.hurt(j, owner, Attack::Burn, amount);
+                }
+            }
+            self.enemies[j].burns.retain(|b| b.ticks > 0);
         }
     }
 
@@ -1708,6 +1965,7 @@ mod tests {
             training: 0,
         },
         gun: MainGun::SemiAuto,
+        modules: crate::module::Modules::STOCK,
     };
     const BULWARK: Loadout = Loadout {
         ship: ShipKind::Bulwark,
@@ -3919,5 +4177,474 @@ mod tests {
             }
         }
         assert_eq!(s.checksum(), ahead);
+    }
+
+    // ---- Ship modules (TAKOAI-122) ----
+
+    use crate::module::{Module, Modules, Socket};
+
+    fn fitted(base: Loadout, mods: &[Module]) -> Loadout {
+        let mut modules = Modules::STOCK;
+        for &m in mods {
+            *modules.slot_mut(m.socket()) = Some(m);
+        }
+        Loadout { modules, ..base }
+    }
+
+    /// `quiet` with `enemies` placed (ids assigned, awake).
+    fn arena(loadout: Loadout, enemies: &[(EnemyKind, i32, i32)]) -> SimState {
+        let mut s = quiet(&[loadout]);
+        for &(kind, x, y) in enemies {
+            let mut e = enemy(kind, x, y);
+            e.id = new_id(&mut s.next_id);
+            s.enemies.push(e);
+        }
+        s
+    }
+
+    fn hits_by(s: &SimState, attack: Attack) -> Vec<i32> {
+        s.events
+            .iter()
+            .filter_map(|e| match *e {
+                SimEvent::Hit {
+                    attack: a, amount, ..
+                } if a == attack => Some(amount),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn module_stats_follow_the_catalogue() {
+        let k = ShipSheet::new(fitted(KITE, &[Module::Reinforced]));
+        assert_eq!((k.hull, k.speed), (75, 198));
+        let k = ShipSheet::new(fitted(KITE, &[Module::Lightweight, Module::CruiseDrive]));
+        assert_eq!((k.hull, k.speed), (51, 279), "x1.15 then x1.10 speed");
+        assert_eq!(k.skill1_cooldown, 276, "Cruise Drive: skill 1 CD x1.15");
+        let r = ShipSheet::new(fitted(KITE, &[Module::Rail]));
+        assert_eq!(
+            (r.basic_damage, r.basic_interval, r.basic_range),
+            (9, 14, 357)
+        );
+        let l = ShipSheet::new(fitted(KITE, &[Module::LongLens, Module::Chain]));
+        assert_eq!(
+            (l.basic_range, l.basic_interval),
+            (525, 12),
+            "x1.2 then x1.1"
+        );
+        let c = ShipSheet::new(fitted(KITE, &[Module::CloseTracker]));
+        assert_eq!((c.basic_range, c.basic_interval), (336, 8));
+        let b = ShipSheet::new(fitted(BULWARK, &[Module::DeepBastion, Module::Repulsor]));
+        assert_eq!(
+            (b.skill1_cooldown, b.skill2_cooldown, b.skill2_damage),
+            (960, 660, 10)
+        );
+        assert_eq!(b.skills.shield, 60);
+        // Wrong hull: the Kite engine on a Bulwark plays as stock.
+        let w = ShipSheet::new(fitted(BULWARK, &[Module::TwinBurn]));
+        assert_eq!(w, ShipSheet::new(BULWARK));
+    }
+
+    #[test]
+    fn every_main_gun_mod_still_kills_a_swarmer_in_one_hit() {
+        for m in Module::ALL
+            .into_iter()
+            .filter(|m| m.socket() == Socket::MainGun)
+        {
+            for gun in [MainGun::SemiAuto, MainGun::Heavy] {
+                for ship in [KITE, BULWARK] {
+                    let s = ShipSheet::new(fitted(Loadout { gun, ..ship }, &[m]));
+                    let least = match gun {
+                        MainGun::SemiAuto => s.basic_damage,
+                        MainGun::Heavy => s.basic_damage * HEAVY_MIN_PCT / 100,
+                    };
+                    assert!(least >= SWARMER_HP, "{m:?} {gun:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn twin_burn_dashes_twice_then_recharges_one_at_a_time() {
+        let mut s = quiet(&[fitted(KITE, &[Module::TwinBurn])]);
+        let press = |s: &mut SimState| {
+            s.step(&[input(INPUT_SKILL_1, 500, 0)]);
+            let x = s.ships[0].pos.x;
+            for _ in 0..AFTERBURN_TICKS + 1 {
+                s.step(&idle(1));
+            }
+            s.ships[0].pos.x - x + s.ships[0].dash_vel.x
+        };
+        let x0 = s.ships[0].pos.x;
+        press(&mut s);
+        let d1 = s.ships[0].pos.x - x0;
+        assert!((px(115)..=px(121)).contains(&d1), "a 120 px dash: {d1}");
+        press(&mut s);
+        assert_eq!(s.ships[0].mods.charges, 0);
+        let x = s.ships[0].pos.x;
+        press(&mut s);
+        assert_eq!(s.ships[0].pos.x, x, "no charge left");
+        for _ in 0..ticks(5, 1) {
+            s.step(&idle(1));
+        }
+        assert_eq!(s.ships[0].mods.charges, 1, "one back after 5 s");
+        for _ in 0..ticks(5, 1) {
+            s.step(&idle(1));
+        }
+        assert_eq!(s.ships[0].mods.charges, 2);
+    }
+
+    #[test]
+    fn long_burn_dashes_240_px() {
+        let mut s = quiet(&[fitted(KITE, &[Module::LongBurn])]);
+        s.step(&[input(INPUT_SKILL_1, 900, 0)]);
+        for _ in 0..AFTERBURN_TICKS + 2 {
+            s.step(&idle(1));
+        }
+        let d = s.ships[0].pos.x - px(0);
+        assert!((px(236)..=px(241)).contains(&d), "{d}");
+        assert_eq!(s.ships[0].skill1_cooldown_max(), ticks(6, 1));
+    }
+
+    #[test]
+    fn ion_wake_burns_enemies_in_the_trail() {
+        let mut s = arena(
+            fitted(KITE, &[Module::IonWake]),
+            &[(EnemyKind::Spitter, 80, 0)],
+        );
+        s.enemies[0].cooldown = u32::MAX;
+        s.step(&[input(INPUT_SKILL_1, 500, 0)]);
+        let mut burned = Vec::new();
+        for _ in 0..ticks(5, 2) {
+            s.enemies[0].pos = FxVec2::from_px(80, 0);
+            s.step(&idle(1));
+            burned.extend(hits_by(&s, Attack::Wake));
+        }
+        assert_eq!(
+            burned,
+            vec![ION_WAKE_DPS; 2],
+            "once a second while the trail lasts"
+        );
+        assert!(s.trails.is_empty(), "the trail fades after 2 s");
+    }
+
+    #[test]
+    fn flechettes_pierce_three_enemies() {
+        let line = [40, 70, 100, 130].map(|x| (EnemyKind::Spitter, x, 0));
+        let mut s = arena(fitted(KITE, &[Module::Flechettes]), &line);
+        s.step(&[input(INPUT_SKILL_2, 500, 0)]);
+        for _ in 0..20 {
+            s.step(&idle(1));
+        }
+        let hit: Vec<i32> = s.enemies.iter().map(|e| SPITTER_HP - e.hp).collect();
+        // Several bolts of the cone pierce the near ones; the centre bolt
+        // stops after its third enemy, so the fourth is untouched.
+        assert!(hit[0] > 4, "{hit:?}");
+        assert_eq!(&hit[2..], &[4, 0], "only the centre bolt reaches the third");
+        assert!(s.projectiles.iter().all(|p| p.pierced.len() <= 3));
+    }
+
+    #[test]
+    fn focus_barrel_and_wide_sweep_change_the_cone() {
+        for (m, bolts, damage) in [(Module::FocusBarrel, 3, 12), (Module::WideSweep, 7, 5)] {
+            let mut s = quiet(&[fitted(KITE, &[m])]);
+            s.step(&[input(INPUT_SKILL_2, 500, 0)]);
+            assert_eq!(s.projectiles.len(), bolts);
+            assert!(s.projectiles.iter().all(|p| p.damage == damage));
+        }
+    }
+
+    #[test]
+    fn reactive_plating_bursts_when_damage_breaks_the_shield() {
+        let mut s = arena(
+            fitted(BULWARK, &[Module::ReactivePlating]),
+            &[(EnemyKind::Spitter, 60, 0)],
+        );
+        s.enemies[0].cooldown = u32::MAX;
+        s.step(&[input(INPUT_SKILL_1, 0, 0)]);
+        assert_eq!(s.ships[0].shield, 30);
+        s.ships[0].take_damage(29);
+        s.step(&idle(1));
+        assert!(hits_by(&s, Attack::Reactive).is_empty(), "not broken yet");
+        s.ships[0].take_damage(5);
+        assert_eq!(s.ships[0].hull, BULWARK_HULL - 4);
+        s.step(&idle(1));
+        assert_eq!(hits_by(&s, Attack::Reactive), vec![REACTIVE_DAMAGE]);
+    }
+
+    #[test]
+    fn overcharge_banks_absorbed_damage_into_the_gun() {
+        let mut s = quiet(&[fitted(HEAVY_BULWARK, &[Module::Overcharge])]);
+        s.step(&[input(INPUT_SKILL_1, 0, 0)]);
+        s.ships[0].take_damage(10);
+        assert_eq!(s.ships[0].mods.overcharge_pct, 10);
+        s.ships[0].take_damage(50);
+        assert_eq!(
+            s.ships[0].mods.overcharge_pct, 30,
+            "20 more absorbed; capped at 30%"
+        );
+        for _ in 0..HEAVY_CHARGE_TICKS + 1 {
+            s.step(&[input(INPUT_FIRE, 500, 0)]);
+        }
+        s.step(&[input(0, 500, 0)]);
+        assert_eq!(s.projectiles[0].damage, HEAVY_DAMAGE * 130 / 100);
+        for _ in 0..OVERCHARGE_TICKS {
+            s.step(&idle(1));
+        }
+        assert_eq!(
+            s.ships[0].mods.overcharge_pct, 0,
+            "gone 4 s after the last absorb"
+        );
+    }
+
+    #[test]
+    fn implosion_pulls_and_echo_pulses_twice() {
+        let mut s = arena(
+            fitted(BULWARK, &[Module::Implosion]),
+            &[(EnemyKind::Brood, 120, 0)],
+        );
+        s.step(&[input(INPUT_SKILL_2, 0, 0)]);
+        assert_eq!(hits_by(&s, Attack::Shockwave), vec![12]);
+        assert!(
+            s.enemies[0].pos.x <= px(41),
+            "pulled 80 px in: {}",
+            s.enemies[0].pos.x
+        );
+
+        let mut s = arena(
+            fitted(BULWARK, &[Module::Echo]),
+            &[(EnemyKind::Brood, 30, 0)],
+        );
+        s.step(&[input(INPUT_SKILL_2, 0, 0)]);
+        assert_eq!(hits_by(&s, Attack::Shockwave), vec![10]);
+        let pushed = s.enemies[0].pos.x;
+        let mut echo = Vec::new();
+        for _ in 0..ECHO_DELAY {
+            s.step(&idle(1));
+            echo.extend(hits_by(&s, Attack::Shockwave));
+        }
+        assert_eq!(echo, vec![ECHO_DAMAGE]);
+        assert!(s.enemies[0].pos.x <= pushed, "the echo doesn't push");
+    }
+
+    #[test]
+    fn recovery_rig_repairs_after_six_quiet_seconds_up_to_20_percent() {
+        let mut s = quiet(&[fitted(BULWARK, &[Module::RecoveryRig])]);
+        s.ships[0].take_damage(100);
+        for _ in 0..RECOVERY_DELAY {
+            s.step(&idle(1));
+        }
+        assert_eq!(s.ships[0].hull, BULWARK_HULL - 100, "nothing for 6 s");
+        for _ in 0..ticks(10, 1) {
+            s.step(&idle(1));
+        }
+        assert_eq!(
+            s.ships[0].hull,
+            BULWARK_HULL - 100 + 14,
+            "1% of 140 a second"
+        );
+        for _ in 0..ticks(60, 1) {
+            s.step(&idle(1));
+        }
+        assert_eq!(s.ships[0].hull, BULWARK_HULL - 100 + 28, "capped at 20%");
+    }
+
+    #[test]
+    fn chain_jumps_to_two_more_enemies() {
+        let near = [
+            (EnemyKind::Spitter, 60, 0),
+            (EnemyKind::Spitter, 120, 0),
+            (EnemyKind::Spitter, 180, 0),
+            (EnemyKind::Spitter, 400, 0),
+        ];
+        let mut s = arena(fitted(KITE, &[Module::Chain]), &near);
+        let mut chain = Vec::new();
+        for _ in 0..4 {
+            s.step(&[input(INPUT_FIRE, 60, 0)]);
+            chain.extend(hits_by(&s, Attack::Chain));
+            if !chain.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(chain, vec![3, 1], "50% then 25% of 6");
+        assert_eq!(s.enemies[3].hp, SPITTER_HP, "out of reach");
+
+        let mut s = arena(fitted(KITE, &[Module::StormRelay]), &near);
+        let mut chain = Vec::new();
+        for _ in 0..4 {
+            s.step(&[input(INPUT_FIRE, 60, 0)]);
+            chain.extend(hits_by(&s, Attack::Chain));
+            if !chain.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(chain, vec![3, 3], "only two in reach of a 4-jump relay");
+    }
+
+    #[test]
+    fn incendiary_burns_once_a_second_for_three_seconds() {
+        let mut s = arena(
+            fitted(HEAVY_BULWARK, &[Module::Incendiary]),
+            &[(EnemyKind::Brood, 100, 0)],
+        );
+        s.enemies[0].cooldown = u32::MAX;
+        s.enemies[0].hp = 1000;
+        for _ in 0..HEAVY_CHARGE_TICKS {
+            s.step(&[input(INPUT_FIRE, 100, 0)]);
+        }
+        let mut burns = Vec::new();
+        for _ in 0..ticks(4, 1) {
+            s.step(&[input(0, 100, 0)]);
+            burns.extend(hits_by(&s, Attack::Burn));
+        }
+        assert_eq!(burns, vec![10; 3], "25% of 40, once a second for 3 s");
+        assert!(s.enemies[0].burns.is_empty());
+    }
+
+    #[test]
+    fn splinter_kills_burst_into_three_bolts() {
+        let mut s = arena(
+            fitted(KITE, &[Module::Splinter]),
+            &[(EnemyKind::Swarmer, 60, 0), (EnemyKind::Spitter, 110, 0)],
+        );
+        let mut fired = false;
+        for _ in 0..10 {
+            s.step(&[input(if fired { 0 } else { INPUT_FIRE }, 60, 0)]);
+            fired = true;
+            if s.projectiles.iter().any(|p| p.attack == Attack::Splinter) {
+                break;
+            }
+        }
+        assert_eq!(
+            s.projectiles
+                .iter()
+                .filter(|p| p.attack == Attack::Splinter)
+                .count(),
+            3
+        );
+        let mut hit = Vec::new();
+        for _ in 0..12 {
+            s.step(&idle(1));
+            hit.extend(hits_by(&s, Attack::Splinter));
+        }
+        assert_eq!(
+            hit,
+            vec![3],
+            "the forward splinter hits the Spitter for 50%"
+        );
+    }
+
+    #[test]
+    fn ablative_halves_one_hit_every_8_seconds() {
+        let mut s = quiet(&[fitted(KITE, &[Module::Ablative])]);
+        assert_eq!(s.ships[0].hull, 54);
+        assert_eq!(s.ships[0].take_damage(10), 5);
+        assert_eq!(s.ships[0].take_damage(10), 10);
+        for _ in 0..ABLATIVE_TICKS {
+            s.step(&idle(1));
+        }
+        assert_eq!(s.ships[0].take_damage(10), 5);
+    }
+
+    #[test]
+    fn emergency_bulkhead_saves_the_ship_once() {
+        let mut s = quiet(&[fitted(KITE, &[Module::EmergencyBulkhead])]);
+        assert_eq!(s.ships[0].hull, 45);
+        s.ships[0].take_damage(100);
+        assert_eq!(s.ships[0].hull, 1);
+        assert_eq!(s.ships[0].take_damage(100), 0, "1 s immune");
+        for _ in 0..BULKHEAD_IMMUNE_TICKS {
+            s.step(&idle(1));
+        }
+        s.ships[0].take_damage(100);
+        assert!(!s.ships[0].alive(), "only once per mission");
+    }
+
+    /// Every module fitted on some ship, played under rollback.
+    #[test]
+    fn modules_stay_deterministic_under_rollback() {
+        let fleets = [
+            vec![
+                fitted(
+                    KITE,
+                    &[
+                        Module::IonWake,
+                        Module::Flechettes,
+                        Module::Chain,
+                        Module::Ablative,
+                        Module::LongLens,
+                    ],
+                ),
+                fitted(
+                    HEAVY_BULWARK,
+                    &[
+                        Module::ReactivePlating,
+                        Module::Echo,
+                        Module::Incendiary,
+                        Module::Reinforced,
+                        Module::CloseTracker,
+                    ],
+                ),
+                fitted(
+                    KITE,
+                    &[
+                        Module::TwinBurn,
+                        Module::WideSweep,
+                        Module::Splinter,
+                        Module::EmergencyBulkhead,
+                    ],
+                ),
+                fitted(
+                    BULWARK,
+                    &[
+                        Module::Overcharge,
+                        Module::Implosion,
+                        Module::Rail,
+                        Module::Lightweight,
+                    ],
+                ),
+            ],
+            vec![
+                fitted(
+                    KITE,
+                    &[
+                        Module::FurnaceCore,
+                        Module::FocusBarrel,
+                        Module::StormRelay,
+                        Module::Reinforced,
+                    ],
+                ),
+                fitted(
+                    BULWARK,
+                    &[Module::DeepBastion, Module::GravityHeart, Module::Splinter],
+                ),
+                fitted(
+                    KITE,
+                    &[Module::LongBurn, Module::RecoveryRig, Module::Incendiary],
+                ),
+                fitted(
+                    BULWARK,
+                    &[Module::CruiseDrive, Module::Repulsor, Module::Chain],
+                ),
+            ],
+        ];
+        for fleet in fleets {
+            let play = |s: &mut SimState, from: u32, to: u32| {
+                for f in from..to {
+                    let inputs = hunting_inputs(s, f);
+                    s.step(&inputs);
+                }
+            };
+            let mut s = SimState::with_loadouts(11, &fleet);
+            s.mission.kill_target = u32::MAX;
+            play(&mut s, 0, 1500);
+            let snap = s.clone();
+            play(&mut s, 1500, 2400);
+            let ahead = s.checksum();
+            let mut again = snap;
+            play(&mut again, 1500, 2400);
+            assert_eq!(again.checksum(), ahead);
+            assert!(s.mission.kills > 0);
+        }
     }
 }

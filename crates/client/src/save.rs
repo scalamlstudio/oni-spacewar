@@ -16,9 +16,14 @@ use crate::workshop::Cost;
 /// adds `carrier`, the 2.5D carrier layout. v4 (TAKOAI-60): the Dock is a
 /// one-berth room and the carrier has two. v5 (TAKOAI-90): `carrier` is the
 /// Revision 3 interior (rooms and items); a v1–v4 layout is refunded and
-/// replaced by the starting one. Older saves load through [`migrate`];
-/// every added field defaults.
-pub const SAVE_VERSION: u32 = 5;
+/// replaced by the starting one. v6 (TAKOAI-122): adds the ship-module
+/// inventory (`module_items`, `next_module_id`) and each ship's fitted
+/// modules (`Equipment::modules`); an older save keeps flying stock and
+/// receives the starter set. Older saves load through [`migrate`]; every
+/// added field defaults.
+pub const SAVE_VERSION: u32 = 6;
+/// The first version with ship modules.
+const FIRST_MODULES_VERSION: u32 = 6;
 /// The last version whose `carrier` field is a Revision 1 layout.
 const LAST_REV1_VERSION: u32 = 4;
 const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -57,16 +62,25 @@ pub struct SaveGame {
     /// (version 5)). Checked on load; see [`migrate`].
     #[serde(default)]
     pub carrier: Carrier,
+    /// Every ship-module item the player owns, fitted or not (TAKOAI-122,
+    /// `crate::modules`).
+    #[serde(default)]
+    pub module_items: Vec<crate::modules::ModuleItem>,
+    /// The next module item ID to hand out (IDs start at 1).
+    #[serde(default)]
+    pub next_module_id: u32,
 }
 
 /// What one battleship carries, changed at its Berth's loadout screen and
 /// launched through `sim::Loadout`, so every peer flies the same ship.
-/// Module slots (TAKOAI-122) go here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Equipment {
     /// The main gun (design/BATTLE.md B8).
     #[serde(default)]
     pub main_gun: sim::MainGun,
+    /// The module item in each socket (TAKOAI-122); empty = stock.
+    #[serde(default)]
+    pub modules: crate::modules::Fitted,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,7 +123,7 @@ impl Default for SaveGame {
             crate::mission::VOID_CRYSTAL_ID.to_string(),
             STARTING_RESOURCES.void_crystal,
         );
-        Self {
+        let mut save = Self {
             version: SAVE_VERSION,
             credits: STARTING_RESOURCES.credits,
             resources,
@@ -124,7 +138,11 @@ impl Default for SaveGame {
             last_result: LastResult::None,
             missions_won: 0,
             carrier: Carrier::starting(),
-        }
+            module_items: Vec::new(),
+            next_module_id: 1,
+        };
+        crate::modules::grant_starter_set(&mut save);
+        save
     }
 }
 
@@ -344,8 +362,15 @@ pub fn migrate(
     for id in [crate::mission::KITE_ID, crate::mission::BULWARK_ID] {
         save.equipment.entry(id.to_string()).or_insert(Equipment {
             main_gun: save.main_gun,
+            ..Equipment::default()
         });
     }
+    // Saves from before ship modules fly stock and get the starter set
+    // (until drops exist, TAKOAI-123).
+    if save.version < FIRST_MODULES_VERSION && save.module_items.is_empty() {
+        crate::modules::grant_starter_set(&mut save);
+    }
+    crate::modules::normalize(&mut save);
     save.version = SAVE_VERSION;
     save.carrier.normalize();
     if let Err(e) = save.carrier.validate() {
@@ -542,6 +567,61 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
+    /// TAKOAI-122: a v5 save keeps everything, flies stock and gets the
+    /// starter set of modules once; fitted modules survive a round trip.
+    #[test]
+    fn v5_save_gets_the_starter_modules_and_fitted_modules_persist() {
+        let mut v5 = serde_json::to_value(SaveGame::default()).unwrap();
+        let obj = v5.as_object_mut().unwrap();
+        obj.insert("version".into(), 5.into());
+        obj.remove("module_items");
+        obj.remove("next_module_id");
+        obj.insert("credits".into(), 77.into());
+        for e in obj["equipment"].as_object_mut().unwrap().values_mut() {
+            e.as_object_mut().unwrap().remove("modules");
+        }
+        let mut save = from_json(&serde_json::to_vec(&v5).unwrap()).unwrap();
+        assert_eq!(save.version, SAVE_VERSION);
+        assert_eq!(save.credits, 77);
+        let starter = crate::modules::starter_set().len();
+        assert_eq!(save.module_items.len(), starter);
+        for id in [crate::mission::KITE_ID, crate::mission::BULWARK_ID] {
+            assert_eq!(
+                crate::modules::sim_modules(&save, id),
+                sim::Modules::default()
+            );
+        }
+        let rail = save
+            .module_items
+            .iter()
+            .find(|i| i.template == "rail")
+            .unwrap()
+            .id;
+        crate::modules::fit(
+            &mut save,
+            crate::mission::BULWARK_ID,
+            sim::Socket::MainGun,
+            Some(rail),
+        )
+        .unwrap();
+        let again = from_json(&serde_json::to_vec(&save).unwrap()).unwrap();
+        assert_eq!(again, save, "a v6 save is not granted the set twice");
+        assert_eq!(
+            crate::modules::sim_modules(&again, crate::mission::BULWARK_ID).main_gun,
+            Some(sim::Module::Rail)
+        );
+        // And the launch carries it into the sim.
+        let mut again = again;
+        again.selected_battleship = crate::mission::BULWARK_ID.to_string();
+        let config = crate::mission::config_from_save(&again, None);
+        assert_eq!(
+            config.ship_loadouts[0].modules.main_gun,
+            Some(sim::Module::Rail)
+        );
+        let sim = crate::mission::launch_sim(&config);
+        assert_eq!(sim.ships[0].stats.skills.gun_pierce, 3);
+    }
+
     fn vc(save: &SaveGame) -> u32 {
         save.resources["void_crystal"]
     }
@@ -558,10 +638,10 @@ mod tests {
         assert_eq!(save.version, SAVE_VERSION);
         assert_eq!(save.carrier, Carrier::starting());
         assert_eq!((save.credits, save.missions_won), (300, 2));
-        // Written back as v5 with the new layout.
+        // Written back in the current version with the new layout.
         store(&path, &save).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains(r#""version": 5"#), "{text}");
+        assert!(text.contains(r#""version": 6"#), "{text}");
         assert!(text.contains(r#""id": "command_console""#), "{text}");
         assert_eq!(load(&path).unwrap(), save);
         let _ = fs::remove_file(path);

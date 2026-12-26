@@ -2178,6 +2178,24 @@ mod tests {
         gun: sim::MainGun,
         mission_type: mission::MissionType,
     ) -> (MissionResult, i32) {
+        autoplayed_fitted(
+            ship,
+            upgrades,
+            seed,
+            gun,
+            mission_type,
+            sim::Modules::default(),
+        )
+    }
+
+    fn autoplayed_fitted(
+        ship: &str,
+        upgrades: &[&str],
+        seed: u64,
+        gun: sim::MainGun,
+        mission_type: mission::MissionType,
+        modules: sim::Modules,
+    ) -> (MissionResult, i32) {
         let config = mission::MissionConfig {
             mission_type,
             ship_loadouts: vec![mission::ShipLoadout {
@@ -2185,6 +2203,7 @@ mod tests {
                 battleship_id: ship.to_string(),
                 upgrade_ids: upgrades.iter().map(|s| s.to_string()).collect(),
                 gun,
+                modules,
             }],
             seed,
             kill_target: sim::tuning::KILL_TARGET_MAX,
@@ -2217,6 +2236,60 @@ mod tests {
             }
         }
         assert!(wins >= 2, "{wins} wins");
+    }
+
+    /// Ship modules (TAKOAI-122) play whole missions: the autopilot flies
+    /// a full kit on each ship, with each gun, and still kills its way
+    /// through an Elimination.
+    #[test]
+    fn the_autopilot_plays_missions_with_modules_fitted() {
+        use sim::Module::*;
+        let kit = |engine, extra, main_gun, armor, targeting| sim::Modules {
+            engine: Some(engine),
+            extra: Some(extra),
+            main_gun: Some(main_gun),
+            armor: Some(armor),
+            targeting: Some(targeting),
+        };
+        let runs = [
+            (
+                mission::KITE_ID,
+                sim::MainGun::SemiAuto,
+                kit(IonWake, Flechettes, Chain, Reinforced, LongLens),
+            ),
+            (
+                mission::KITE_ID,
+                sim::MainGun::Heavy,
+                kit(TwinBurn, WideSweep, Rail, Ablative, CloseTracker),
+            ),
+            (
+                mission::BULWARK_ID,
+                sim::MainGun::SemiAuto,
+                kit(ReactivePlating, Echo, Incendiary, Lightweight, LongLens),
+            ),
+            (
+                mission::BULWARK_ID,
+                sim::MainGun::Heavy,
+                kit(
+                    Overcharge,
+                    Implosion,
+                    Splinter,
+                    EmergencyBulkhead,
+                    CloseTracker,
+                ),
+            ),
+        ];
+        for (ship, gun, modules) in runs {
+            let (r, _) = autoplayed_fitted(
+                ship,
+                &[],
+                10_000,
+                gun,
+                mission::MissionType::Elimination,
+                modules,
+            );
+            assert!(r.kills >= 10, "{ship} {gun:?}: {} kills", r.kills);
+        }
     }
 
     /// The autoplay pilot can win a Guardian Hunt with either ship and gun:

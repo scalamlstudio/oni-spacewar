@@ -28,7 +28,7 @@ use sim::state::warden_of;
 use sim::tuning::{
     BLOATER_BLAST_RADIUS, BLOATER_FUSE, BROOD_WINDUP, FISSURE_RADIUS, GUARDIAN_CHARGE_DISTANCE,
     GUARDIAN_CHARGE_WINDUP, GUARDIAN_SHOT_RADIUS, GUARDIAN_SUMMON_WINDUP, LANCER_DASH_DISTANCE,
-    LANCER_WINDUP, SHOCKWAVE_RADIUS, SPITTER_FIRE_RANGE, SPITTER_WINDUP, TICKS_PER_SEC,
+    LANCER_WINDUP, SPITTER_FIRE_RANGE, SPITTER_WINDUP, TICKS_PER_SEC,
 };
 use sim::{
     elite_name, Affix, Boss, BossAttack, Enemy, EnemyKind, FxVec2, LootKind, MissionKind,
@@ -444,11 +444,20 @@ fn draw_ship_fx(gizmos: &mut Gizmos, ship: &Ship, me: usize) {
     if ship.kind == ShipKind::Bulwark && ship.skill2_cooldown + 12 > ship.skill2_cooldown_max() {
         // Shockwave: a ring that expands over the first 12 ticks.
         let age = (ship.skill2_cooldown_max() - ship.skill2_cooldown) as f32 / 12.0;
-        gizmos.circle_2d(
-            p,
-            SHOCKWAVE_RADIUS as f32 * age.min(1.0),
-            Color::srgb(0.6, 0.8, 1.0),
-        );
+        // Its reach comes from the fitted modules (Repulsor, Gravity
+        // Heart); an Implosion's ring closes in instead.
+        let reach = ship.stats.skills.wave_radius as f32;
+        let k = age.min(1.0);
+        let radius = if ship.stats.skills.wave_push < 0 {
+            reach * (1.0 - k) + 8.0
+        } else {
+            reach * k
+        };
+        gizmos.circle_2d(p, radius, Color::srgb(0.6, 0.8, 1.0));
+    }
+    // Emergency Bulkhead's moment of immunity.
+    if ship.mods.immune_ticks > 0 {
+        gizmos.circle_2d(p, r + 10.0, Color::WHITE);
     }
     if ship.dash_ticks > 0 {
         let back = to_world(ship.pos - ship.dash_vel) - p;
@@ -502,6 +511,22 @@ pub fn move_marker(gizmos: &mut Gizmos, t: Vec2, color: Color) {
 
 fn draw_world(mut gizmos: Gizmos, world: Option<Res<SimWorld>>, local: Option<Res<LocalPlayers>>) {
     let Some(world) = world else { return };
+    // Ship-module effects (TAKOAI-122), placeholder shapes until Art's:
+    // Ion Wake trail points glow orange as they fade; burning enemies get
+    // a flickering orange ring.
+    let wake = Color::srgb(1.0, 0.55, 0.2);
+    for t in &world.trails {
+        let left = (t.ttl as f32 / 60.0).min(1.0);
+        gizmos.circle_2d(
+            to_world(t.pos),
+            sim::tuning::WAKE_RADIUS as f32,
+            wake.with_alpha(0.25 + 0.5 * left),
+        );
+    }
+    for e in world.enemies.iter().filter(|e| !e.burns.is_empty()) {
+        let r = e.radius() as f32 * SPRITE_SCALE + 3.0 + (world.frame % 8) as f32 * 0.4;
+        gizmos.circle_2d(to_world(e.pos), r, wake);
+    }
     for e in &world.enemies {
         // An elite always shows its bar, in gold; the Guardian has its own
         // at the top of the screen.
@@ -1487,10 +1512,24 @@ pub fn battle_hud(world: &SimState, me: usize) -> String {
         if ship.shield > 0 {
             s += &format!("   Shield {}", ship.shield);
         }
+        if ship.mods.overcharge_pct > 0 {
+            s += &format!("   Overcharge +{}%", ship.mods.overcharge_pct);
+        }
         let (q, w) = skill_names(ship.kind);
+        // Twin Burn: show the charges; a charge is ready while the next
+        // one recharges.
+        let skill1 = if ship.stats.skills.skill1_charges > 1 {
+            let next = if ship.mods.charges < ship.stats.skills.skill1_charges {
+                format!(", next {}", cooldown_text(ship.skill1_cooldown))
+            } else {
+                String::new()
+            };
+            format!("{}x{next}", ship.mods.charges)
+        } else {
+            cooldown_text(ship.skill1_cooldown)
+        };
         s += &format!(
-            "\n1 {q}: {}    2 {w}: {}    Gun: {}",
-            cooldown_text(ship.skill1_cooldown),
+            "\n1 {q}: {skill1}    2 {w}: {}    Gun: {}",
             cooldown_text(ship.skill2_cooldown),
             gun_status(ship)
         );

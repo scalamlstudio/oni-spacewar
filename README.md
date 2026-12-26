@@ -18,8 +18,12 @@ under [`crates/`](crates/), separate from the design docs — see
      and use it (or walk up and press E), mouse wheel zoom
    - Berth (click a docked battleship): that ship's loadout. G (or click
      "Gun") switches its main gun between Semi-auto and Heavy; each ship
-     keeps its own. Skills show read-only; module slots come later. The
-     Berth never launches
+     keeps its own. Below it are the ship's module sockets (engine,
+     extra equipment, main-gun mod, armor, targeting): W / S or click
+     picks a socket, A / D or click fits a module from its list (each
+     says what it does; stock is always free). Every save starts with a
+     starter set of every module until drops arrive. The Berth never
+     launches
    - Command Console (on the Bridge, where a new game starts): the mission
      screen. M or click picks Elimination / Guardian Hunt, 1 / 2, A / D or
      click picks the battleship (its loadout shows read-only), E "Launch

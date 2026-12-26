@@ -27,6 +27,17 @@ pub enum Attack {
     /// A Bloater's burst (no ship fired it: `ship` is 0, `source` the
     /// blast's ID).
     Blast,
+    /// Module secondary damage (TAKOAI-122). `source` is a fresh ID per hit.
+    /// A Chain jump.
+    Chain,
+    /// An Incendiary burn tick.
+    Burn,
+    /// A Splinter bolt.
+    Splinter,
+    /// An Ion Wake trail tick.
+    Wake,
+    /// Reactive Plating's burst when its shield breaks.
+    Reactive,
 }
 
 /// A ship skill, named per ship.

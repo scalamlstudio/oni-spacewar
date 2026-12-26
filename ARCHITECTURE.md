@@ -24,6 +24,7 @@ crates/
     src/state.rs        SimState (all rolled-back state), step() and its phases
     src/event.rs        SimEvent: hits, kills, ship damage, Bloater bursts, shots, skills, pickups, mission end (last step only; client feedback)
     src/entity.rs       plain-data entities: Ship (+ ShipKind, Loadout, ShipSheet, ShipStats), Enemy (+ EnemyKind: Swarmer, Spitter, Lancer, Bloater, Brood, Warden, Guardian; Elite + Affix, elite_name; Boss + BossAttack cycles), Blast, Patch, Projectile, Pickup, Fissure
+    src/module.rs       ship modules (TAKOAI-122): Socket, Module (the catalogue: socket, hull, unique, stable id, name, description), Modules (what is in each socket, `validated` per hull), SkillParams (what the fitted modules change, as numbers)
     src/mission.rs      mission bookkeeping: MissionKind (Elimination / Guardian Hunt), spawn-director (pack pulse) timer, roles introduced, kills and kill target (`kill_target_for`), MissionStage (Kills → Guardian → Outro), loot totals, MissionStatus/MissionOutcome
     src/tuning.rs       Demo Spec numbers (design/READINESS.md) + unit conversion (px/s -> sub-px/tick)
     src/collision.rs    integer circle overlap + separation
@@ -54,6 +55,7 @@ crates/
     src/carrier.rs      Carrier scene (Revision 3): draws the rooms' tiles and the items by layer, construction sites with progress bars, click-to-move / hold-to-drag + 8-direction WASD walking, crew at their posts, stations as hotspots, berths with their ships (Berth → that ship's loadout; Command Console → mission screen → briefing → launch), camera / zoom, Workshop upgrades panel, Build mode (B: Rooms / Stations / Furniture / Decor, Move, Remove; builder UI kit), clickable panels
     src/workshop.rs     Workshop rules: upgrade costs / levels / buy(), and Build mode's wallet side: build_room / build_item (pay up front) / remove_room / remove_item (full refund)
     src/save.rs         versioned JSON save data in the OS data directory (override: ONI_SAVE_DIR) + migration
+    src/modules.rs      ship-module inventory outside missions (TAKOAI-122): ModuleItem, Fitted (item per socket in `save::Equipment`), starter set, fit / choices / normalize, `sim_modules` for launch
     src/settings.rs     player settings (settings.json beside the save, not in it), the Settings screen and gear button, carrier floor / wall colour presets + contrast check, CarrierPalette (recoloured tile images)
     src/codex.rs        the Codex (from the Sample Analyzer station, or Settings): content browser built from `core.codex` (assets/source/core/codex.json) — category tabs, scrolling thumbnail grid, detail panel; stats read from the catalogue / sim tuning; `discovered` hook
     src/mission.rs      typed client mission config/result handoff into `sim::SimState`; reward rules (survives_failure)
@@ -580,8 +582,12 @@ of the full-size pixels (e.g. `empty_rows`) are unaffected.
   `ShipInfo::berth_len` (`DockedShip`). The ship is the interaction: E at
   the berth's use point or a click on the ship opens that ship's
   **loadout screen** (`Overlay::Loadout`, TAKOAI-134): its stats and skills
-  read-only, the main gun switch (G), and a marked place for the
-  TAKOAI-122 module slots. A Berth never launches and never changes the
+  (from the fitted modules), the main gun switch (G), and the **module
+  sockets** (TAKOAI-122): W / S or a click opens a socket, and its list
+  shows stock plus every owned design that fits, each with its effect;
+  A / D or a click fits one (saved at once; an item on the other ship
+  moves over). Icons are placeholder swatches per socket until Art's
+  (TAKOAI-121). A Berth never launches and never changes the
   selected ship. **Missions launch from the Command Console**
   (`Overlay::Missions`): the mission (M / click), the battleship (1 / 2,
   A / D, click) with its loadout read-only, then Launch prep
@@ -592,8 +598,8 @@ of the full-size pixels (e.g. `empty_rows`) are unaffected.
   transition screen, then Battle, where `config_from_save` builds the
   `MissionConfig`.
 - **Equipment is per ship** (`SaveGame::equipment`, ship ID →
-  `save::Equipment`, TAKOAI-134): today only `main_gun`; the TAKOAI-122
-  modules go in the same struct. `config_from_save` copies the selected
+  `save::Equipment`, TAKOAI-134): `main_gun` and `modules`
+  (`modules::Fitted`, the item ID in each socket; empty = stock). `config_from_save` copies the selected
   ship's equipment into its `ShipLoadout`, and `sim_loadouts` turns that
   into `sim::Loadout`, so equipment reaches the sim only as launch input
   and every peer flies the same ship. Saves from before per-ship equipment
@@ -601,6 +607,17 @@ of the full-size pixels (e.g. `empty_rows`) are unaffected.
   own entry (the old field stays, so older builds can still read the
   save; the save version is unchanged since the change only adds a
   defaulted field).
+- **Ship modules outside missions** (`modules.rs`, save v6, TAKOAI-122).
+  `SaveGame::module_items` holds every item the player owns (stable item
+  ID from `next_module_id` + the design's stable ID `sim::Module::id`);
+  an item is in at most one socket on one ship (`modules::fit` takes it
+  out of any other first, checks socket and hull). `config_from_save`
+  resolves the selected ship's fitted items to a `sim::Modules`
+  (`modules::sim_modules`, wrong hull / socket played as stock) in its
+  `ShipLoadout`, so modules reach the sim only through `sim::Loadout`.
+  Until drops exist (TAKOAI-123) a new game and every pre-v6 save get the
+  starter set (each hull-specific design once, each shared design twice);
+  `modules::normalize` runs on load and drops bad references.
 - **Ship numbers have one source.** `sim::ShipSheet::new(loadout)` gives a
   battleship's stats after upgrades in human units; `ShipStats` (what the
   battle uses) is derived from it, and the Dock card and Workshop preview
@@ -831,8 +848,10 @@ follow:
   dash, Bloater fuse, Brood release, Warden positioning, the Guardian's
   attack cycle) → elite affixes
   (Warding pulse, Blinking mark / landing, Scorching patches) → move
-  projectiles → hits → separation → Bloater bursts → burning patches →
-  kills + loot drops (a dying Bloater or Volatile elite leaves a `Blast`,
+  projectiles → hits (+ main-gun module effects: Chain, Incendiary,
+  Splinter) → separation → Bloater bursts → burning patches → ship modules
+  (timers and Recovery Rig repairs, Reactive Plating bursts, Echo pulses,
+  Ion Wake trails, burns) → kills + loot drops (a dying Bloater or Volatile elite leaves a `Blast`,
   a Splitting elite its copies) → pickups → win/lose check. Each
   phase is a method over whole collections, so the order of effects is
   explicit and identical on every peer. New mechanics add a phase (or a new
@@ -869,6 +888,27 @@ follow:
   `Projectile::pierce`: it hits every enemy it overlaps once (their IDs in
   `Projectile::pierced`, rolled back with the shot) until its range ends.
   The client's charge ring and HUD read `Ship::charge`; they never feed back.
+- **Ship modules** (`module.rs`, TAKOAI-122, design/BATTLE.md § Ship
+  modules). Five sockets per ship (engine → skill 1, extra equipment →
+  skill 2, main-gun mod → the basic attack of either gun, armor,
+  targeting); empty is stock, which plays exactly like before. The side
+  gun and Priority Lock are not built (side guns deferred by Wei; the gun
+  is cursor-aimed since B8). `SkillParams::new(kind, modules)` turns the
+  fitted modules into plain numbers (multipliers in integer %, rounded to
+  nearest; skill shapes; flags), which `ShipSheet` applies after Workshop
+  upgrades (Training Room after module cooldowns) and which `ShipStats`
+  carries as `skills`, so the Berth card and the battle read one source.
+  Over-time state is plain data in the rolled-back state: `Ship::mods`
+  (`ShipModState`: Twin Burn charges, Overcharge bank, Echo timer, Reactive
+  burst flag, Recovery Rig accumulator, Ablative / Bulkhead timers),
+  `Enemy::burns`, `SimState::trails` (Ion Wake points) and
+  `Projectile::pierce_limit` / `primary`. `Ship::take_damage` applies
+  Bulkhead immunity → Ablative → shield (Overcharge / Reactive) → hull
+  (Bulkhead save). Secondary damage never triggers modules again; ties
+  for "nearest" resolve by entity ID; each secondary hit gets a fresh ID
+  as its event `source`. Integer math only, like the rest of the sim. The
+  SyncTest fleet (`test_modules` in `main.rs`) fits every gameplay module
+  on some ship, so the determinism gate covers them.
 - Inputs are *levels* (key held = bit set);
   the sim latches each ship's previous buttons (`Ship::prev_buttons`, rolled
   back with the rest of the state) and fires a skill only on the tick its bit

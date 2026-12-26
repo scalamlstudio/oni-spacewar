@@ -24,6 +24,7 @@ pub mod event;
 pub mod fixed;
 pub mod input;
 pub mod mission;
+pub mod module;
 pub mod rng;
 pub mod state;
 pub mod trig;
@@ -31,11 +32,13 @@ pub mod tuning;
 
 pub use entity::{
     elite_name, Affix, Blast, Boss, BossAttack, Elite, Enemy, EnemyKind, Fissure, Loadout, Loot,
-    LootKind, MainGun, Patch, Pickup, Projectile, Ship, ShipKind, ShipSheet, ShipStats, Upgrades,
+    LootKind, MainGun, Patch, Pickup, Projectile, Ship, ShipKind, ShipModState, ShipSheet,
+    ShipStats, Trail, Upgrades,
 };
 pub use event::{Attack, SimEvent, Skill};
 pub use fixed::{FxVec2, SUB};
 pub use input::NetInput;
 pub use mission::{Mission, MissionKind, MissionOutcome, MissionStage, MissionStatus};
+pub use module::{Module, Modules, SkillParams, Socket};
 pub use rng::SimRng;
 pub use state::{SimParams, SimState, MAX_PLAYERS};
