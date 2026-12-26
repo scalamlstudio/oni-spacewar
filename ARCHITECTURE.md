@@ -13,6 +13,7 @@ is commit `b92126c`, its results are recorded on TAKOAI-18).
 | `assets/` | source and shipped content packs | modular content-patch foundation (TAKOAI-30) |
 | `.github/workflows/`, `ci/` | CI: determinism gate for the sim, content checks; local P2P soak script | see § Verifying determinism, § Netcode |
 | `design/` | design docs, art guidelines and concept art | source of truth for gameplay and art direction |
+| `crates/proto_flight/` | THROWAWAY 3D space-flight battle prototype (TAKOAI-146) | isolated experiment; see § Prototypes |
 
 ## Rust workspace
 
@@ -32,6 +33,7 @@ crates/
     src/trig.rs         integer sin/cos from a committed Q16 table (from the spike)
     src/rng.rs          SimRng, seeded xorshift64* (part of SimState)
     src/input.rs        NetInput: u16 buttons (WASD, fire, skills 1/2/3/4) + cursor, exchanged per tick
+  proto_flight/       THROWAWAY binary (TAKOAI-146), not part of the game; see § Prototypes
   content/            package `oni-content`, lib `content` — content manifests, stable IDs, patch diffing
     src/lib.rs          manifest types, hash validation, stable-ID resolution, manifest diff
     tests/asset_crop.rs crop check: no opaque pixel of a cut-out under assets/source/core/ touches its canvas edge
@@ -1214,3 +1216,18 @@ whole drawings need the art pipeline. If the walk still reads choppy, the
 next step is 8 drawn frames per facing (a new generated sheet per facing).
 `--autoplay --shots DIR --clip` captures all eight strides in the real
 window (`11c-stride-<dir>-*`).
+
+## Prototypes
+
+`crates/proto_flight` (TAKOAI-146) is a throwaway Bevy binary that tests a 3D
+space-flight battle with 100–500 enemies (Archwing / Ace Combat style flight,
+mass-lock volley, radial burst, aim assist, off-screen arrows, free vs corridor
+mode). It shares no code with `sim`, `client` or netcode, and it breaks the
+determinism rules on purpose (frame delta, `f32` trig, no rollback). Nothing in
+the game may depend on it. Delete the crate once the battle direction is
+decided; if 3D flight is chosen, the real version gets rebuilt inside `sim`
+and `client` under the rules above.
+
+Run: `cargo run -p proto_flight --release` (`--help` lists the bench,
+autopilot and capture flags). It loads `design/art/battleship-mech-3d/mech.glb`
+straight from the repo for the player (`--capsule` to skip it).
