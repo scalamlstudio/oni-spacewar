@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use sim::{Loadout, Loot, MainGun, ShipKind, SimState, Upgrades};
+use sim::space::{SpaceParams, SpaceState};
+use sim::{Loadout, Loot, MainGun, MissionStatus, ShipKind, SimState, Upgrades};
 
 use crate::layout::ItemId;
 use crate::save::SaveGame;
@@ -97,6 +98,10 @@ pub struct MissionResult {
     /// Collected loot the player does not keep (its reward doesn't survive
     /// failure).
     pub lost: Loot,
+    /// The 3D battle's goal line at the end, e.g. "Destroy the priority
+    /// targets 2/2" (`None` for the 2D battle).
+    #[serde(default)]
+    pub goal: Option<String>,
 }
 
 pub fn ship_kind(battleship_id: &str) -> ShipKind {
@@ -242,6 +247,61 @@ pub fn result_from_sim(sim: &SimState, outcome: MissionOutcome) -> MissionResult
             credits: (m.collected.credits + bonus.credits).saturating_sub(credits),
             void_crystal: (m.collected.void_crystal + bonus.void_crystal).saturating_sub(crystal),
         },
+        goal: None,
+    }
+}
+
+/// The 3D battle ("Elimination 3D", design/BATTLE_3D_PLAN.md M2) from the
+/// same config: one ship per loadout, the seed, the default first mission
+/// (`SpaceParams::mission`: goal "destroy the priority targets"). Loadouts
+/// don't change the 3D ships yet (shared prototype kit until M7, plan § 8
+/// Q1); the kill target is unused.
+pub fn launch_space(config: &MissionConfig) -> SpaceState {
+    SpaceState::new(SpaceParams::mission(
+        config.ship_loadouts.len().clamp(1, sim::MAX_PLAYERS),
+        config.seed,
+    ))
+}
+
+/// The 3D battle's own outcome, once its mission has ended.
+pub fn space_outcome(world: &SpaceState) -> Option<MissionOutcome> {
+    match world.mission.status {
+        MissionStatus::InProgress => None,
+        MissionStatus::Success => Some(MissionOutcome::Victory),
+        MissionStatus::Failed => Some(MissionOutcome::Defeat),
+    }
+}
+
+/// The 3D mission's result. No loot is collected in 3D until M7 (trash
+/// credits as a tally, plan § 8 Q9), so a success keeps only the success
+/// bonus and a failure keeps nothing.
+pub fn result_from_space(world: &SpaceState, outcome: MissionOutcome) -> MissionResult {
+    let success = outcome.success();
+    let bonus = if success {
+        Loot {
+            credits: sim::tuning::SUCCESS_BONUS_CREDITS,
+            void_crystal: sim::tuning::SUCCESS_BONUS_CRYSTAL,
+        }
+    } else {
+        Loot::default()
+    };
+    let mut resources = BTreeMap::new();
+    if bonus.void_crystal > 0 {
+        resources.insert(VOID_CRYSTAL_ID.to_string(), bonus.void_crystal);
+    }
+    let m = &world.mission;
+    MissionResult {
+        mission_type: MissionType::Elimination,
+        outcome,
+        kills: world.kills,
+        kill_target: 0,
+        ticks: if m.ended() { m.end_frame } else { world.frame },
+        collected: Loot::default(),
+        bonus,
+        credits: bonus.credits,
+        resources,
+        lost: Loot::default(),
+        goal: m.goal_line(),
     }
 }
 
@@ -259,7 +319,33 @@ pub fn sim_outcome(sim: &SimState) -> Option<MissionOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim::MissionStatus;
+
+    #[test]
+    fn the_3d_battle_is_built_from_the_config_and_reports_its_goal() {
+        let save = SaveGame::default();
+        let config = config_from_save(&save, None);
+        let mut world = launch_space(&config);
+        assert_eq!(world.ships.len(), 1);
+        assert_eq!(world.params.seed, config.seed);
+        assert_eq!(space_outcome(&world), None);
+        world.mission.destroyed = 2;
+        world.mission.status = MissionStatus::Success;
+        world.mission.end_frame = 600;
+        let r = result_from_space(&world, space_outcome(&world).unwrap());
+        assert_eq!(r.outcome, MissionOutcome::Victory);
+        assert_eq!(r.credits, sim::tuning::SUCCESS_BONUS_CREDITS);
+        assert_eq!(r.goal.as_deref(), Some("Destroy the priority targets 2/2"));
+        let text = crate::flow::result_text(&r, (0, 0), (0, 0));
+        assert!(
+            text.starts_with("Elimination 3D    Kills 0    Time 0:10"),
+            "{text}"
+        );
+        assert!(text.contains("Goal          Destroy the priority targets 2/2"));
+        world.mission.status = MissionStatus::Failed;
+        let r = result_from_space(&world, space_outcome(&world).unwrap());
+        assert_eq!((r.outcome, r.credits), (MissionOutcome::Defeat, 0));
+        assert!(r.resources.is_empty());
+    }
 
     fn config(ship: &str, upgrades: &[&str]) -> MissionConfig {
         MissionConfig {

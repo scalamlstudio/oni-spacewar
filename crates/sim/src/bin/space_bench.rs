@@ -2,7 +2,8 @@
 //!
 //! Steps a scripted mission (`space::scripted_inputs`: every ship holds fire
 //! into the fissure front, bursts and dashes) at 100 / 300 / 500 enemies ×
-//! 1 / 4 players and prints p50 / p99 / max step time, plus the cost of the
+//! 1 / 4 players, with the M2 mission's Spitters and both priority targets
+//! shooting (ships and priority targets made unkillable so it never ends) and prints p50 / p99 / max step time, plus the cost of the
 //! clone a GGRS save makes and of the checksum hash.
 //!
 //!   cargo run --release -p oni-sim --bin space_bench [-- --ticks N] [--gate]
@@ -26,6 +27,7 @@ struct Row {
     hash: [f64; 3],
     missiles_avg: f64,
     missiles_max: usize,
+    shots_avg: f64,
     enemies_avg: f64,
     bytes_max: usize,
     kills_per_s: f64,
@@ -39,16 +41,25 @@ fn pct(v: &mut [f64]) -> [f64; 3] {
 
 fn run(alive: u32, players: usize, ticks: u32) -> Row {
     let mut s = SpaceState::new(SpaceParams {
-        num_players: players,
-        seed: 42,
         alive,
+        ..SpaceParams::mission(players, 42)
     });
+    // Worst case for the whole run: nobody goes down and the priority
+    // targets (and their shots) never die, so the mission never ends.
+    for ship in &mut s.ships {
+        ship.hull = i32::MAX / 2;
+    }
+    for e in &mut s.enemies {
+        e.hp = i32::MAX / 2;
+        e.max_hp = e.hp;
+    }
     for f in 0..WARMUP {
         s.step(&scripted_inputs(f, players));
     }
     let kills0 = s.kills;
     let (mut step, mut clone, mut hash) = (Vec::new(), Vec::new(), Vec::new());
     let (mut missiles, mut missiles_max, mut enemies, mut bytes_max) = (0usize, 0, 0usize, 0);
+    let mut shots = 0usize;
     for f in WARMUP..WARMUP + ticks {
         let inputs = scripted_inputs(f, players);
         let t = Instant::now();
@@ -69,6 +80,7 @@ fn run(alive: u32, players: usize, ticks: u32) -> Row {
         }
         missiles += s.missiles.len();
         missiles_max = missiles_max.max(s.missiles.len());
+        shots += s.shots.len();
         enemies += s.enemies.len();
         bytes_max = bytes_max.max(s.state_bytes());
     }
@@ -80,6 +92,7 @@ fn run(alive: u32, players: usize, ticks: u32) -> Row {
         hash: pct(&mut hash),
         missiles_avg: missiles as f64 / ticks as f64,
         missiles_max,
+        shots_avg: shots as f64 / ticks as f64,
         enemies_avg: enemies as f64 / ticks as f64,
         bytes_max,
         kills_per_s: (s.kills - kills0) as f64 / (ticks as f64 / 60.0),
@@ -105,9 +118,9 @@ fn main() {
     }
     println!("3D sim benchmark: {ticks} ticks per row after {WARMUP} warm-up ticks, times in µs");
     println!(
-        "{:>7} {:>7} | {:>7} {:>7} {:>7} | {:>6} {:>6} | {:>6} {:>6} | {:>8} {:>8} {:>8} {:>8} {:>7}",
+        "{:>7} {:>7} | {:>7} {:>7} {:>7} | {:>6} {:>6} | {:>6} {:>6} | {:>8} {:>8} {:>8} {:>6} {:>8} {:>7}",
         "enemies", "players", "p50", "p99", "max", "save50", "save99", "hash50", "hash99",
-        "alive", "missiles", "msl max", "KB max", "kills/s"
+        "alive", "missiles", "msl max", "shots", "KB max", "kills/s"
     );
     let mut worst_p99 = 0.0f64;
     for players in [1, 4] {
@@ -117,7 +130,7 @@ fn main() {
                 worst_p99 = r.step[1];
             }
             println!(
-                "{:>7} {:>7} | {:>7.1} {:>7.1} {:>7.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>8.1} {:>8.1} {:>8} {:>8.1} {:>7.1}",
+                "{:>7} {:>7} | {:>7.1} {:>7.1} {:>7.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>8.1} {:>8.1} {:>8} {:>6.1} {:>8.1} {:>7.1}",
                 r.alive,
                 r.players,
                 r.step[0],
@@ -130,6 +143,7 @@ fn main() {
                 r.enemies_avg,
                 r.missiles_avg,
                 r.missiles_max,
+                r.shots_avg,
                 r.bytes_max as f64 / 1024.0,
                 r.kills_per_s,
             );

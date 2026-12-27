@@ -18,7 +18,7 @@ use crate::codex::CodexScreen;
 use crate::input;
 use crate::layout::{ItemId, RoomSize};
 use crate::mission::{self, MissionOutcome, MissionRequest, MissionResult};
-use crate::rollback::SimWorld;
+use crate::rollback::{SimWorld, SpaceWorld};
 use crate::save::{self, SaveError, SaveGame};
 use crate::settings::{self, SettingsScreen};
 
@@ -69,6 +69,8 @@ impl Plugin for FlowPlugin {
             .init_resource::<SettingsScreen>()
             .init_resource::<LastMissionResult>()
             .init_resource::<KillTarget>()
+            .init_resource::<Battle3d>()
+            .init_resource::<crate::space::SpaceLookPaused>()
             .add_message::<MissionRequest>()
             .add_systems(OnEnter(GameScreen::Title), enter_title)
             .add_systems(OnEnter(GameScreen::Carrier), enter_carrier)
@@ -104,7 +106,8 @@ impl Plugin for FlowPlugin {
             )
             // The demo battle steps the sim at the rollback rate, 60 Hz.
             .insert_resource(Time::<Fixed>::from_hz(60.0))
-            .add_systems(FixedUpdate, step_demo_battle)
+            .add_systems(FixedUpdate, (step_demo_battle, step_demo_space))
+            .add_systems(Update, hold_space_look)
             .add_systems(Update, autoplay_flow.run_if(resource_exists::<Autoplay>));
     }
 }
@@ -129,6 +132,12 @@ impl Plugin for FlowPlugin {
 /// at launch.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KillTarget(pub Option<u32>);
+
+/// `--battle 3d`: missions fly the 3D battle (design/BATTLE_3D_PLAN.md M2).
+/// Settings › Battle › 3D battle does the same for Wei's playtests; either
+/// one is enough. The 2D battle stays the default until cutover (M10).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Battle3d(pub bool);
 
 impl KillTarget {
     /// The kill target of the next mission launched from `save`.
@@ -168,6 +177,11 @@ pub struct Autoplay {
     pub reloaded: bool,
     /// Role telegraphs already shot this run (bit per `role_shot` index).
     pub role_shots: u16,
+    /// `--passive-last`: the last 3D mission's pilot holds fire, so the
+    /// mission fails (every ship down).
+    pub passive_last: bool,
+    /// Missions whose 3D end (banner) was already shot.
+    pub end_shots: u32,
 }
 
 /// The first time each new role's warning is on screen, the autoplay shoots
@@ -677,16 +691,31 @@ fn enter_battle(
     mut commands: Commands,
     save: Res<SaveSlot>,
     kill_target: Res<KillTarget>,
+    battle3d: Res<Battle3d>,
+    settings: Option<Res<settings::SettingsFile>>,
     mut events: ResMut<crate::fx::BattleEvents>,
+    mut space_events: Option<ResMut<crate::fx::SpaceEvents>>,
 ) {
     // A new battle: frame numbers and entity IDs start over.
     events.reset();
+    if let Some(e) = space_events.as_deref_mut() {
+        e.reset();
+    }
     let game = save.game.clone().unwrap_or_default();
     let config = mission::config_from_save(&game, kill_target.0);
-    commands.insert_resource(SimWorld(mission::launch_sim(&config)));
+    let three_d = battle3d.0 || settings.is_some_and(|s| s.settings.battle.battle_3d);
+    let help = if three_d {
+        // The same MissionConfig; the 3D view builds its scene on its own.
+        commands.insert_resource(SpaceWorld(mission::launch_space(&config)));
+        "Click to grab the mouse    WASD fly    Space / Ctrl up / down    Shift dash    \
+         Hold LMB missiles    RMB burst    Esc pause"
+    } else {
+        commands.insert_resource(SimWorld(mission::launch_sim(&config)));
+        "WASD move    Mouse aim, left click fire    1 / 2 skills    Esc pause"
+    };
     commands.spawn((
         ScreenEntity,
-        Text::new("WASD move    Mouse aim, left click fire    1 / 2 skills    Esc pause"),
+        Text::new(help),
         text_style(16.0, Color::srgb(0.7, 0.75, 0.8)),
         Node {
             position_type: PositionType::Absolute,
@@ -712,21 +741,30 @@ pub fn result_text(r: &MissionResult, wallet: (u32, u32), salvage: (u32, u32)) -
         .get(mission::VOID_CRYSTAL_ID)
         .copied()
         .unwrap_or(0);
-    let kills = match r.mission_type {
-        mission::MissionType::Elimination => format!("Kills {}/{}", r.kills, r.kill_target),
-        mission::MissionType::GuardianHunt => format!("Kills {}", r.kills),
-    };
-    let mut lines = vec![
-        format!(
-            "{}    {kills}    Time {}",
+    // The 3D battle reports a goal instead of a kill target.
+    let (name, kills) = match (r.mission_type, &r.goal) {
+        (mission::MissionType::Elimination, Some(_)) => {
+            ("Elimination 3D", format!("Kills {}", r.kills))
+        }
+        (mission::MissionType::Elimination, None) => (
             r.mission_type.name(),
-            mission_time(r.ticks)
+            format!("Kills {}/{}", r.kills, r.kill_target),
         ),
-        format!(
-            "Collected     {} credits    {} Void Crystal",
-            r.collected.credits, r.collected.void_crystal
-        ),
-    ];
+        (mission::MissionType::GuardianHunt, _) => {
+            (r.mission_type.name(), format!("Kills {}", r.kills))
+        }
+    };
+    let mut lines = vec![format!(
+        "{name}    {kills}    Time {}",
+        mission_time(r.ticks)
+    )];
+    if let Some(goal) = &r.goal {
+        lines.push(format!("Goal          {goal}"));
+    }
+    lines.extend([format!(
+        "Collected     {} credits    {} Void Crystal",
+        r.collected.credits, r.collected.void_crystal
+    )]);
     if r.outcome.success() {
         lines.push(format!(
             "Success bonus {} credits    {} Void Crystal",
@@ -849,6 +887,26 @@ fn cleanup_screen(mut commands: Commands, entities: Query<Entity, With<ScreenEnt
 
 fn remove_battle_world(mut commands: Commands) {
     commands.remove_resource::<SimWorld>();
+    commands.remove_resource::<SpaceWorld>();
+}
+
+/// Quit Mission's result from whichever battle is running.
+fn abandoned(world: Option<&SimWorld>, space: Option<&SpaceWorld>) -> Option<MissionResult> {
+    world
+        .map(|w| mission::result_from_sim(w, MissionOutcome::Abandoned))
+        .or_else(|| space.map(|w| mission::result_from_space(w, MissionOutcome::Abandoned)))
+}
+
+/// The pause menu (or Settings over it) frees the mouse in the 3D battle.
+fn hold_space_look(
+    pause: Res<PauseMenu>,
+    settings: Res<SettingsScreen>,
+    mut look: ResMut<crate::space::SpaceLookPaused>,
+) {
+    let paused = pause.open || settings.open;
+    if look.0 != paused {
+        look.0 = paused;
+    }
 }
 
 fn close_pause_menu(mut pause: ResMut<PauseMenu>) {
@@ -862,6 +920,7 @@ fn button_actions(
     state: Res<State<GameScreen>>,
     mut save: ResMut<SaveSlot>,
     world: Option<Res<SimWorld>>,
+    space: Option<Res<SpaceWorld>>,
     mut pending_result: ResMut<LastMissionResult>,
     mut next: ResMut<NextState<GameScreen>>,
     mut pause: ResMut<PauseMenu>,
@@ -898,7 +957,7 @@ fn button_actions(
             *action,
             state.get(),
             save.game.is_some(),
-            world.as_deref(),
+            abandoned(world.as_deref(), space.as_deref()),
             &mut pending_result,
             &mut next,
             &mut pause,
@@ -913,6 +972,7 @@ fn keyboard_actions(
     state: Res<State<GameScreen>>,
     mut save: ResMut<SaveSlot>,
     world: Option<Res<SimWorld>>,
+    space: Option<Res<SpaceWorld>>,
     mut pending_result: ResMut<LastMissionResult>,
     mut next: ResMut<NextState<GameScreen>>,
     mut pause: ResMut<PauseMenu>,
@@ -940,7 +1000,7 @@ fn keyboard_actions(
             action,
             state.get(),
             save.game.is_some(),
-            world.as_deref(),
+            abandoned(world.as_deref(), space.as_deref()),
             &mut pending_result,
             &mut next,
             &mut pause,
@@ -954,7 +1014,7 @@ fn handle_action(
     action: DemoButton,
     state: &GameScreen,
     has_save: bool,
-    world: Option<&SimWorld>,
+    abandoned: Option<MissionResult>,
     pending_result: &mut LastMissionResult,
     next: &mut NextState<GameScreen>,
     pause: &mut PauseMenu,
@@ -972,8 +1032,8 @@ fn handle_action(
             // Quit Mission counts as Failed (Demo Spec § Elimination mission).
             pause.open = false;
             pause.dirty = true;
-            if let Some(world) = world {
-                pending_result.0 = Some(mission::result_from_sim(world, MissionOutcome::Abandoned));
+            if let Some(r) = abandoned {
+                pending_result.0 = Some(r);
             }
             next.set(transition(*state, FlowEvent::FinishMission, has_save));
         }
@@ -1020,6 +1080,7 @@ fn apply_pause_actions(
     mut save: ResMut<SaveSlot>,
     mut pause: ResMut<PauseMenu>,
     world: Option<Res<SimWorld>>,
+    space: Option<Res<SpaceWorld>>,
     mut pending_result: ResMut<LastMissionResult>,
     mut next: ResMut<NextState<GameScreen>>,
     mut exit: MessageWriter<AppExit>,
@@ -1038,7 +1099,7 @@ fn apply_pause_actions(
             DemoButton::QuitMission,
             state.get(),
             save.game.is_some(),
-            world.as_deref(),
+            abandoned(world.as_deref(), space.as_deref()),
             &mut pending_result,
             &mut next,
             &mut pause,
@@ -1235,6 +1296,70 @@ fn step_demo_battle(
     }
 }
 
+/// The 3D battle in the demo flow (one local ship, no GGRS, like the 2D
+/// one): steps `SpaceWorld` at 60 Hz with the local player's keys and aim,
+/// or `space::autopilot` under `--autoplay`; hands each step's events to
+/// the FX log; goes to the Result `RESULT_DELAY` frames after the mission
+/// ended.
+#[allow(clippy::too_many_arguments)]
+fn step_demo_space(
+    state: Res<State<GameScreen>>,
+    pause: Res<PauseMenu>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    aim: Option<Res<crate::space::LocalAim>>,
+    mut world: Option<ResMut<SpaceWorld>>,
+    mut pending_result: ResMut<LastMissionResult>,
+    mut next: ResMut<NextState<GameScreen>>,
+    autoplay: Option<Res<Autoplay>>,
+    mut events: Option<ResMut<crate::fx::SpaceEvents>>,
+) {
+    if *state.get() != GameScreen::Battle || pause.open {
+        return;
+    }
+    let Some(world) = world.as_deref_mut() else {
+        return;
+    };
+    let input = match (&autoplay, &aim) {
+        (Some(a), _) => {
+            let passive = a.passive_last && a.flown + 1 == a.missions;
+            crate::space::autopilot(world, 0, passive)
+        }
+        (None, Some(aim)) => crate::space::human_input(&keys, &mouse, aim),
+        (None, None) => NetInput::default(),
+    };
+    world.step(&[input]);
+    if let Some(events) = events.as_deref_mut() {
+        events.record_frame(world.frame, &world.events);
+    }
+    let Some(outcome) = mission::space_outcome(world) else {
+        return;
+    };
+    if world.frame < world.mission.end_frame + RESULT_DELAY {
+        return;
+    }
+    let result = mission::result_from_space(world, outcome);
+    if autoplay.is_some() {
+        let ship = &world.ships[0];
+        println!(
+            "autoplay: 3D mission {:?} {} kills {} time {} hull {}/{} kept {} cr",
+            result.outcome,
+            result.goal.as_deref().unwrap_or(""),
+            result.kills,
+            mission_time(result.ticks),
+            ship.hull.max(0),
+            sim::space::SHIP_HULL,
+            result.credits,
+        );
+    }
+    pending_result.0 = Some(result);
+    next.set(transition(
+        GameScreen::Battle,
+        FlowEvent::FinishMission,
+        true,
+    ));
+}
+
 /// Scripted pilot for `--autoplay`: circles the nearest enemy at range,
 /// shooting it, uses skill 2 when one gets close (1 too on Bulwark), and
 /// picks up loot when the coast is clear; against the Guardian, see
@@ -1426,7 +1551,7 @@ fn autoplay_flow(
     pilot: Query<(&Transform, &Pilot)>,
     mut launch: MessageWriter<MissionRequest>,
     mut exit: MessageWriter<AppExit>,
-    world: Option<Res<SimWorld>>,
+    (world, space): (Option<Res<SimWorld>>, Option<Res<SpaceWorld>>),
     mut pending_result: ResMut<LastMissionResult>,
     mut since: Local<f32>,
     mut last: Local<Option<GameScreen>>,
@@ -2031,6 +2156,17 @@ fn autoplay_flow(
                     );
                 }
             }
+            // The 3D battle: its end banner, half a second after the end.
+            if let Some(w) = space.as_deref() {
+                let shot = autoplay.end_shots & (1 << n.min(31)) != 0;
+                if w.mission.ended() && w.frame >= w.mission.end_frame + 30 && !shot {
+                    autoplay.end_shots |= 1 << n.min(31);
+                    autoplay.shoot(
+                        &mut commands,
+                        &format!("{:02}-battle-{}-end", 15 + n * 10, n + 1),
+                    );
+                }
+            }
             let done = autoplay.role_shots;
             if let Some((i, name)) = world.as_deref().and_then(|w| role_shot(w, done)) {
                 autoplay.role_shots |= 1 << i;
@@ -2062,8 +2198,7 @@ fn autoplay_flow(
                 );
             }
             if autoplay.abandon && n + 1 == autoplay.missions && at(20.5) {
-                if let Some(world) = world {
-                    let r = mission::result_from_sim(&world, MissionOutcome::Abandoned);
+                if let Some(r) = abandoned(world.as_deref(), space.as_deref()) {
                     println!(
                         "autoplay: quit mission (abandoned) kills {} lost {} cr {} VC",
                         r.kills, r.lost.credits, r.lost.void_crystal

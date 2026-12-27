@@ -6,7 +6,7 @@
 //! and hands each step's events to the client's feedback log.
 //! Nothing outside this schedule may mutate `SimWorld`.
 //!
-//! The 3D battle (`--battle 3d`, design/BATTLE_3D_PLAN.md M1) uses
+//! The 3D battle (`--battle 3d`, design/BATTLE_3D_PLAN.md M1–M2) uses
 //! [`SpaceWorld`] and [`SpaceRollbackPlugin`] the same way instead; a run
 //! registers exactly one of the two.
 
@@ -93,12 +93,14 @@ impl Plugin for SpaceRollbackPlugin {
 fn step_space(
     inputs: Res<PlayerInputs<GameConfig>>,
     mut world: ResMut<SpaceWorld>,
-    fx: Option<ResMut<crate::space::SpaceFxLog>>,
+    events: Option<ResMut<crate::fx::SpaceEvents>>,
 ) {
     let inputs: Vec<NetInput> = inputs.iter().map(|(input, _status)| *input).collect();
     world.step(&inputs);
-    if let Some(mut fx) = fx {
-        fx.record(&world);
+    // Same `(frame, key)` dedupe as the 2D battle: a re-simulated frame's
+    // events are dropped (`crate::fx::EventLog`). None headless.
+    if let Some(mut events) = events {
+        events.record_frame(world.frame, &world.events);
     }
 }
 
