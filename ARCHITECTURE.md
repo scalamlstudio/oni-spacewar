@@ -1230,7 +1230,10 @@ health bars on-screen and on their off-screen pointers). Tuning constants sit to
 determinism rules on purpose (frame delta, `f32` trig, no rollback). Nothing in
 the game may depend on it. Delete the crate once the battle direction is
 decided; if 3D flight is chosen, the real version gets rebuilt inside `sim`
-and `client` under the rules above.
+and `client` under the rules above. 3D flight was chosen (TAKOAI-149); the
+proposed rebuild plan, milestones and the prototype parts that can't survive
+rollback are in `design/BATTLE_3D_PLAN.md` (TAKOAI-151, awaiting Wei's
+approval).
 
 Run: `cargo run -p proto_flight --release` (`--help` lists the bench,
 autopilot and capture flags). It loads `design/art/battleship-mech-3d/mech.glb`
