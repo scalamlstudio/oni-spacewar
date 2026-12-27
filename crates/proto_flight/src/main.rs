@@ -83,6 +83,9 @@ pub(crate) struct Cfg {
     fissure_mood: Option<String>,
     fissure_params: Option<String>,
     fissure_shots: Option<String>,
+    /// TAKOAI-160: fixed-step motion frames of the fissure and rings.
+    fissure_motion: Option<String>,
+    motion_caption: String,
 }
 
 fn parse_args() -> Option<Cfg> {
@@ -104,6 +107,8 @@ fn parse_args() -> Option<Cfg> {
         fissure_mood: None,
         fissure_params: None,
         fissure_shots: None,
+        fissure_motion: None,
+        motion_caption: String::new(),
     };
     let mut i = 1;
     while i < args.len() {
@@ -161,6 +166,10 @@ fn parse_args() -> Option<Cfg> {
                 i += 1;
                 cfg.fissure_shots = Some(args[i].clone());
             }
+            "--fissure-motion" => {
+                i += 1;
+                cfg.fissure_motion = Some(args[i].clone());
+            }
             "--fissure-dump" => {
                 print!("{}", fissure::FissureParams::mood(&args[i + 1]).to_text());
                 return None;
@@ -173,8 +182,8 @@ fn parse_args() -> Option<Cfg> {
                 println!(
                     "proto_flight [--count 100|300|500] [--corridor] [--no-arrows|--all-arrows] [--capsule] [--vsync]\n\
                      \x20            [--galaxy-seed N] [--galaxy N] [--galaxy-pos X,Y,Z] [--sky-shots DIR]\n\
-                     \x20            [--no-fissure] [--fissure-mood pearl|violet|natural] [--fissure-params FILE]\n\
-                     \x20            [--fissure-shots DIR] | --fissure-dump MOOD\n\
+                     \x20            [--no-fissure] [--fissure-mood pearl|violet|natural|yellow|pink] [--fissure-params FILE]\n\
+                     \x20            [--fissure-shots DIR] [--fissure-motion DIR] | --fissure-dump MOOD\n\
                      \x20            [--autoplay] [--bench] [--capture DIR] | --make-gif DIR OUT.gif"
                 );
                 return None;
@@ -379,82 +388,89 @@ struct Bench {
 fn main() {
     let Some(cfg) = parse_args() else { return };
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..").to_string();
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "proto_flight — TAKOAI-146 throwaway".into(),
-                        resolution: WindowResolution::new(1280, 720)
-                            .with_scale_factor_override(1.0),
-                        present_mode: if cfg.vsync {
-                            PresentMode::AutoVsync
-                        } else {
-                            PresentMode::AutoNoVsync
-                        },
-                        ..default()
-                    }),
-                    ..default()
-                })
-                .set(AssetPlugin {
-                    file_path: root,
+    let mut app = App::new();
+    if cfg.fissure_motion.is_some() {
+        // Every frame advances exactly one 15 fps step, whatever the real
+        // frame rate, so captured motion plays back at true speed.
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / MOTION_FPS as f64),
+        ));
+    }
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "proto_flight — TAKOAI-146 throwaway".into(),
+                    resolution: WindowResolution::new(1280, 720).with_scale_factor_override(1.0),
+                    present_mode: if cfg.vsync {
+                        PresentMode::AutoVsync
+                    } else {
+                        PresentMode::AutoNoVsync
+                    },
                     ..default()
                 }),
+                ..default()
+            })
+            .set(AssetPlugin {
+                file_path: root,
+                ..default()
+            }),
+    )
+    .add_plugins((
+        FrameTimeDiagnosticsPlugin::default(),
+        fissure::FissurePlugin,
+    ))
+    .insert_resource(fissure::params_from_cfg(&cfg))
+    .insert_resource(sky::Sky::new(cfg.galaxy_seed, cfg.galaxy, cfg.galaxy_pos))
+    .insert_resource(cfg)
+    .insert_resource(Rng(0x9E37_79B9_7F4A_7C15))
+    .insert_resource(ClearColor(Color::srgb(0.01, 0.01, 0.025)))
+    .insert_resource(GlobalAmbientLight {
+        color: Color::WHITE,
+        brightness: 250.0,
+        ..default()
+    })
+    .init_resource::<Combat>()
+    .init_resource::<Intent>()
+    .insert_resource(Bench {
+        phase: 0,
+        t: 0.0,
+        frames: 0,
+        time: 0.0,
+        worst: 0.0,
+        alive: 0,
+        lines: vec![],
+        shots: 0,
+        shot_t: 0.0,
+    })
+    .add_systems(Startup, (setup, sky::setup_sky).chain())
+    .add_systems(
+        Update,
+        (
+            read_input,
+            fissure::fissure_input,
+            sky::sky_input,
+            sky_shots,
+            autopilot,
+            move_player,
+            follow_camera,
+            fissure_shots,
+            fissure_motion,
+            fissure::orbit_camera,
+            fissure::rebuild,
+            fissure::animate,
+            weapons,
+            enemy_ai,
+            projectiles,
+            spawner,
+            fx,
+            hud_gizmos,
+            hud_text,
+            bench_and_capture,
         )
-        .add_plugins((
-            FrameTimeDiagnosticsPlugin::default(),
-            fissure::FissurePlugin,
-        ))
-        .insert_resource(fissure::params_from_cfg(&cfg))
-        .insert_resource(sky::Sky::new(cfg.galaxy_seed, cfg.galaxy, cfg.galaxy_pos))
-        .insert_resource(cfg)
-        .insert_resource(Rng(0x9E37_79B9_7F4A_7C15))
-        .insert_resource(ClearColor(Color::srgb(0.01, 0.01, 0.025)))
-        .insert_resource(GlobalAmbientLight {
-            color: Color::WHITE,
-            brightness: 250.0,
-            ..default()
-        })
-        .init_resource::<Combat>()
-        .init_resource::<Intent>()
-        .insert_resource(Bench {
-            phase: 0,
-            t: 0.0,
-            frames: 0,
-            time: 0.0,
-            worst: 0.0,
-            alive: 0,
-            lines: vec![],
-            shots: 0,
-            shot_t: 0.0,
-        })
-        .add_systems(Startup, (setup, sky::setup_sky).chain())
-        .add_systems(
-            Update,
-            (
-                read_input,
-                fissure::fissure_input,
-                sky::sky_input,
-                sky_shots,
-                autopilot,
-                move_player,
-                follow_camera,
-                fissure_shots,
-                fissure::orbit_camera,
-                fissure::rebuild,
-                fissure::animate,
-                weapons,
-                enemy_ai,
-                projectiles,
-                spawner,
-                fx,
-                hud_gizmos,
-                hud_text,
-                bench_and_capture,
-            )
-                .chain(),
-        )
-        .run();
+            .chain(),
+    )
+    .run();
 }
 
 fn setup(
@@ -1596,6 +1612,9 @@ fn hud_gizmos(
     enemies: Query<(Entity, &Transform, &Enemy), Without<MainCam>>,
     missiles: Query<&Missile>,
 ) {
+    if cfg.fissure_motion.is_some() {
+        return; // clean review frames
+    }
     let chased: std::collections::HashSet<Entity> = missiles.iter().map(|m| m.target).collect();
     let aspect = window.width() / window.height().max(1.0);
     let view = View {
@@ -1799,7 +1818,25 @@ fn hud_text(
     sky: Res<sky::Sky>,
     fissure: Res<fissure::FissureState>,
     orbit: Res<fissure::Orbit>,
+    params: Res<fissure::FissureParams>,
 ) {
+    if cfg.fissure_motion.is_some() {
+        text.0 = format!(
+            "TAKOAI-160 void fissure, mood {}  |  mech height {:.2} m (beside the tear, same depth)  |  \
+             tear {:.2} m tip to tip\nrings {:.1} -> {:.0} m diameter over {:.0} s, one every {:.0} s  |  \
+             camera {:.0} m  |  {}",
+            params.mood,
+            fissure::ROBOT_H,
+            3.0 * fissure::ROBOT_H,
+            fissure::RING_START_D,
+            fissure::RING_MAX_D,
+            params.ring_life,
+            params.ring_interval,
+            orbit.dist,
+            cfg.motion_caption
+        );
+        return;
+    }
     let fps = diagnostics
         .get(&FrameTimeDiagnosticsPlugin::FPS)
         .and_then(|d| d.smoothed())
@@ -1976,6 +2013,78 @@ fn fissure_shots(
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(format!("{dir}/fissure_{name}.png")));
+    }
+}
+
+const MOTION_FPS: u32 = 15;
+
+/// `--fissure-motion DIR`: fixed-step frames of the void fissure and its
+/// expanding rings with the player mech beside the tear at the same depth for
+/// scale. `close/` frames the tear and mech; `wide/` shows full ring cycles
+/// out to the old 300 m tear size. Turn each into a GIF with `--make-gif`.
+fn fissure_motion(
+    mut commands: Commands,
+    mut cfg: ResMut<Cfg>,
+    mut frame: Local<u32>,
+    mut orbit: ResMut<fissure::Orbit>,
+    mut player: Single<(&mut Player, &mut Transform), Without<MainCam>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(dir) = cfg.fissure_motion.clone() else {
+        return;
+    };
+    cfg.count = 0;
+    cfg.autoplay = false;
+    const WARM: u32 = 20;
+    const TAIL: u32 = 5; // let the last async screenshots land
+                         // (name, yaw, pitch, camera distance, seconds, save every Nth step).
+                         // `wide` covers a whole ring lifetime as a 4x timelapse.
+    const VIEWS: [(&str, f32, f32, f32, u32, u32); 2] = [
+        ("close", 0.35, 0.12, 16.0, 8, 1),
+        ("wide", 0.35, 0.25, 190.0, 32, 4),
+    ];
+    let f = *frame;
+    *frame += 1;
+    let mut t = f;
+    let mut view = None;
+    for v in VIEWS {
+        let len = WARM + v.4 * MOTION_FPS + TAIL;
+        if t < len {
+            view = Some(v);
+            break;
+        }
+        t -= len;
+    }
+    let Some((name, yaw, pitch, dist, secs, every)) = view else {
+        exit.write(AppExit::Success);
+        return;
+    };
+    cfg.motion_caption = format!("playback {every}x real time");
+    orbit.on = true;
+    orbit.spin = false;
+    orbit.yaw = yaw;
+    orbit.pitch = pitch;
+    orbit.dist = dist;
+    // Mech level with the tear centre, offset sideways in the camera's view
+    // so both are at the same depth, facing the camera.
+    let side = Quat::from_rotation_y(yaw) * Vec3::X;
+    let (p, tf) = &mut *player;
+    p.vel = Vec3::ZERO;
+    p.hp = 100.0;
+    p.yaw = yaw + PI;
+    p.pitch = 0.0;
+    tf.translation = FISSURE + side * (3.0 * fissure::ROBOT_H + 1.5);
+    tf.rotation = Quat::from_rotation_y(yaw + PI);
+    if t == 0 {
+        std::fs::create_dir_all(format!("{dir}/{name}")).expect("--fissure-motion DIR");
+    }
+    if (WARM..WARM + secs * MOTION_FPS).contains(&t) && (t - WARM).is_multiple_of(every) {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(format!(
+                "{dir}/{name}/frame_{:04}.png",
+                (t - WARM) / every
+            )));
     }
 }
 

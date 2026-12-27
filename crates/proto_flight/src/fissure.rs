@@ -16,6 +16,9 @@
 //!    rocks pulled toward the tear.
 //! 6. Readability: lips widen and brighten with distance, and a far glow
 //!    billboard fades in past ~600 m so the tear still reads at 2 km.
+//! 7. Rings (TAKOAI-160): thin glowing loops expand from the centre at random
+//!    angles, thin out and vanish at a third of the old 300 m tear size. Layers 1-6 are
+//!    scaled together to about three mech heights ([`TEAR_SCALE`]).
 //!
 //! Every colour and intensity lives in [`FissureParams`]. Three moods follow
 //! `design/art/space-sky/palette-rules-v1.md`; `--fissure-params FILE`
@@ -37,8 +40,23 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::{Cfg, MainCam, FISSURE};
 
-/// Length of the main tear sheet (world units ≈ metres).
+/// Length of the main tear sheet in the sheets' own (unscaled) units. It
+/// was the world size until TAKOAI-160; the rings now reach a third of the
+/// old 300 m tear ([`RING_MAX_D`]).
 pub const TEAR_LEN: f32 = 300.0;
+/// Player mech height in world units: `mech.glb` mesh bounds are y 0.04..2.68
+/// (feet to cat-ear tips, 2.64 model units; 3.42 wide, 1.48 deep), times
+/// `MECH_SCALE` 0.5 in main.rs. Engine glow excluded. Measured for TAKOAI-160.
+pub const ROBOT_H: f32 = 1.32;
+/// TAKOAI-160: the central tear is about three robot heights tip to tip. All
+/// tear layers (sheets, halo, shell, haze, far glow, debris) sit under one
+/// node with this uniform scale so they keep their proportions.
+pub const TEAR_SCALE: f32 = 3.0 * ROBOT_H / TEAR_LEN;
+/// Ring diameter at birth (the central opening) and at the end of its life,
+/// where rings reach zero opacity. Wei's playtest (TAKOAI-160) cut the max
+/// from the old 300 m tear length to a third of it.
+pub const RING_START_D: f32 = 3.0 * ROBOT_H;
+pub const RING_MAX_D: f32 = TEAR_LEN / 3.0;
 /// `haze_strength` is the palette's 0–1 layer weight; this maps it to HDR.
 const HAZE_GAIN: f32 = 2.5;
 
@@ -93,11 +111,26 @@ pub struct FissureParams {
     pub pull: f32,
     /// Camera bloom intensity (Bevy `Bloom::intensity`).
     pub bloom: f32,
+    /// Expanding rings (TAKOAI-160): seconds per ring, seconds between births,
+    /// world stroke width at birth and at the end (tapers linearly), HDR
+    /// brightness of the accent core, and the rim-coloured soft edge's width
+    /// (in core widths) and relative brightness. `ring_life = 0` turns them off.
+    pub ring_life: f32,
+    pub ring_interval: f32,
+    pub ring_width: f32,
+    pub ring_end_width: f32,
+    pub ring_brightness: f32,
+    pub ring_halo: f32,
+    pub ring_halo_brightness: f32,
     /// Bumped on every change; the scene is rebuilt when it moves.
     pub version: u32,
 }
 
-pub const MOODS: [&str; 3] = ["pearl", "violet", "natural"];
+pub const MOODS: [&str; 5] = ["pearl", "violet", "natural", "yellow", "pink"];
+
+/// Art's TAKOAI-159 exploratory presets, loaded as delivered.
+const YELLOW_PARAMS: &str = include_str!("../../../design/art/space-sky/fissure-yellow-v1.params");
+const PINK_PARAMS: &str = include_str!("../../../design/art/space-sky/fissure-pink-v1.params");
 
 fn hex(s: &str) -> Color {
     Srgba::hex(s).map(Color::from).unwrap_or(Color::WHITE)
@@ -136,6 +169,16 @@ impl FissureParams {
             sparks: 500,
             pull: 18.0,
             bloom: 0.12,
+            // Playtest: ~30x slower expansion than the first 3 s / 0.8 s
+            // pass (with a 3x smaller max, the mean growth speed drops
+            // from ~99 to ~3.3 m/s of diameter); births keep 3-4 visible.
+            ring_life: 30.0,
+            ring_interval: 8.0,
+            ring_width: 0.25,
+            ring_end_width: 0.04,
+            ring_brightness: 2.5,
+            ring_halo: 2.5,
+            ring_halo_brightness: 0.1,
             version: 0,
         };
         match name {
@@ -163,6 +206,17 @@ impl FissureParams {
                 haze_strength: 0.13,
                 ..base
             },
+            "yellow" | "pink" => {
+                let mut p = base;
+                let text = if name == "yellow" {
+                    YELLOW_PARAMS
+                } else {
+                    PINK_PARAMS
+                };
+                p.apply_text(text).expect("Art fissure preset");
+                p.mood = name.into();
+                p
+            }
             _ => base,
         }
     }
@@ -222,6 +276,13 @@ impl FissureParams {
                 "sparks" => self.sparks = num()? as usize,
                 "pull" => self.pull = num()?,
                 "bloom" => self.bloom = num()?,
+                "ring_life" => self.ring_life = num()?.max(0.0),
+                "ring_interval" => self.ring_interval = num()?.max(0.05),
+                "ring_width" => self.ring_width = num()?.max(0.0),
+                "ring_end_width" => self.ring_end_width = num()?.max(0.0),
+                "ring_brightness" => self.ring_brightness = num()?,
+                "ring_halo" => self.ring_halo = num()?.max(1.0),
+                "ring_halo_brightness" => self.ring_halo_brightness = num()?,
                 _ => return Err(format!("line {}: unknown key {k}", n + 1)),
             }
         }
@@ -247,7 +308,14 @@ impl FissureParams {
              wobble = {}\n\
              haze_strength = {}\nfar_glow = {}\nlight_intensity = {}\n\
              debris = {}\nsparks = {}\npull = {}\n\
-             bloom = {}\n",
+             bloom = {}\n\
+             ring_life = {}  // seconds; 0 = no rings\n\
+             ring_interval = {}\n\
+             ring_width = {}  // world units at birth, tapers to ring_end_width\n\
+             ring_end_width = {}\n\
+             ring_brightness = {}\n\
+             ring_halo = {}  // soft edge width in core widths\n\
+             ring_halo_brightness = {}\n",
             self.mood,
             c(self.core),
             c(self.rim),
@@ -277,6 +345,13 @@ impl FissureParams {
             self.sparks,
             self.pull,
             self.bloom,
+            self.ring_life,
+            self.ring_interval,
+            self.ring_width,
+            self.ring_end_width,
+            self.ring_brightness,
+            self.ring_halo,
+            self.ring_halo_brightness,
         )
     }
 }
@@ -722,6 +797,24 @@ pub struct Drift {
     rock: bool,
 }
 
+/// The scaled node holding every central tear layer (see [`TEAR_SCALE`]).
+#[derive(Component)]
+pub struct TearNode;
+
+/// One expanding ring's thin accent core or its rim-coloured soft edge.
+#[derive(Component)]
+pub struct Ring {
+    slot: usize,
+    halo: bool,
+}
+
+/// A ring slot: `age` in seconds (≥ `ring_life` = dead) and its plane.
+#[derive(Clone, Copy)]
+struct RingSlot {
+    age: f32,
+    rot: Quat,
+}
+
 #[derive(Resource, Default)]
 pub struct FissureState {
     built: u32,
@@ -730,6 +823,8 @@ pub struct FissureState {
     void_sky: Option<Handle<Image>>,
     glow: Option<Handle<Image>>,
     rng: u64,
+    rings: Vec<RingSlot>,
+    ring_clock: f32,
 }
 
 /// O: orbit camera around the fissure.
@@ -818,6 +913,14 @@ pub fn rebuild(
     let root = commands
         .spawn((FissurePart, Transform::from_translation(FISSURE), vis))
         .id();
+    let tear = commands
+        .spawn((
+            TearNode,
+            Transform::from_scale(Vec3::splat(TEAR_SCALE)),
+            Visibility::Inherited,
+            ChildOf(root),
+        ))
+        .id();
 
     // 1-3: tear sheets with rim and portal.
     let tear_mat = fmats.add(FissureMaterial {
@@ -843,32 +946,34 @@ pub fn rebuild(
             Mesh3d(meshes.add(sheet_mesh(s, 1.0))),
             MeshMaterial3d(tear_mat.clone()),
             Transform::default(),
-            ChildOf(root),
+            ChildOf(tear),
         ));
         // 4: bent space at the lips.
         commands.spawn((
             Mesh3d(meshes.add(sheet_mesh(s, p.halo_width))),
             MeshMaterial3d(halo_mat.clone()),
             Transform::default(),
-            ChildOf(root),
+            ChildOf(tear),
         ));
     }
     commands.spawn((
         Mesh3d(meshes.add(shell_mesh())),
         MeshMaterial3d(shell_mat),
         Transform::default(),
-        ChildOf(root),
+        ChildOf(tear),
     ));
 
     // Light spilling from the seam (lights the debris and nearby ships).
     commands.spawn((
         PointLight {
-            intensity: p.light_intensity,
-            range: 1500.0,
+            // Scaled with the tear (inverse square) so the light spill keeps
+            // the same look relative to the tear's size.
+            intensity: p.light_intensity * TEAR_SCALE * TEAR_SCALE,
+            range: 1500.0 * TEAR_SCALE,
             color: p.accent.mix(&p.rim, 0.5),
             ..default()
         },
-        Transform::from_xyz(0.0, 0.0, 30.0),
+        Transform::from_xyz(0.0, 0.0, 30.0 * TEAR_SCALE),
         ChildOf(root),
     ));
 
@@ -901,7 +1006,7 @@ pub fn rebuild(
                 1.0,
             )),
             Haze { far: false, base },
-            ChildOf(root),
+            ChildOf(tear),
         ));
     }
     let far_base = p.rim.to_linear().mix(&p.accent.to_linear(), 0.5) * p.far_glow;
@@ -913,7 +1018,7 @@ pub fn rebuild(
             far: true,
             base: far_base,
         },
-        ChildOf(root),
+        ChildOf(tear),
     ));
 
     // 5: sparks and rocks pulled into the tear.
@@ -957,18 +1062,124 @@ pub fn rebuild(
                 spin: Vec3::new(r.s(), r.s(), r.s()) * if rock { 0.6 } else { 0.0 },
                 rock,
             },
-            ChildOf(root),
+            ChildOf(tear),
         ));
+    }
+    // TAKOAI-160: thin luminous loops expanding from the centre at random
+    // plane angles. A pool of slots is reused; births are staggered so 3-4
+    // are visible at once. Meshes are rewritten every frame in `animate`.
+    let slots = ring_slots(p);
+    st.rings.clear();
+    st.ring_clock = 0.0;
+    for k in 0..slots {
+        // Pre-age so the effect is already in its steady state on frame one.
+        let age = k as f32 * p.ring_interval;
+        st.rings.push(RingSlot {
+            age: if age < p.ring_life { age } else { f32::MAX },
+            rot: random_plane(&mut r),
+        });
+        for halo in [false, true] {
+            commands.spawn((
+                Mesh3d(meshes.add(ring_mesh(RING_START_D * 0.5, p.ring_width))),
+                MeshMaterial3d(smats.add(StandardMaterial {
+                    base_color: Color::BLACK,
+                    alpha_mode: AlphaMode::Add,
+                    unlit: true,
+                    double_sided: true,
+                    cull_mode: None,
+                    fog_enabled: false,
+                    ..default()
+                })),
+                Transform::default(),
+                Visibility::Hidden,
+                Ring { slot: k, halo },
+                ChildOf(root),
+            ));
+        }
     }
     st.rng = r.0;
     st.info = format!(
-        "fissure: mood {}  sheets {}  debris {}  sparks {}  bloom {:.2}",
+        "fissure: mood {}  sheets {}  debris {}  sparks {}  bloom {:.2}  rings {}",
         p.mood,
         SHEETS.len(),
         p.debris,
         p.sparks,
-        p.bloom
+        p.bloom,
+        slots
     );
+}
+
+/// Enough slots that a ring is never reborn while still visible.
+fn ring_slots(p: &FissureParams) -> usize {
+    if p.ring_life <= 0.0 {
+        return 0;
+    }
+    ((p.ring_life / p.ring_interval).ceil() as usize + 1).min(16)
+}
+
+/// Uniformly random ring plane (rotation of the XZ-plane torus).
+fn random_plane(r: &mut R) -> Quat {
+    let z = r.s();
+    let a = r.f() * TAU;
+    let k = (1.0 - z * z).max(0.0).sqrt();
+    let n = Vec3::new(k * a.cos(), z, k * a.sin());
+    Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(r.f() * TAU)
+}
+
+const RING_SEG: usize = 160;
+const RING_TUBE: usize = 6;
+
+/// Torus in the XZ plane: major radius `rad`, stroke (tube) width `w`.
+fn ring_positions(rad: f32, w: f32) -> Vec<[f32; 3]> {
+    let mut pos = Vec::with_capacity((RING_SEG + 1) * (RING_TUBE + 1));
+    for i in 0..=RING_SEG {
+        let a = i as f32 / RING_SEG as f32 * TAU;
+        for j in 0..=RING_TUBE {
+            let b = j as f32 / RING_TUBE as f32 * TAU;
+            let q = rad + 0.5 * w * b.cos();
+            pos.push([a.cos() * q, 0.5 * w * b.sin(), a.sin() * q]);
+        }
+    }
+    pos
+}
+
+fn ring_mesh(rad: f32, w: f32) -> Mesh {
+    let mut nrm = Vec::with_capacity((RING_SEG + 1) * (RING_TUBE + 1));
+    for i in 0..=RING_SEG {
+        let a = i as f32 / RING_SEG as f32 * TAU;
+        for j in 0..=RING_TUBE {
+            let b = j as f32 / RING_TUBE as f32 * TAU;
+            nrm.push([a.cos() * b.cos(), b.sin(), a.sin() * b.cos()]);
+        }
+    }
+    let mut idx = Vec::with_capacity(RING_SEG * RING_TUBE * 6);
+    for i in 0..RING_SEG {
+        for j in 0..RING_TUBE {
+            let a = (i * (RING_TUBE + 1) + j) as u32;
+            let b = a + (RING_TUBE + 1) as u32;
+            idx.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, ring_positions(rad, w))
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
+    .with_inserted_indices(Indices::U32(idx))
+}
+
+/// Ring look at life fraction `t` (0..1): (diameter, stroke width, opacity).
+/// Fast-then-slow growth from the opening to the old tear size, linear width
+/// taper, a short fade-in (no pop at birth) and zero opacity at full size.
+pub fn ring_shape(p: &FissureParams, t: f32) -> (f32, f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    let grow = 1.0 - (1.0 - t) * (1.0 - t);
+    let d = RING_START_D + (RING_MAX_D - RING_START_D) * grow;
+    let w = p.ring_width + (p.ring_end_width - p.ring_width) * t;
+    let fade_in = (t / 0.06).min(1.0);
+    let a = fade_in * fade_in * (3.0 - 2.0 * fade_in) * (1.0 - t).powf(1.3);
+    (d, w, a)
 }
 
 fn drift_spawn(r: &mut R, rock: bool) -> Vec3 {
@@ -987,13 +1198,28 @@ pub fn animate(
     params: Res<FissureParams>,
     mut st: ResMut<FissureState>,
     cam: Single<&GlobalTransform, With<MainCam>>,
-    mut haze: Query<(&mut Transform, &Haze, &MeshMaterial3d<StandardMaterial>), Without<Drift>>,
-    mut drift: Query<(&mut Transform, &mut Drift), Without<Haze>>,
+    mut haze: Query<
+        (&mut Transform, &Haze, &MeshMaterial3d<StandardMaterial>),
+        (Without<Drift>, Without<Ring>),
+    >,
+    mut drift: Query<(&mut Transform, &mut Drift), (Without<Haze>, Without<Ring>)>,
+    mut rings: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &Ring,
+            &Mesh3d,
+            &MeshMaterial3d<StandardMaterial>,
+        ),
+        (Without<Haze>, Without<Drift>),
+    >,
     mut smats: ResMut<Assets<StandardMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let dt = time.delta_secs().min(0.05);
-    let cam_local = cam.translation() - FISSURE;
-    let dist = cam_local.length();
+    let dist = (cam.translation() - FISSURE).length();
+    // Billboards live under the scaled tear node.
+    let cam_local = (cam.translation() - FISSURE) / TEAR_SCALE;
     for (mut tf, h, mat) in &mut haze {
         let to = (cam_local - tf.translation).normalize_or_zero();
         // Long axis stays along the tear (world Y) where possible.
@@ -1028,6 +1254,49 @@ pub fn animate(
         if rad < 10.0 || p.y.abs() > TEAR_LEN {
             tf.translation = drift_spawn(&mut r, d.rock);
             d.vel = Vec3::ZERO;
+        }
+    }
+    // Rings: age, rebirth into the oldest slot, then reshape and fade.
+    let life = params.ring_life;
+    if life > 0.0 && !st.rings.is_empty() {
+        for s in &mut st.rings {
+            if s.age < life {
+                s.age += dt;
+            }
+        }
+        st.ring_clock += dt;
+        while st.ring_clock >= params.ring_interval {
+            st.ring_clock -= params.ring_interval;
+            let rot = random_plane(&mut r);
+            let age = st.ring_clock;
+            if let Some(s) = st
+                .rings
+                .iter_mut()
+                .max_by(|a, b| a.age.min(life).total_cmp(&b.age.min(life)))
+            {
+                *s = RingSlot { age, rot };
+            }
+        }
+    }
+    let core = params.accent.to_linear() * params.ring_brightness;
+    let edge = params.rim.to_linear() * (params.ring_brightness * params.ring_halo_brightness);
+    for (mut tf, mut vis, ring, mesh, mat) in &mut rings {
+        let Some(s) = st.rings.get(ring.slot) else {
+            continue;
+        };
+        if s.age >= life {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        let (d, w, a) = ring_shape(&params, s.age / life);
+        let w = if ring.halo { w * params.ring_halo } else { w };
+        *vis = Visibility::Inherited;
+        tf.rotation = s.rot;
+        if let Some(mut m) = meshes.get_mut(&mesh.0) {
+            m.insert_attribute(Mesh::ATTRIBUTE_POSITION, ring_positions(d * 0.5, w));
+        }
+        if let Some(mut m) = smats.get_mut(&mat.0) {
+            m.base_color = Color::from(if ring.halo { edge * a } else { core * a });
         }
     }
     st.rng = r.0;
@@ -1101,7 +1370,7 @@ pub fn orbit_camera(
     orbit.pitch =
         (orbit.pitch + ax(KeyCode::ArrowUp, KeyCode::ArrowDown) * 1.0 * dt).clamp(-1.5, 1.5);
     let zoom = ax(KeyCode::Minus, KeyCode::Equal);
-    orbit.dist = (orbit.dist * (1.0 + zoom * 1.2 * dt)).clamp(60.0, 3000.0);
+    orbit.dist = (orbit.dist * (1.0 + zoom * 1.2 * dt)).clamp(4.0, 3000.0);
     **cam = orbit.transform();
 }
 
@@ -1115,3 +1384,88 @@ pub const SHOTS: [(&str, f32, f32, f32); 7] = [
     ("back", PI, 0.1, 650.0),
     ("far_2km", 0.35, 0.05, 2000.0),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// World-space bounds of every central tear sheet (rims and halo sheets
+    /// excluded), at the given uniform scale.
+    fn sheet_bounds(scale: f32) -> (Vec3, Vec3) {
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for s in &SHEETS {
+            let m = sheet_mesh(s, 1.0);
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(ps)) =
+                m.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("positions");
+            };
+            for p in ps {
+                let p = Vec3::from_array(*p) * scale;
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+        (lo, hi)
+    }
+
+    #[test]
+    fn central_tear_is_about_three_robot_heights() {
+        let (lo, hi) = sheet_bounds(1.0);
+        let old = hi - lo;
+        println!("old tear sheet bounds (m): {old:?}  lo {lo:?} hi {hi:?}");
+        // The rings reach a third of the old effect's tip-to-tip length.
+        assert!((old.y - 3.0 * RING_MAX_D).abs() < 0.1 * old.y, "{old:?}");
+        let (lo, hi) = sheet_bounds(TEAR_SCALE);
+        let new = hi - lo;
+        println!("new tear sheet bounds (m): {new:?}  robot H {ROBOT_H}");
+        let ratio = new.y / ROBOT_H;
+        assert!((2.7..3.3).contains(&ratio), "tear/robot = {ratio}");
+    }
+
+    #[test]
+    fn rings_grow_from_the_opening_to_a_third_of_the_old_tear_and_fade_out() {
+        for mood in MOODS {
+            let p = FissureParams::mood(mood);
+            let (d0, w0, a0) = ring_shape(&p, 0.0);
+            let (d1, w1, a1) = ring_shape(&p, 1.0);
+            assert_eq!(d0, RING_START_D);
+            assert_eq!(d1, RING_MAX_D);
+            assert_eq!(a0, 0.0, "no pop at birth");
+            assert_eq!(a1, 0.0, "gone at full size");
+            assert!(w1 < w0, "stroke thins");
+            let mut last = 0.0;
+            for i in 1..=100 {
+                let (d, _, a) = ring_shape(&p, i as f32 / 100.0);
+                assert!(d >= last && a <= 1.0);
+                last = d;
+            }
+            // Never reborn while visible, and 3-4 visible at once.
+            let n = ring_slots(&p);
+            assert!(n as f32 * p.ring_interval > p.ring_life);
+            let visible = p.ring_life / p.ring_interval;
+            assert!((3.0..=4.0).contains(&visible), "{visible}");
+        }
+    }
+
+    #[test]
+    fn yellow_and_pink_moods_are_arts_presets_as_delivered() {
+        for (mood, text) in [("yellow", YELLOW_PARAMS), ("pink", PINK_PARAMS)] {
+            let p = FissureParams::mood(mood);
+            let mut q = FissureParams::mood("pearl");
+            q.apply_text(text).unwrap();
+            assert_eq!(p.mood, mood);
+            assert_eq!(p.accent.to_srgba().to_hex(), q.accent.to_srgba().to_hex());
+            assert_eq!(p.rim.to_srgba().to_hex(), q.rim.to_srgba().to_hex());
+            assert_eq!(p.rim_brightness, q.rim_brightness);
+        }
+        assert_eq!(
+            FissureParams::mood("yellow").accent.to_srgba().to_hex(),
+            "#E5B959"
+        );
+        assert_eq!(
+            FissureParams::mood("pink").accent.to_srgba().to_hex(),
+            "#DA829F"
+        );
+    }
+}
