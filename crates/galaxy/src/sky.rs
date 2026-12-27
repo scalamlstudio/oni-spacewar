@@ -6,8 +6,10 @@
 //! per face-centre texel solid angle, times `exposure`. The glow layer only adds the light of stars too faint to be
 //! drawn individually, so stars + glow = the model's total starlight.
 
-use crate::catalog::Visible;
+use crate::catalog::{Star, Visible};
 use crate::model::{Geo, Kind, KINDS};
+use crate::mood::{hex_linear, unit_luminance, Mood, RAW};
+use crate::universe::{Distant, FaceOn};
 use crate::Galaxy;
 use std::time::Instant;
 
@@ -18,10 +20,18 @@ pub const FACES: usize = 6;
 pub struct SkyParams {
     /// Pixels per cubemap face edge.
     pub face_res: usize,
-    /// Faintest apparent magnitude gathered as an individual star.
+    /// Faintest apparent magnitude ever gathered as an individual star.
     pub mag_limit: f64,
-    /// At most this many stars are drawn (brightest first).
-    pub max_stars: usize,
+    /// First gather limit; raised by 1 mag until `background_stars` are found
+    /// (or `mag_limit` is reached), so a sparse sky gathers little.
+    pub gather_mag_start: f64,
+    /// Resolved background stars drawn (brightest first). The light of every
+    /// fainter star goes into the diffuse glow instead (TAKOAI-155 tuning constant).
+    pub background_stars: usize,
+    /// The glow holds stars fainter than the faintest drawn star, but never
+    /// brighter than this: undrawn stars brighter than `glow_floor_mag` are
+    /// left out rather than smeared into a haze that greys the whole sky.
+    pub glow_floor_mag: f64,
     /// Stars closer than this (pc) are local objects, not sky.
     pub min_star_distance: f64,
     /// Gaussian size of a faint star, pixels.
@@ -37,6 +47,26 @@ pub struct SkyParams {
     /// Glow ray step: `clamp(s × glow_step_frac, 1, glow_step_max)` pc.
     pub glow_step_frac: f64,
     pub glow_step_max: f64,
+    /// Notable systems: apparent magnitudes fainter than `notable_soft_mag`
+    /// are compressed by `notable_compress` and capped at `notable_faint_mag`
+    /// (so every system reads as a glowing point, brighter ones bigger and
+    /// stronger), then × `notable_gain`.
+    pub notable_soft_mag: f64,
+    pub notable_compress: f64,
+    pub notable_faint_mag: f64,
+    pub notable_gain: f64,
+    /// Notable halo: Gaussian of `notable_halo_px` × size(brightness) pixels
+    /// holding `notable_halo_share` of the light, and a wide glow
+    /// `notable_glow_scale` × larger holding `notable_glow_share`.
+    pub notable_halo_px: f64,
+    pub notable_halo_share: f64,
+    pub notable_glow_scale: f64,
+    pub notable_glow_share: f64,
+    /// Other galaxies: gain on top of `exposure × glow_gain` (1 = same
+    /// surface-brightness scale as our own band).
+    pub galaxies_gain: f64,
+    /// Mood background floor, × the mood's background colour (linear).
+    pub background_gain: f64,
     /// Rotation from cubemap lookup space to the galactic frame (rows: galactic x, y, z).
     pub to_galaxy: [[f64; 3]; 3],
 }
@@ -46,7 +76,9 @@ impl Default for SkyParams {
         SkyParams {
             face_res: 1024,
             mag_limit: 7.5,
-            max_stars: 40_000,
+            gather_mag_start: 4.5,
+            background_stars: BACKGROUND_STARS,
+            glow_floor_mag: 6.5,
             min_star_distance: 0.2,
             star_sigma_px: 0.6,
             exposure: 40.0,
@@ -55,21 +87,64 @@ impl Default for SkyParams {
             glow_res: 48,
             glow_step_frac: 0.1,
             glow_step_max: 300.0,
+            notable_soft_mag: 1.5,
+            notable_compress: 0.1,
+            notable_faint_mag: 2.5,
+            notable_gain: 1.0,
+            notable_halo_px: 3.0,
+            notable_halo_share: 0.3,
+            notable_glow_scale: 5.0,
+            notable_glow_share: 0.15,
+            galaxies_gain: 3.0,
+            background_gain: 0.15,
             to_galaxy: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         }
     }
+}
+
+/// Default resolved background star count (TAKOAI-150 drew 40 000).
+pub const BACKGROUND_STARS: usize = 500;
+/// The settings shown in the TAKOAI-155 report and cycled by proto_flight's B key.
+pub const BACKGROUND_PRESETS: [usize; 3] = [0, 500, 2000];
+
+/// What else is in the sky besides the host galaxy's own stars and glow.
+#[derive(Clone, Copy)]
+pub struct Scene<'a> {
+    /// The host galaxy's notable systems (drawn with halos).
+    pub notables: &'a [Star],
+    /// Other galaxies seen from the observer, and their face-on looks (by `GalaxyId`).
+    pub distant: &'a [Distant],
+    pub face_on: &'a [FaceOn],
+    pub mood: &'a Mood,
+}
+
+impl Scene<'_> {
+    pub const EMPTY: Scene<'static> = Scene {
+        notables: &[],
+        distant: &[],
+        face_on: &[],
+        mood: &RAW,
+    };
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct SkyStats {
     pub stars_gathered: usize,
     pub stars_drawn: usize,
+    pub notables_drawn: usize,
+    pub galaxies_drawn: usize,
+    /// Galaxies large enough to be drawn as a shape (the rest are points).
+    pub galaxies_resolved: usize,
     pub gather_ms: f64,
     pub glow_ms: f64,
     pub splat_ms: f64,
+    pub notables_ms: f64,
+    pub galaxies_ms: f64,
     pub total_ms: f64,
-    /// Magnitude of the faintest star drawn.
+    /// Magnitude of the faintest background star drawn.
     pub faintest_drawn: f64,
+    /// Stars fainter than this (apparent) are in the glow layer.
+    pub glow_limit: f64,
 }
 
 pub struct SkyCube {
@@ -78,6 +153,8 @@ pub struct SkyCube {
     pub faces: Vec<Vec<[f32; 3]>>,
     pub stats: SkyStats,
     pub brightest: Vec<Visible>,
+    /// Every notable system drawn, as seen (apparent magnitude before compression).
+    pub notables: Vec<Visible>,
 }
 
 /// Lookup direction of face `f` at `u, v` ∈ [-1, 1] (v grows downwards).
@@ -162,6 +239,79 @@ pub fn kind_colors() -> [[f64; 3]; 10] {
     kind_rgb
 }
 
+/// Diffuse light along one ray, split so the mood can tint the starlight
+/// but not the emission haze.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GlowSample {
+    /// Starlight of stars fainter than the limit, per steradian, after dust.
+    pub stars: [f64; 3],
+    /// Emission haze, per steradian, after dust.
+    pub nebula: [f64; 3],
+    /// V extinction along the whole ray (to the galaxy's edge).
+    pub av: f64,
+}
+
+/// Energy-conserving Gaussian splat of `flux` (pixel units at the face
+/// centre) at lookup direction `l` into every face its footprint touches.
+fn splat(
+    faces: &mut [Vec<[f32; 3]>],
+    res: usize,
+    l: [f64; 3],
+    flux: f64,
+    col: [f64; 3],
+    sigma: f64,
+) {
+    let rad = libm::ceil(3.0 * sigma) as i64;
+    let norm_k = 1.0 / (2.0 * core::f64::consts::PI * sigma * sigma);
+    let inv2s2 = 1.0 / (2.0 * sigma * sigma);
+    for (f, face) in faces.iter_mut().enumerate() {
+        let Some((u, v)) = cube_project(f, l) else {
+            continue;
+        };
+        let cx = (u + 1.0) * 0.5 * res as f64 - 0.5;
+        let cy = (v + 1.0) * 0.5 * res as f64 - 0.5;
+        if !cx.is_finite()
+            || !cy.is_finite()
+            || cx.abs() > 4.0 * res as f64
+            || cy.abs() > 4.0 * res as f64
+        {
+            continue;
+        }
+        let (ix, iy) = (libm::round(cx) as i64, libm::round(cy) as i64);
+        if ix < -rad || iy < -rad || ix >= res as i64 + rad || iy >= res as i64 + rad {
+            continue;
+        }
+        // texels shrink towards the corners: store radiance, not flux per texel
+        let q = 1.0 + u * u + v * v;
+        let flux = flux * q * libm::sqrt(q);
+        for y in (iy - rad).max(0)..=(iy + rad).min(res as i64 - 1) {
+            let dy = y as f64 - cy;
+            for x in (ix - rad).max(0)..=(ix + rad).min(res as i64 - 1) {
+                let dx = x as f64 - cx;
+                let w = norm_k * libm::exp(-(dx * dx + dy * dy) * inv2s2) * flux;
+                let o = &mut face[y as usize * res + x as usize];
+                for c in 0..3 {
+                    o[c] += (w * col[c]) as f32;
+                }
+            }
+        }
+    }
+}
+
+/// Unit-luminance colour of a face-on look (its mean colour).
+fn face_on_color(f: &FaceOn) -> [f64; 3] {
+    let mut s = [0.0; 3];
+    for p in &f.rad {
+        for c in 0..3 {
+            s[c] += p[c] as f64;
+        }
+    }
+    unit_luminance(s)
+}
+
+/// Luminance of the TAKOAI-150 nebula colour: mood haze colours are scaled to it.
+const NEBULA_Y: f64 = 0.2126 * NEBULA_RGB[0] + 0.7152 * NEBULA_RGB[1] + 0.0722 * NEBULA_RGB[2];
+
 impl Galaxy {
     /// Diffuse light per steradian (flux units) along one ray, of stars fainter
     /// than `mag_limit` plus nebula haze, dimmed and reddened by dust.
@@ -172,8 +322,34 @@ impl Galaxy {
         p: &SkyParams,
         kind_rgb: &[[f64; 3]; 10],
     ) -> [f64; 3] {
+        let g = self.glow_sample(
+            obs,
+            dir,
+            p,
+            kind_rgb,
+            p.mag_limit,
+            NEBULA_RGB,
+            p.nebula_gain,
+        );
+        [0, 1, 2].map(|c| g.stars[c] + g.nebula[c])
+    }
+
+    /// [`Galaxy::glow_ray`] with an explicit faint limit and nebula colour/gain.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glow_sample(
+        &self,
+        obs: [f64; 3],
+        dir: [f64; 3],
+        p: &SkyParams,
+        kind_rgb: &[[f64; 3]; 10],
+        mag_limit: f64,
+        nebula_rgb: [f64; 3],
+        nebula_gain: f64,
+    ) -> GlowSample {
         let m = &self.model;
-        let mut out = [0.0; 3];
+        let [r_max, z_max] = m.p.extent;
+        let s_max = r_max * (60000.0 / 22000.0);
+        let mut out = GlowSample::default();
         let mut av = 0.0;
         let mut s = 0.5;
         let b_flux = m.lum[Kind::B.idx()].mean_flux;
@@ -187,16 +363,16 @@ impl Galaxy {
             ];
             let g = Geo::new(pt);
             let outward = pt[0] * dir[0] + pt[1] * dir[1] + pt[2] * dir[2] > 0.0;
-            if outward && (g.r_cyl > 22000.0 || g.z.abs() > 8000.0) {
+            if outward && (g.r_cyl > r_max || g.z.abs() > z_max) {
                 break;
             }
-            if sm > 60000.0 {
+            if sm > s_max {
                 break;
             }
             let d = m.densities(pt);
             let dust = m.dust(&g, d.arm, d.fade) * ds;
             let av_mid = av + 0.5 * dust;
-            let thr = p.mag_limit - 5.0 * libm::log10(sm / 10.0) - av_mid;
+            let thr = mag_limit - 5.0 * libm::log10(sm / 10.0) - av_mid;
             let mut e = [0.0; 3];
             for (i, rho) in d.kind.iter().enumerate() {
                 if *rho <= 0.0 {
@@ -208,41 +384,83 @@ impl Galaxy {
                     e[c] += j * kind_rgb[i][c];
                 }
             }
-            let neb = p.nebula_gain * d.kind[Kind::B.idx()] * b_flux;
+            let neb = nebula_gain * d.kind[Kind::B.idx()] * b_flux;
             for c in 0..3 {
                 let tr = libm::exp10(-0.4 * av_mid * REDDEN[c]);
-                out[c] += 100.0 * (e[c] + neb * NEBULA_RGB[c]) * tr * ds;
+                out.stars[c] += 100.0 * e[c] * tr * ds;
+                out.nebula[c] += 100.0 * neb * nebula_rgb[c] * tr * ds;
             }
             av += dust;
             s += ds;
         }
+        out.av = av;
         out
     }
 
-    /// Build the skybox seen from `obs` (galactocentric pc).
+    /// Build the skybox seen from `obs` (galactocentric pc): stars and glow only.
     pub fn build_sky(&self, obs: [f64; 3], p: &SkyParams) -> SkyCube {
+        self.build_sky_scene(obs, p, &Scene::EMPTY)
+    }
+
+    /// Build the skybox seen from `obs` with the notable systems, the other
+    /// galaxies and the mood of `scene`.
+    pub fn build_sky_scene(&self, obs: [f64; 3], p: &SkyParams, scene: &Scene) -> SkyCube {
         let t0 = Instant::now();
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
             .max(1);
+        let mood = scene.mood;
+        let exposure = p.exposure * mood.exposure;
+        let res = p.face_res;
+        let px_w = 2.0 / res as f64;
+        let omega = px_w * px_w;
 
-        // 1. stars
-        let mut stars = self.visible_stars(obs, p.mag_limit, p.min_star_distance);
+        // 1. background stars: the brightest `background_stars`, gathering
+        //    deeper only as far as needed (notable systems are drawn separately)
+        let notable_ids: std::collections::BTreeSet<_> =
+            scene.notables.iter().map(|s| s.id).collect();
+        let want = p.background_stars;
+        let mut stars: Vec<Visible> = Vec::new();
+        let mut lim = p.gather_mag_start.min(p.mag_limit);
+        if want > 0 {
+            loop {
+                stars = self.visible_stars(obs, lim, p.min_star_distance);
+                stars.retain(|v| !notable_ids.contains(&v.star.id));
+                if stars.len() >= want || lim >= p.mag_limit {
+                    break;
+                }
+                lim = (lim + 1.0).min(p.mag_limit);
+            }
+        }
         let gathered = stars.len();
-        stars.truncate(p.max_stars);
+        stars.truncate(want);
+        // every star not drawn goes into the glow
+        let glow_limit = if want == 0 {
+            p.glow_floor_mag
+        } else if stars.len() == want {
+            stars.last().map(|v| v.app_mag).unwrap_or(lim)
+        } else {
+            lim
+        }
+        .max(p.glow_floor_mag.min(p.mag_limit));
         let t_gather = t0.elapsed().as_secs_f64() * 1000.0;
 
         // 2. glow grid: G×G samples per face including the edges, so faces meet.
         let t1 = Instant::now();
         let gres = p.glow_res.max(2);
         let kind_rgb = kind_colors();
+        let neb_rgb = unit_luminance(hex_linear(mood.haze[0])).map(|v| v * NEBULA_Y);
+        let band = unit_luminance(hex_linear(mood.band));
+        let haze = unit_luminance(hex_linear(mood.haze[1]));
+        let neb_gain = p.nebula_gain * mood.nebula;
         let n_rays = FACES * gres * gres;
         let mut glow = vec![[0.0f64; 3]; n_rays];
         let chunk = n_rays.div_ceil(threads);
         std::thread::scope(|sc| {
             for (ci, part) in glow.chunks_mut(chunk).enumerate() {
                 let kind_rgb = &kind_rgb;
+                let (band, haze) = (&band, &haze);
                 sc.spawn(move || {
                     for (k, px) in part.iter_mut().enumerate() {
                         let idx = ci * chunk + k;
@@ -252,21 +470,24 @@ impl Galaxy {
                         let u = -1.0 + 2.0 * ix as f64 / (gres - 1) as f64;
                         let v = -1.0 + 2.0 * iy as f64 / (gres - 1) as f64;
                         let dir = norm(mul(&p.to_galaxy, cube_dir(f, u, v)));
-                        *px = self.glow_ray(obs, dir, p, kind_rgb);
+                        let g =
+                            self.glow_sample(obs, dir, p, kind_rgb, glow_limit, neb_rgb, neb_gain);
+                        let st = mood.tint_glow(g.stars, band, haze);
+                        *px = [0, 1, 2].map(|c| st[c] + g.nebula[c]);
                     }
                 });
             }
         });
-        // upsample into the faces, × pixel solid angle
-        let res = p.face_res;
+        // upsample into the faces, × pixel solid angle, over the mood's floor
         let mut faces: Vec<Vec<[f32; 3]>> = vec![vec![[0.0; 3]; res * res]; FACES];
-        let gain = p.exposure * p.glow_gain;
+        let gain = exposure * p.glow_gain;
+        let floor = hex_linear(mood.background).map(|v| v * p.background_gain);
         std::thread::scope(|sc| {
             for (f, face) in faces.iter_mut().enumerate() {
                 let glow = &glow;
+                let floor = &floor;
                 sc.spawn(move || {
                     let g = &glow[f * gres * gres..(f + 1) * gres * gres];
-                    let px_w = 2.0 / res as f64;
                     for y in 0..res {
                         let v = (y as f64 + 0.5) * px_w - 1.0;
                         let gy = (v + 1.0) * 0.5 * (gres - 1) as f64;
@@ -278,7 +499,6 @@ impl Galaxy {
                             let x0 = (gx as usize).min(gres - 2);
                             let fx = gx - x0 as f64;
                             // radiance × the solid angle of a face-centre texel
-                            let omega = px_w * px_w;
                             let a = g[y0 * gres + x0];
                             let b = g[y0 * gres + x0 + 1];
                             let c = g[(y0 + 1) * gres + x0];
@@ -287,7 +507,8 @@ impl Galaxy {
                             for ch in 0..3 {
                                 let top = a[ch] + (b[ch] - a[ch]) * fx;
                                 let bot = c[ch] + (d[ch] - c[ch]) * fx;
-                                out[ch] = ((top + (bot - top) * fy) * omega * gain) as f32;
+                                out[ch] =
+                                    ((top + (bot - top) * fy) * omega * gain + floor[ch]) as f32;
                             }
                         }
                     }
@@ -296,47 +517,141 @@ impl Galaxy {
         });
         let t_glow = t1.elapsed().as_secs_f64() * 1000.0;
 
-        // 3. splat stars (energy-conserving Gaussians; a star near an edge
-        //    is drawn into every face its footprint touches)
-        let t2 = Instant::now();
-        let mut faintest = f64::NEG_INFINITY;
-        for s in &stars {
-            faintest = faintest.max(s.app_mag);
-            let l = mul_t(&p.to_galaxy, s.dir);
-            let flux = libm::exp10(-0.4 * s.app_mag) * p.exposure;
-            let base = unit_lum(s.star.color);
-            let col = [0, 1, 2].map(|c| base[c] * libm::exp10(-0.4 * s.av * (REDDEN[c] - 1.0)));
-            let sigma = p.star_sigma_px * (1.0 + 0.2 * (2.0 - s.app_mag).max(0.0)).min(4.0);
-            let rad = libm::ceil(3.0 * sigma) as i64;
-            let norm_k = 1.0 / (2.0 * core::f64::consts::PI * sigma * sigma);
+        // 3. other galaxies (under the stars)
+        let t3 = Instant::now();
+        let mut resolved = 0;
+        let ggain = exposure * p.glow_gain * p.galaxies_gain;
+        for d in scene.distant {
+            let Some(fo) = scene.face_on.get(d.id.0 as usize) else {
+                continue;
+            };
+            let far = d.dir.map(|v| v * self.model.p.extent[0] * 2.0);
+            let av = self
+                .model
+                .extinction(obs, [obs[0] + far[0], obs[1] + far[1], obs[2] + far[2]]);
+            let tr = [0, 1, 2].map(|c| libm::exp10(-0.4 * av * REDDEN[c]));
+            let l = mul_t(&p.to_galaxy, d.dir);
+            let r_px = d.ang_radius / px_w;
+            if r_px < 1.5 {
+                let col = face_on_color(fo);
+                let flux = libm::exp10(-0.4 * d.app_mag) * ggain;
+                let sigma = p.star_sigma_px.max(0.5 * r_px);
+                splat(
+                    &mut faces,
+                    res,
+                    l,
+                    flux,
+                    [0, 1, 2].map(|c| col[c] * tr[c]),
+                    sigma,
+                );
+                continue;
+            }
+            resolved += 1;
+            let ss = if r_px < 8.0 { 3 } else { 1 };
+            let inv_q = 1.0 / d.q;
             for (f, face) in faces.iter_mut().enumerate() {
                 let Some((u, v)) = cube_project(f, l) else {
                     continue;
                 };
-                let cx = (u + 1.0) * 0.5 * res as f64 - 0.5;
-                let cy = (v + 1.0) * 0.5 * res as f64 - 0.5;
-                let (ix, iy) = (libm::round(cx) as i64, libm::round(cy) as i64);
-                // texels shrink towards the corners: store radiance, not flux per texel
-                let q = 1.0 + u * u + v * v;
-                let flux = flux * q * libm::sqrt(q);
-                if ix < -rad || iy < -rad || ix >= res as i64 + rad || iy >= res as i64 + rad {
-                    continue;
-                }
-                for y in (iy - rad).max(0)..=(iy + rad).min(res as i64 - 1) {
-                    for x in (ix - rad).max(0)..=(ix + rad).min(res as i64 - 1) {
-                        let dx = x as f64 - cx;
-                        let dy = y as f64 - cy;
-                        let w =
-                            norm_k * libm::exp(-(dx * dx + dy * dy) / (2.0 * sigma * sigma)) * flux;
-                        let o = &mut face[y as usize * res + x as usize];
+                let cx = (u + 1.0) * 0.5 * res as f64;
+                let cy = (v + 1.0) * 0.5 * res as f64;
+                let half = r_px * 2.6 + 2.0;
+                let x0 = libm::floor(cx - half).max(0.0) as usize;
+                let y0 = libm::floor(cy - half).max(0.0) as usize;
+                let x1 = (libm::ceil(cx + half).max(0.0) as usize).min(res);
+                let y1 = (libm::ceil(cy + half).max(0.0) as usize).min(res);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let mut acc = [0.0; 3];
+                        for sy in 0..ss {
+                            for sx in 0..ss {
+                                let uu = (x as f64 + (sx as f64 + 0.5) / ss as f64) * px_w - 1.0;
+                                let vv = (y as f64 + (sy as f64 + 0.5) / ss as f64) * px_w - 1.0;
+                                let r = norm(mul(&p.to_galaxy, cube_dir(f, uu, vv)));
+                                let rw = r[0] * d.dir[0] + r[1] * d.dir[1] + r[2] * d.dir[2];
+                                if rw <= 0.0 {
+                                    continue;
+                                }
+                                let dl = [0, 1, 2].map(|c| r[c] / rw - d.dir[c]);
+                                let a = d.dist
+                                    * (dl[0] * d.e_maj[0]
+                                        + dl[1] * d.e_maj[1]
+                                        + dl[2] * d.e_maj[2]);
+                                let b = d.dist
+                                    * (dl[0] * d.e_min[0]
+                                        + dl[1] * d.e_min[1]
+                                        + dl[2] * d.e_min[2]);
+                                let lx = d.to_local[0][0] * a + d.to_local[0][1] * b;
+                                let ly = d.to_local[1][0] * a + d.to_local[1][1] * b;
+                                let rad = fo.at(lx, ly);
+                                for c in 0..3 {
+                                    acc[c] += rad[c];
+                                }
+                            }
+                        }
+                        let k = omega * ggain * inv_q / (ss * ss) as f64;
+                        let o = &mut face[y * res + x];
                         for c in 0..3 {
-                            o[c] += (w * col[c]) as f32;
+                            o[c] += (acc[c] * k * tr[c]) as f32;
                         }
                     }
                 }
             }
         }
+        let t_gal = t3.elapsed().as_secs_f64() * 1000.0;
+
+        // 4. background stars (energy-conserving Gaussians)
+        let t2 = Instant::now();
+        let mut faintest = f64::NEG_INFINITY;
+        for s in &stars {
+            faintest = faintest.max(s.app_mag);
+            let l = mul_t(&p.to_galaxy, s.dir);
+            let flux = libm::exp10(-0.4 * s.app_mag) * exposure;
+            let col = star_color(s);
+            let sigma = p.star_sigma_px * (1.0 + 0.2 * (2.0 - s.app_mag).max(0.0)).min(4.0);
+            splat(&mut faces, res, l, flux, col, sigma);
+        }
         let t_splat = t2.elapsed().as_secs_f64() * 1000.0;
+
+        // 5. notable systems: core + halo + wide glow
+        let t4 = Instant::now();
+        let mut notables = Vec::new();
+        for st in scene.notables {
+            let dv = [st.pos[0] - obs[0], st.pos[1] - obs[1], st.pos[2] - obs[2]];
+            let dist = libm::sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
+            if dist < p.min_star_distance {
+                continue;
+            }
+            let av = self.model.extinction(obs, st.pos);
+            let app = st.abs_mag + 5.0 * libm::log10(dist / 10.0) + av;
+            let v = Visible {
+                star: st.clone(),
+                dir: dv.map(|c| c / dist),
+                dist,
+                app_mag: app,
+                av,
+            };
+            let m = if app > p.notable_soft_mag {
+                (p.notable_soft_mag + (app - p.notable_soft_mag) * p.notable_compress)
+                    .min(p.notable_faint_mag)
+            } else {
+                app
+            };
+            let flux = libm::exp10(-0.4 * m) * exposure * p.notable_gain;
+            let col = star_color(&v);
+            let l = mul_t(&p.to_galaxy, v.dir);
+            let size = libm::exp10(-0.2 * (m - 2.5)).clamp(1.0, 3.0);
+            let core = p.star_sigma_px * (1.0 + 0.2 * (2.0 - m).max(0.0)).min(4.0);
+            let halo = p.notable_halo_px * size;
+            let wide = halo * p.notable_glow_scale;
+            let core_share = (1.0 - p.notable_halo_share - p.notable_glow_share).max(0.0);
+            splat(&mut faces, res, l, flux * core_share, col, core);
+            splat(&mut faces, res, l, flux * p.notable_halo_share, col, halo);
+            splat(&mut faces, res, l, flux * p.notable_glow_share, col, wide);
+            notables.push(v);
+        }
+        let t_not = t4.elapsed().as_secs_f64() * 1000.0;
+
         let drawn = stars.len();
         stars.truncate(64);
         SkyCube {
@@ -345,15 +660,33 @@ impl Galaxy {
             stats: SkyStats {
                 stars_gathered: gathered,
                 stars_drawn: drawn,
+                notables_drawn: notables.len(),
+                galaxies_drawn: scene.distant.len(),
+                galaxies_resolved: resolved,
                 gather_ms: t_gather,
                 glow_ms: t_glow,
                 splat_ms: t_splat,
+                notables_ms: t_not,
+                galaxies_ms: t_gal,
                 total_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 faintest_drawn: faintest,
+                glow_limit,
             },
             brightest: stars,
+            notables,
         }
     }
+}
+
+/// Extinction beyond this many magnitudes no longer changes a star's colour.
+const REDDEN_COLOR_CAP: f64 = 3.0;
+
+/// Colour of a seen star, reddened by its extinction, at unit luminance
+/// (the brightness comes from its magnitude, which already includes A_V).
+fn star_color(s: &Visible) -> [f64; 3] {
+    let base = unit_lum(s.star.color);
+    let av = s.av.min(REDDEN_COLOR_CAP);
+    unit_luminance([0, 1, 2].map(|c| base[c] * libm::exp10(-0.4 * av * (REDDEN[c] - 1.0))))
 }
 
 impl SkyCube {

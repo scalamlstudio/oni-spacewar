@@ -1,13 +1,22 @@
-//! Galaxy tools (TAKOAI-150).
+//! Galaxy tools (TAKOAI-150, TAKOAI-155).
 //!
-//!   galaxy_tool map OUT.png [--size N] [--seed S]
-//!       top-down map with the three reference positions marked
-//!   galaxy_tool sky OUT.png X Y Z [--seed S] [--width W]
-//!       build the skybox at (X, Y, Z) pc and write a panorama; prints timings
+//!   galaxy_tool universe OUT.png [--seed S] [--size N]
+//!       universe map (x–y and x–z panels, colour = type) and the galaxy table
+//!   galaxy_tool map OUT.png [--galaxy G] [--size N] [--seed S]
+//!       top-down map of galaxy G with its notable systems (and the reference positions)
+//!   galaxy_tool sky OUT.png [--galaxy G] [--pos P] [--bg N] [--width W] [--seed S]
+//!       sky panorama from position P of galaxy G (0–2 = scaled inner / sun-like /
+//!       above, 3+ = notable system P-3), with N background stars
+//!   galaxy_tool sky-at OUT.png X Y Z [--galaxy G] [--bg N] [--width W]
+//!       the same at an explicit position (pc, galaxy frame)
 //!   galaxy_tool bench [--seed S]
-//!       sky build time at the three reference positions (release build!)
+//!       sky build time per background setting and galaxy type (release build!)
 
-use galaxy::{positions, Galaxy, GalaxyParams, SkyParams};
+use galaxy::sky::BACKGROUND_PRESETS;
+use galaxy::universe::{Environment, FaceOn};
+use galaxy::{
+    positions, GalaxyId, Scene, SkyParams, Star, Universe, UniverseParams, NOTABLE_COUNT,
+};
 
 fn arg<T: std::str::FromStr>(args: &[String], flag: &str, default: T) -> T {
     args.iter()
@@ -17,64 +26,157 @@ fn arg<T: std::str::FromStr>(args: &[String], flag: &str, default: T) -> T {
         .unwrap_or(default)
 }
 
-fn report(name: &str, g: &Galaxy, pos: [f64; 3], p: &SkyParams) -> galaxy::SkyCube {
-    let sky = g.build_sky(pos, p);
+fn save(out: &str, w: usize, h: usize, img: &[u8]) {
+    image::save_buffer(out, img, w as u32, h as u32, image::ColorType::Rgb8).expect("write png");
+}
+
+/// Observer position `pos` of galaxy `g`: 0–2 named (scaled), 3+ notable systems.
+fn position(u: &Universe, g: GalaxyId, notables: &[Star], pos: usize) -> (String, [f64; 3]) {
+    let named = positions::scaled(&u.record_of(g).params);
+    if let Some((n, p)) = named.get(pos) {
+        return ((*n).into(), *p);
+    }
+    let s = &notables[(pos - named.len()) % notables.len()];
+    // just outside the system, so its own star is a bright neighbour, not the sky
+    (
+        format!("notable #{} ({:?})", pos - named.len(), s.spectral),
+        [s.pos[0] + 0.5, s.pos[1], s.pos[2]],
+    )
+}
+
+fn build(
+    u: &Universe,
+    gid: GalaxyId,
+    notables: &[Star],
+    obs: [f64; 3],
+    p: &SkyParams,
+) -> galaxy::SkyCube {
+    let g = u.galaxy(gid);
+    let distant = u.distant_from(gid, obs);
+    let scene = Scene {
+        notables,
+        distant: &distant,
+        face_on: u.face_on(),
+        mood: u.record_of(gid).mood.mood(),
+    };
+    g.build_sky_scene(obs, p, &scene)
+}
+
+fn report(name: &str, sky: &galaxy::SkyCube, bg: usize) {
     let s = &sky.stats;
     println!(
-        "{name:>11} {:?}: total {:.0} ms (stars {:.0} ms, glow {:.0} ms, splat {:.0} ms), {} stars brighter than {} -> drew {} (faintest {:.2}), field density here {:.3}/pc³",
-        pos, s.total_ms, s.gather_ms, s.glow_ms, s.splat_ms, s.stars_gathered, p.mag_limit, s.stars_drawn, s.faintest_drawn,
-        g.model.total_density(pos)
+        "{name}: bg {bg:>4}: total {:.0} ms (stars {:.0}, glow {:.0}, galaxies {:.0}, notables {:.0}, splat {:.0} ms); {} background stars (glow below m {:.2}), {} notable systems, {} galaxies ({} resolved)",
+        s.total_ms, s.gather_ms, s.glow_ms, s.galaxies_ms, s.notables_ms, s.splat_ms,
+        s.stars_drawn, s.glow_limit, s.notables_drawn, s.galaxies_drawn, s.galaxies_resolved
     );
-    for v in sky.brightest.iter().take(5) {
-        println!(
-            "             m {:5.2}  {:?} {:?}  d {:7.1} pc  A_V {:.2}  M {:.2}",
-            v.app_mag, v.star.kind, v.star.spectral, v.dist, v.av, v.star.abs_mag
-        );
-    }
-    sky
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let seed: u64 = arg(&args, "--seed", 1);
-    let g = Galaxy::new(seed, GalaxyParams::default());
+    let u = Universe::new(seed, UniverseParams::default());
+    let gid = GalaxyId(arg(&args, "--galaxy", 0u16));
     match args.get(1).map(String::as_str) {
-        Some("map") => {
-            let out = &args[2];
+        Some("universe") => {
             let size: usize = arg(&args, "--size", 1024);
-            let marks = [
-                (positions::INNER_DISK, [255, 80, 80]),
-                (positions::SUN_LIKE, [255, 230, 60]),
-                (positions::ABOVE_DISK, [80, 255, 120]),
-            ];
             let t = std::time::Instant::now();
-            let img = g.render_map(size, 16000.0, &marks);
-            image::save_buffer(out, &img, size as u32, size as u32, image::ColorType::Rgb8)
-                .expect("write map");
-            println!(
-                "map {out} ({} ms); stars: thin {:.3e} thick {:.3e} bulge {:.3e}",
-                t.elapsed().as_millis(),
-                g.model.n_thin,
-                g.model.n_thick,
-                g.model.n_bulge
-            );
-        }
-        Some("sky") => {
-            let out = &args[2];
-            let pos = [3, 4, 5].map(|i| args[i].parse::<f64>().expect("X Y Z"));
-            let width: usize = arg(&args, "--width", 2048);
-            let p = SkyParams::default();
-            let sky = report("sky", &g, pos, &p);
-            let (w, h, img) = sky.panorama(pos, &p.to_galaxy, width);
-            image::save_buffer(out, &img, w as u32, h as u32, image::ColorType::Rgb8)
-                .expect("write sky");
-        }
-        Some("bench") => {
-            let p = SkyParams::default();
-            for (name, pos) in positions::ALL {
-                report(name, &g, pos, &p);
+            let (w, h, img) = u.render_map(size);
+            save(&args[2], w, h, &img);
+            let fo = u.face_on();
+            println!("universe seed {seed}: {} galaxies, {} nodes, {} filaments ({} ms incl. face-on looks)",
+                u.galaxies.len(), u.nodes.len(), u.filaments.len(), t.elapsed().as_millis());
+            for (t, n) in galaxy::GalaxyType::ALL.iter().zip(u.type_counts()) {
+                println!("  {:>17}: {n}", t.name());
+            }
+            println!("  id  type               scale  radius kpc  M_V     mood         environment");
+            for g in &u.galaxies {
+                let env = match g.env {
+                    Environment::Node { node, core } => format!("node {node}{}", if core { " core" } else { "" }),
+                    Environment::Filament { from, to } => format!("filament {from}-{to}"),
+                    Environment::Field => "field".into(),
+                    Environment::Satellite { host } => format!("satellite of {}", host.0),
+                };
+                println!("  {:>3} {:<18} {:5.2}  {:7.1}    {:6.2}  {:<12} {env}",
+                    g.id.0, g.kind.name(), g.scale, g.radius / 1000.0, fo[g.id.0 as usize].abs_mag(), g.mood.mood().name);
             }
         }
-        _ => eprintln!("usage: galaxy_tool map OUT.png | sky OUT.png X Y Z | bench  [--seed S]"),
+        Some("map") => {
+            let size: usize = arg(&args, "--size", 1024);
+            let rec = u.record_of(gid);
+            let g = u.galaxy(gid);
+            let t = std::time::Instant::now();
+            let notables = g.notable_systems(NOTABLE_COUNT);
+            let t_not = t.elapsed().as_millis();
+            let dots: Vec<_> = notables
+                .iter()
+                .map(|s| (s.pos, galaxy::map::spectral_color(s.spectral)))
+                .collect();
+            let named = positions::scaled(&rec.params);
+            let marks = [
+                (named[0].1, [255, 80, 80]),
+                (named[1].1, [255, 230, 60]),
+                (named[2].1, [80, 255, 120]),
+            ];
+            let half = 0.75 * rec.params.extent[0];
+            let img = g.render_map_with(size, half, &marks, &dots);
+            save(&args[2], size, size, &img);
+            let mix = galaxy::notable::kind_mix(&notables);
+            let names = galaxy::notable::kind_names();
+            println!(
+                "galaxy {} ({}, scale {:.2}, mood {}): map ±{:.1} kpc; {} notable systems in {t_not} ms",
+                gid.0, rec.kind.name(), rec.scale, rec.mood.mood().name, half / 1000.0, notables.len()
+            );
+            let mix_s: Vec<String> = names.iter().zip(mix).filter(|(_, m)| *m > 0.0).map(|(n, m)| format!("{n} {:.0}%", m * 100.0)).collect();
+            println!("  notable mix: {}", mix_s.join(", "));
+        }
+        Some("sky") | Some("sky-at") => {
+            let out = &args[2];
+            let g = u.galaxy(gid);
+            let notables = g.notable_systems(NOTABLE_COUNT);
+            let (name, obs) = if args[1] == "sky-at" {
+                ("custom".to_string(), [3, 4, 5].map(|i| args[i].parse::<f64>().expect("X Y Z")))
+            } else {
+                position(&u, gid, &notables, arg(&args, "--pos", 1usize))
+            };
+            let width: usize = arg(&args, "--width", 2048);
+            let bg: usize = arg(&args, "--bg", galaxy::BACKGROUND_STARS);
+            let p = SkyParams { background_stars: bg, ..SkyParams::default() };
+            u.face_on();
+            let sky = build(&u, gid, &notables, obs, &p);
+            let rec = u.record_of(gid);
+            report(&format!("galaxy {} {} ({}), {name} {obs:.0?}", gid.0, rec.kind.name(), rec.mood.mood().name), &sky, bg);
+            let mut near: Vec<_> = u.distant_from(gid, obs);
+            near.sort_by(|a, b| a.app_mag.total_cmp(&b.app_mag));
+            for d in near.iter().take(4) {
+                println!("    galaxy {:>3} {:<17} {:6.0} kpc  radius {:5.2}°  m {:5.2}", d.id.0, d.kind.name(), d.dist / 1000.0, d.ang_radius.to_degrees(), d.app_mag);
+            }
+            let (w, h, img) = sky.panorama(obs, &p.to_galaxy, width);
+            save(out, w, h, &img);
+        }
+        Some("bench") => {
+            u.face_on();
+            let mut picks = vec![GalaxyId::HOME];
+            for t in [galaxy::GalaxyType::Elliptical, galaxy::GalaxyType::Spiral, galaxy::GalaxyType::Irregular, galaxy::GalaxyType::DwarfElliptical] {
+                if let Some(g) = u.galaxies.iter().find(|g| g.kind == t) {
+                    picks.push(g.id);
+                }
+            }
+            for gid in picks {
+                let t = std::time::Instant::now();
+                let notables = u.galaxy(gid).notable_systems(NOTABLE_COUNT);
+                let rec = u.record_of(gid);
+                println!("galaxy {} {} ({}): notable systems picked in {} ms", gid.0, rec.kind.name(), rec.mood.mood().name, t.elapsed().as_millis());
+                for pos in 0..2 {
+                    let (name, obs) = position(&u, gid, &notables, pos);
+                    for bg in BACKGROUND_PRESETS {
+                        let p = SkyParams { background_stars: bg, ..SkyParams::default() };
+                        let sky = build(&u, gid, &notables, obs, &p);
+                        report(&format!("  {name:>10}"), &sky, bg);
+                    }
+                }
+            }
+            let _ = FaceOn::RES;
+        }
+        _ => eprintln!("usage: galaxy_tool universe OUT.png | map OUT.png [--galaxy G] | sky OUT.png [--galaxy G] [--pos P] [--bg N] | sky-at OUT.png X Y Z | bench  [--seed S]"),
     }
 }

@@ -13,18 +13,32 @@
 //!   own sector grid and a sector's stars are generated when asked for.
 //! * **Stable ids.** [`StarId`] regenerates its [`Star`] via [`Galaxy::star`].
 //!
-//! The skybox build ([`Galaxy::build_sky`]) is presentation, not mission
+//! TAKOAI-155 adds the universe around it ([`universe`]): about 100 galaxies
+//! of different types ([`presets`]) in a cosmic web, each with its own seed,
+//! mood ([`mood`]) and ~100 notable systems ([`notable`]); the sky from inside
+//! one galaxy shows its notable systems with halos over its glow, and the
+//! other galaxies at their true direction, size and brightness.
+//!
+//! The skybox build ([`Galaxy::build_sky_scene`]) is presentation, not mission
 //! simulation: it runs at mission load, outside any rollback schedule.
 
 pub mod catalog;
 pub mod map;
 pub mod model;
+pub mod mood;
+pub mod notable;
+pub mod presets;
 pub mod rng;
 pub mod sky;
+pub mod universe;
 
 pub use catalog::{Cluster, Lore, Star, StarId, Visible, CLUSTER_GRID};
 pub use model::{GalaxyParams, Kind, Model, Spectral};
-pub use sky::{SkyCube, SkyParams, SkyStats};
+pub use mood::{Mood, MoodId, MOODS};
+pub use notable::NOTABLE_COUNT;
+pub use presets::GalaxyType;
+pub use sky::{Scene, SkyCube, SkyParams, SkyStats, BACKGROUND_PRESETS, BACKGROUND_STARS};
+pub use universe::{GalaxyId, GalaxyRecord, Universe, UniverseParams};
 
 /// One galaxy: a seed plus the model derived from the tuning constants.
 #[derive(Clone, Debug)]
@@ -62,4 +76,20 @@ pub mod positions {
         ("sun-like", SUN_LIKE),
         ("above disk", ABOVE_DISK),
     ];
+
+    /// The three named positions scaled to a galaxy's size (its `sun`
+    /// reference radius and vertical scale). For the Milky-Way preset these
+    /// are exactly [`ALL`].
+    pub fn scaled(p: &crate::GalaxyParams) -> [(&'static str, [f64; 3]); 3] {
+        let s = p.sun[0] / SUN_LIKE[0];
+        let h = p.height_scale;
+        [
+            ("inner disk", [INNER_DISK[0] * s, 0.0, INNER_DISK[2] * h]),
+            ("sun-like", [SUN_LIKE[0] * s, 0.0, SUN_LIKE[2] * h]),
+            (
+                "above disk",
+                [ABOVE_DISK[0] * s, 0.0, ABOVE_DISK[2] * h.max(s)],
+            ),
+        ]
+    }
 }
