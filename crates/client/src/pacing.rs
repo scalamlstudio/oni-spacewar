@@ -31,7 +31,7 @@ use bevy::prelude::*;
 use bevy::render::view::prepare_windows;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-use crate::rollback::SimWorld;
+use crate::rollback::{SimWorld, SpaceWorld};
 use crate::stats::RunLimit;
 
 /// A main-app frame longer than this is a hitch (a missed 60 Hz vsync).
@@ -230,8 +230,13 @@ fn main_end(
     mut pacing: ResMut<Pacing>,
     shared: Res<PacingShared>,
     limit: Res<RunLimit>,
-    world: Res<SimWorld>,
+    world: Option<Res<SimWorld>>,
+    space: Option<Res<SpaceWorld>>,
 ) {
+    let frame = world
+        .map(|w| w.frame)
+        .or(space.map(|w| w.frame))
+        .unwrap_or(0);
     let p = &mut *pacing;
     let Some(start) = p.main_start.take() else {
         return;
@@ -248,7 +253,7 @@ fn main_end(
             std::mem::take(&mut sh.probe_wakeups),
         )
     };
-    let warm = world.frame > limit.warmup_frames;
+    let warm = frame > limit.warmup_frames;
 
     // Frame interval = start of this main update minus start of the previous
     // one (what `Time<Real>` measures). The previous main update lies inside it.
@@ -260,7 +265,7 @@ fn main_end(
         if frame_ms > HITCH_MS {
             let mut h = Hitch {
                 frame_ms,
-                sim_frame: world.frame,
+                sim_frame: frame,
                 main_ms: p.prev_main.map_or(0.0, |m| m.overlap_ms(prev, start)),
                 ..default()
             };

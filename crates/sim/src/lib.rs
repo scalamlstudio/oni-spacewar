@@ -26,6 +26,7 @@ pub mod input;
 pub mod mission;
 pub mod module;
 pub mod rng;
+pub mod space;
 pub mod state;
 pub mod trig;
 pub mod tuning;
