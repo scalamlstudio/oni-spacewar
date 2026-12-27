@@ -1,29 +1,38 @@
 use super::*;
 
+/// M1's setup: Swarmers only, no goal.
 fn params(players: usize, alive: u32) -> SpaceParams {
     SpaceParams {
         num_players: players,
         seed: 7,
         alive,
+        shooter_pct: 0,
+        priority_targets: 0,
     }
 }
 
-/// A state with no spawner (alive 0) and hand-placed Swarmers.
+/// A state with no spawner (alive 0), no goal and hand-placed enemies.
 fn empty(players: usize) -> SpaceState {
     SpaceState::new(params(players, 0))
 }
 
 fn place(s: &mut SpaceState, pos: FxVec3) -> u32 {
+    place_kind(s, SpaceEnemyKind::Swarmer, pos)
+}
+
+fn place_kind(s: &mut SpaceState, kind: SpaceEnemyKind, pos: FxVec3) -> u32 {
     let id = s.next_enemy_id;
     s.next_enemy_id += 1;
     s.enemies.push(SpaceEnemy {
         id,
-        kind: SpaceEnemyKind::Swarmer,
+        kind,
         pos,
         vel: FxVec3::ZERO,
         offset: FxVec3::ZERO,
-        hp: SWARMER_HP,
-        max_hp: SWARMER_HP,
+        hp: kind.max_hp(),
+        max_hp: kind.max_hp(),
+        shot_cd: 0,
+        burst_left: 0,
     });
     id
 }
@@ -373,4 +382,298 @@ fn priority_breaks_ties_and_covered_targets_are_skipped() {
     inbound[0] = 1;
     assert_eq!(pick_target(&cands, &inbound), None);
     assert!(SpaceEnemyKind::Swarmer.one_hit());
+}
+
+// ---- M2: shooters, ship down / fail, the first goal
+
+/// Steps `s` with idle inputs `n` times.
+fn idle(s: &mut SpaceState, n: u32) {
+    let inputs = vec![NetInput::default(); s.ships.len()];
+    for _ in 0..n {
+        s.step(&inputs);
+    }
+}
+
+#[test]
+fn spitters_hold_their_range_orbit_and_shoot_the_ship() {
+    let mut s = empty(1);
+    let id = place_kind(&mut s, SpaceEnemyKind::Spitter, FxVec3::from_m(0, 0, -150));
+    let mut fired = 0;
+    let mut hit = false;
+    for _ in 0..600 {
+        s.step(&[NetInput::default()]);
+        fired += s
+            .events
+            .iter()
+            .filter(|e| matches!(e, SpaceEvent::ShotFired { enemy, .. } if *enemy == id))
+            .count();
+        hit |= s.events.iter().any(|e| {
+            matches!(
+                e,
+                SpaceEvent::ShipHit {
+                    damage: SPITTER_SHOT_DAMAGE,
+                    ..
+                }
+            )
+        });
+    }
+    let e = s.enemies[s.enemy_index(id).unwrap()];
+    let d = e.pos.dist_squared(s.ships[0].pos).isqrt();
+    assert!(
+        (m(55) as i64..=m(80) as i64).contains(&d),
+        "holds near {} m: {} m",
+        SPITTER_HOLD / SUB_M,
+        d / SUB_M as i64
+    );
+    assert!(e.vel.length() > mps(10) as i64, "orbits instead of parking");
+    assert!((2..=4).contains(&fired), "a shot every 3-5 s: {fired}");
+    assert!(hit, "a shot at a ship that doesn't move lands");
+    assert!(s.ships[0].hull < SHIP_HULL);
+}
+
+#[test]
+fn a_dash_dodges_an_enemy_shot() {
+    let mut s = empty(1);
+    s.ships[0].iframes = 30;
+    s.shots.push(EnemyShot {
+        id: 1,
+        from: 99,
+        pos: FxVec3::from_m(0, 0, -2),
+        vel: FxVec3::new(0, 0, mps(45)),
+        damage: 50,
+        life: 60,
+    });
+    s.step(&[NetInput::default()]);
+    assert_eq!(s.ships[0].hull, SHIP_HULL);
+    assert!(s.shots.is_empty(), "the shot is spent either way");
+}
+
+#[test]
+fn priority_targets_shoot_hunters_in_bursts_wardens_in_spreads() {
+    let mut s = empty(1);
+    let hunter = place_kind(&mut s, SpaceEnemyKind::Hunter, FxVec3::from_m(0, 0, -200));
+    let warden = place_kind(&mut s, SpaceEnemyKind::Warden, FxVec3::from_m(0, 0, -280));
+    let (mut hunter_shots, mut warden_volleys) = (0, 0);
+    for _ in 0..300 {
+        s.step(&[NetInput::default()]);
+        for e in &s.events {
+            match *e {
+                SpaceEvent::ShotFired { enemy, shots, .. } if enemy == hunter => {
+                    hunter_shots += shots as u32
+                }
+                SpaceEvent::ShotFired { enemy, shots, .. } if enemy == warden => {
+                    assert_eq!(shots as usize, WARDEN_PELLETS);
+                    warden_volleys += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    // 5 s: two bursts of 4 at 2.3 s each (plus the start of a third).
+    assert!((8..=12).contains(&hunter_shots), "{hunter_shots}");
+    assert!((1..=2).contains(&warden_volleys), "{warden_volleys}");
+    // The Warden heads for the line between the ship and the fissure
+    // (150 m off at the start, 20 m/s) and then holds it.
+    let line = s.ships[0].pos + (FISSURE - s.ships[0].pos).scale_to(WARDEN_LINE);
+    idle(&mut s, 300);
+    let w = s.enemies[s.enemy_index(warden).unwrap()];
+    assert!(
+        w.pos.dist_squared(line) < (m(5) as i64).pow(2),
+        "{:?}",
+        w.pos
+    );
+}
+
+#[test]
+fn a_ship_at_zero_hull_is_down_for_good_and_the_mission_fails_when_all_are() {
+    let mut s = empty(2);
+    s.ships[0].hull = CONTACT_DAMAGE;
+    s.ships[1].pos = FxVec3::from_m(400, 0, 0);
+    place(&mut s, FxVec3::from_m(0, 0, -10));
+    idle(&mut s, 60);
+    assert!(s.ships[0].down());
+    assert!(s.events.is_empty() || !s.mission.ended());
+    assert_eq!(s.mission.status, crate::MissionStatus::InProgress);
+    // Down: no flight, no weapons, not chased.
+    let at = s.ships[0].pos;
+    let all_in = NetInput {
+        buttons: INPUT_UP | INPUT_FIRE | INPUT_BURST | INPUT_DASH,
+        ..Default::default()
+    };
+    let near = place(&mut s, FxVec3::from_m(0, 0, -30));
+    for _ in 0..30 {
+        s.step(&[all_in, NetInput::default()]);
+    }
+    assert!(s.ships[0].pos.dist_squared(at) < (m(1) as i64).pow(2));
+    assert_eq!(s.ships[0].missiles_fired, 0);
+    let e = s.enemies[s.enemy_index(near).unwrap()];
+    assert!(e.vel.x > 0, "chases the living ship at +X instead");
+    // The second ship goes down too: the mission fails and freezes.
+    s.ships[1].hull = 1;
+    s.shots.push(EnemyShot {
+        id: 1000,
+        from: near,
+        pos: s.ships[1].pos + FxVec3::from_m(0, 0, -1),
+        vel: FxVec3::new(0, 0, mps(45)),
+        damage: 10,
+        life: 60,
+    });
+    s.step(&[NetInput::default(); 2]);
+    assert!(s.events.contains(&SpaceEvent::ShipDown {
+        ship: 1,
+        pos: s.ships[1].pos
+    }));
+    assert!(s
+        .events
+        .contains(&SpaceEvent::MissionEnded { success: false }));
+    assert_eq!(s.mission.status, crate::MissionStatus::Failed);
+    assert_eq!(s.mission.end_frame, s.frame);
+    let frozen = s.clone();
+    idle(&mut s, 10);
+    assert_eq!(s.frame, frozen.frame + 10);
+    assert_eq!(s.enemies, frozen.enemies);
+    assert!(s.events.is_empty());
+}
+
+#[test]
+fn the_mission_starts_with_its_priority_targets_and_wins_when_they_die() {
+    let mut s = SpaceState::new(SpaceParams {
+        alive: 0,
+        ..SpaceParams::mission(1, 3)
+    });
+    assert_eq!(s.mission.goal, SpaceGoal::DestroyPriority { total: 2 });
+    let kinds: Vec<_> = s.enemies.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [SpaceEnemyKind::Hunter, SpaceEnemyKind::Warden]);
+    assert_eq!(
+        s.mission.goal_line().unwrap(),
+        "Destroy the priority targets 0/2"
+    );
+    // Trash doesn't count toward the goal.
+    place(&mut s, FxVec3::from_m(0, 0, -300));
+    let hunter = s.enemies[0].id;
+    let i = s.enemy_index(hunter).unwrap();
+    s.enemies[i].hp = 1;
+    s.enemies[i].pos = FxVec3::from_m(0, 0, -100);
+    // Aim straight at it and fire: the batch locks it and kills it.
+    let mut won = false;
+    for _ in 0..240 {
+        let ship = s.ships[0].pos;
+        let idx = s.enemy_index(hunter);
+        if let Some(i) = idx {
+            s.enemies[i].pos = ship + FxVec3::from_m(0, 0, -100);
+            s.enemies[i].vel = FxVec3::ZERO;
+        }
+        s.step(&[fire()]);
+        if s.mission.ended() {
+            won = true;
+            break;
+        }
+    }
+    assert!(!won, "one of two is not the goal");
+    assert_eq!(s.mission.destroyed, 1);
+    assert_eq!(
+        s.mission.goal_line().unwrap(),
+        "Destroy the priority targets 1/2"
+    );
+    let warden = s.priority_left().next().unwrap().id;
+    let i = s.enemy_index(warden).unwrap();
+    s.enemies[i].hp = 1;
+    s.enemies[i].pos = s.ships[0].pos + FxVec3::from_m(0, 0, -40);
+    let burst = NetInput {
+        buttons: INPUT_BURST,
+        ..Default::default()
+    };
+    s.step(&[burst]);
+    assert_eq!(s.mission.status, crate::MissionStatus::Success);
+    assert!(s
+        .events
+        .contains(&SpaceEvent::MissionEnded { success: true }));
+    assert_eq!(s.priority_left().count(), 0);
+}
+
+#[test]
+fn priority_targets_take_damage_instead_of_dying_in_one_hit() {
+    let mut s = empty(1);
+    let w = place_kind(&mut s, SpaceEnemyKind::Warden, FxVec3::from_m(0, 0, -30));
+    let burst = NetInput {
+        buttons: INPUT_BURST,
+        ..Default::default()
+    };
+    s.step(&[burst]);
+    let e = s.enemies[s.enemy_index(w).unwrap()];
+    assert_eq!(e.hp, WARDEN_HP - 300);
+    // Splash from trash next to it reaches it too, although it's not in the
+    // grid (big enemies are checked one by one).
+    let near = place(&mut s, e.pos + FxVec3::from_m(0, 0, 10));
+    let hp = s.enemies[s.enemy_index(w).unwrap()].hp;
+    s.missiles.push(Missile {
+        owner: 0,
+        target: near,
+        pos: e.pos + FxVec3::from_m(0, 0, 12),
+        vel: FxVec3::new(0, 0, -mps(190)),
+        life: 30,
+    });
+    s.step(&[NetInput::default()]);
+    assert!(s.enemy_index(near).is_none());
+    assert_eq!(s.enemies[s.enemy_index(w).unwrap()].hp, hp - SPLASH_DAMAGE);
+}
+
+#[test]
+fn the_full_mission_is_deterministic_and_replays_from_a_clone() {
+    let params = SpaceParams::mission(4, 11);
+    let (mut a, mut b) = (SpaceState::new(params), SpaceState::new(params));
+    let mut shots = 0;
+    for f in 0..600 {
+        let inputs = scripted(f, 4);
+        a.step(&inputs);
+        b.step(&inputs);
+        shots += a
+            .events
+            .iter()
+            .filter(|e| matches!(e, SpaceEvent::ShotFired { .. }))
+            .count();
+    }
+    assert_eq!(a.checksum(), b.checksum());
+    assert!(shots > 0, "Spitters spawned and fired");
+    assert!(a.enemies.iter().any(|e| e.kind == SpaceEnemyKind::Spitter));
+    let saved = a.clone();
+    for f in 600..900 {
+        a.step(&scripted(f, 4));
+    }
+    let mut r = saved;
+    for f in 600..900 {
+        r.step(&scripted(f, 4));
+    }
+    assert_eq!(a, r);
+}
+
+#[test]
+fn event_keys_tell_kinds_apart() {
+    let evs = [
+        SpaceEvent::Killed {
+            id: 3,
+            pos: FxVec3::ZERO,
+            by: None,
+        },
+        SpaceEvent::Recalled { id: 3 },
+        SpaceEvent::ShotFired {
+            enemy: 3,
+            pos: FxVec3::ZERO,
+            shots: 1,
+        },
+        SpaceEvent::ShipHit {
+            ship: 0,
+            damage: 1,
+            source: 3,
+        },
+        SpaceEvent::ShipHit {
+            ship: 0,
+            damage: 1,
+            source: 4,
+        },
+    ];
+    let mut keys: Vec<_> = evs.iter().map(|e| e.key()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), evs.len());
 }

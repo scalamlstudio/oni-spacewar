@@ -1,0 +1,60 @@
+== SyncTest: 2 sim-min, 4 players ==
+==== run report ====
+sim frames reached      : 7200 (2.0 min of simulated play at 60 Hz)
+wall time               : 2.9 s
+advances (incl. resim)  : 57544  resimulated: 50344  rollbacks: 7192
+max rollback depth      : 7 frames   max sim steps in one update: 8
+synctest mismatches     : 0
+p2p desyncs detected    : 0
+rendered frames         : 7200  avg fps 60.0
+frame time ms           : p50 16.67  p99 16.67  p99.9 16.67  worst5 [16.67@f181, 16.67@f182, 16.67@f183, 16.67@f184, 16.67@f185]
+frames > 16.7/20/33 ms  : 0 / 0 / 0
+ggrs update ms (sim+rb) : p50 0.342  p99 0.509  max 1.632
+======================
+SyncTest OK: 7200 frames, 0 mismatches
+== Negative control: --inject-desync must be detected ==
+[2m2026-12-27T11:53:29.687453Z[0m [33m WARN[0m [2mbevy_ggrs::schedule_systems[0m[2m:[0m Detected checksum mismatch during rollback on frame 132, mismatched frames: [129, 130]
+[2m2026-12-27T11:53:29.687509Z[0m [31mERROR[0m [2moni_spacewar::stats[0m[2m:[0m SYNCTEST MISMATCH at frame 132: [129, 130]
+==== run report ====
+sim frames reached      : 132 (0.0 min of simulated play at 60 Hz)
+wall time               : 0.1 s
+advances (incl. resim)  : 1000  resimulated: 868  rollbacks: 124
+max rollback depth      : 7 frames   max sim steps in one update: 8
+synctest mismatches     : 1
+p2p desyncs detected    : 0
+rendered frames         : 133  avg fps 0.0
+frame time ms           : p50 0.00  p99 0.00  p99.9 0.00  worst5 []
+frames > 16.7/20/33 ms  : 0 / 0 / 0
+ggrs update ms (sim+rb) : p50 0.000  p99 0.000  max 0.000
+======================
+Negative control OK: injected desync caught (1 mismatch event(s), exit 1)
+== SyncTest 3d: 2 sim-min, 4 players ==
+==== run report ====
+sim frames reached      : 7200 (2.0 min of simulated play at 60 Hz)
+wall time               : 9.4 s
+advances (incl. resim)  : 57544  resimulated: 50344  rollbacks: 7192
+max rollback depth      : 7 frames   max sim steps in one update: 8
+synctest mismatches     : 0
+p2p desyncs detected    : 0
+rendered frames         : 7200  avg fps 60.0
+frame time ms           : p50 16.67  p99 16.67  p99.9 16.67  worst5 [16.67@f181, 16.67@f182, 16.67@f183, 16.67@f184, 16.67@f185]
+frames > 16.7/20/33 ms  : 0 / 0 / 0
+ggrs update ms (sim+rb) : p50 1.249  p99 1.450  max 2.772
+======================
+SyncTest 3d OK: 7200 frames, 0 mismatches
+== Negative control 3d: --inject-desync must be detected ==
+[2m2026-12-27T11:53:39.235102Z[0m [33m WARN[0m [2mbevy_ggrs::schedule_systems[0m[2m:[0m Detected checksum mismatch during rollback on frame 132, mismatched frames: [129, 130]
+[2m2026-12-27T11:53:39.235132Z[0m [31mERROR[0m [2moni_spacewar::stats[0m[2m:[0m SYNCTEST MISMATCH at frame 132: [129, 130]
+==== run report ====
+sim frames reached      : 132 (0.0 min of simulated play at 60 Hz)
+wall time               : 0.1 s
+advances (incl. resim)  : 1000  resimulated: 868  rollbacks: 124
+max rollback depth      : 7 frames   max sim steps in one update: 8
+synctest mismatches     : 1
+p2p desyncs detected    : 0
+rendered frames         : 133  avg fps 0.0
+frame time ms           : p50 0.00  p99 0.00  p99.9 0.00  worst5 []
+frames > 16.7/20/33 ms  : 0 / 0 / 0
+ggrs update ms (sim+rb) : p50 0.000  p99 0.000  max 0.000
+======================
+Negative control 3d OK: injected desync caught (1 mismatch event(s), exit 1)

@@ -186,6 +186,9 @@ pub struct Settings {
 pub struct BattleFeedback {
     pub damage_numbers: bool,
     pub screen_shake: bool,
+    /// Missions fly the 3D battle (design/BATTLE_3D_PLAN.md M2, for
+    /// playtests until cutover); same as `--battle 3d`.
+    pub battle_3d: bool,
 }
 
 impl Default for BattleFeedback {
@@ -193,6 +196,7 @@ impl Default for BattleFeedback {
         Self {
             damage_numbers: true,
             screen_shake: true,
+            battle_3d: false,
         }
     }
 }
@@ -541,6 +545,7 @@ enum SettingsClick {
     OpenCodex,
     DamageNumbers,
     ScreenShake,
+    Battle3d,
     Mute,
     Volume(Channel, bool),
 }
@@ -631,6 +636,10 @@ fn settings_clicks(
             SettingsClick::ScreenShake => {
                 let b = &mut file.settings.battle;
                 b.screen_shake = !b.screen_shake;
+            }
+            SettingsClick::Battle3d => {
+                let b = &mut file.settings.battle;
+                b.battle_3d = !b.battle_3d;
             }
             SettingsClick::Mute => {
                 let a = &mut file.settings.audio;
@@ -826,6 +835,12 @@ fn battle_and_sound(p: &mut ChildSpawnerCommands, settings: &Settings) {
         "Screen shake",
         on_off(b.screen_shake),
         SettingsClick::ScreenShake,
+    );
+    toggle_row(
+        p,
+        "3D battle (playtest)",
+        on_off(b.battle_3d),
+        SettingsClick::Battle3d,
     );
     let a = &settings.audio;
     p.spawn(text("Sound", 18.0, TEXT));

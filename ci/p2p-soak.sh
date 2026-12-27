@@ -5,6 +5,7 @@
 #   ci/p2p-soak.sh                 4 peers, 5 min, 50 ms one-way (±5) + 2% loss
 #   PEERS=2 MINUTES=1 ci/p2p-soak.sh
 #   NEGATIVE=1 ci/p2p-soak.sh      peer 1 injects a desync: must be caught
+#   EXTRA="--battle 3d" ci/p2p-soak.sh   the 3D battle (sim::space) instead
 #
 # All peers run headless with bots on this machine and connect through a
 # signaling server started here. Passes when every peer reaches the frame
@@ -19,6 +20,7 @@ MINUTES=${MINUTES:-5}
 NEGATIVE=${NEGATIVE:-0}
 LOGS=${LOGS:-target/p2p-soak}
 NET=${NET:---delay-ms 50 --jitter-ms 5 --loss 0.02}
+EXTRA=${EXTRA:-}
 FRAMES=$(awk "BEGIN { print int($MINUTES * 3600) }")
 mkdir -p "$LOGS"
 
@@ -34,7 +36,7 @@ for i in $(seq 1 "$PEERS"); do
   [[ $NEGATIVE == 1 && $i == 1 ]] && extra=(--inject-desync)
   # shellcheck disable=SC2086
   "$BIN" p2p --headless --bot --players "$PEERS" --minutes "$MINUTES" \
-    $NET --room "$room" ${extra[@]+"${extra[@]}"} >"$LOGS/peer$i.log" 2>&1 &
+    $NET $EXTRA --room "$room" ${extra[@]+"${extra[@]}"} >"$LOGS/peer$i.log" 2>&1 &
   pids+=($!)
 done
 

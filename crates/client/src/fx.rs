@@ -49,7 +49,7 @@ impl Plugin for FxPlugin {
                     .chain(),
             )
             .add_systems(Last, |mut events: ResMut<BattleEvents>| {
-                events.fresh.clear()
+                events.clear_fresh()
             });
     }
 }
@@ -58,20 +58,60 @@ impl Plugin for FxPlugin {
 /// prediction, SyncTest's check distance) re-simulates far fewer.
 const SEEN_FRAMES: u32 = 240;
 
-/// The sim's events, each once, in the order they happened.
-#[derive(Resource, Default)]
-pub struct BattleEvents {
-    seen: HashSet<(u32, (u8, u32, u32))>,
-    fresh: Vec<(u32, SimEvent)>,
+/// An event that can be told apart from the others of its frame, so a
+/// re-simulated frame's copy is dropped.
+pub trait FxKey: Copy {
+    fn fx_key(&self) -> (u8, u32, u32);
 }
+
+impl FxKey for SimEvent {
+    fn fx_key(&self) -> (u8, u32, u32) {
+        self.key()
+    }
+}
+
+impl FxKey for sim::space::SpaceEvent {
+    fn fx_key(&self) -> (u8, u32, u32) {
+        self.key()
+    }
+}
+
+/// A sim's events, each once, in the order they happened: the 2D battle's
+/// [`BattleEvents`] and the 3D battle's [`SpaceEvents`].
+#[derive(Resource)]
+pub struct EventLog<E: FxKey + Send + Sync + 'static> {
+    seen: HashSet<(u32, (u8, u32, u32))>,
+    fresh: Vec<(u32, E)>,
+}
+
+impl<E: FxKey + Send + Sync + 'static> Default for EventLog<E> {
+    fn default() -> Self {
+        Self {
+            seen: HashSet::new(),
+            fresh: Vec::new(),
+        }
+    }
+}
+
+/// The 2D battle's events.
+pub type BattleEvents = EventLog<SimEvent>;
+/// The 3D battle's events.
+pub type SpaceEvents = EventLog<sim::space::SpaceEvent>;
 
 impl BattleEvents {
     /// Takes the events of the step that just ran (`world.frame` is then
     /// the step's number + 1), skipping any already recorded for that frame.
     pub fn record(&mut self, world: &SimState) {
-        let frame = world.frame;
-        for ev in &world.events {
-            if self.seen.insert((frame, ev.key())) {
+        self.record_frame(world.frame, &world.events);
+    }
+}
+
+impl<E: FxKey + Send + Sync + 'static> EventLog<E> {
+    /// Takes the events a step produced for `frame`, skipping any already
+    /// recorded for that frame.
+    pub fn record_frame(&mut self, frame: u32, events: &[E]) {
+        for ev in events {
+            if self.seen.insert((frame, ev.fx_key())) {
                 self.fresh.push((frame, *ev));
             }
         }
@@ -82,8 +122,13 @@ impl BattleEvents {
     }
 
     /// Events recorded since the last `Last` schedule, oldest first.
-    pub fn fresh(&self) -> impl Iterator<Item = &SimEvent> {
+    pub fn fresh(&self) -> impl Iterator<Item = &E> {
         self.fresh.iter().map(|(_, e)| e)
+    }
+
+    /// Empties `fresh` (in `Last`).
+    pub fn clear_fresh(&mut self) {
+        self.fresh.clear();
     }
 
     /// A new battle: frame numbers and entity IDs start over.

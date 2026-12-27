@@ -23,6 +23,9 @@ pub struct RunLimit {
 #[derive(Resource, Default, Debug)]
 pub struct Stats {
     pub started: Option<Instant>,
+    /// The 3D battle's mission at the last newest frame (status, kills,
+    /// ships down), for the report; empty for the 2D battle.
+    pub mission_line: String,
     // Simulation / rollback
     pub advances: u64,
     pub resimulated: u64,
@@ -69,7 +72,24 @@ pub fn track_sim_frame(world: Res<SimWorld>, mut stats: ResMut<Stats>) {
 
 /// [`track_sim_frame`] for the 3D battle.
 pub fn track_space_frame(world: Res<SpaceWorld>, mut stats: ResMut<Stats>) {
+    let newest = world.frame >= stats.max_frame;
     note_frame(&mut stats, world.frame);
+    if newest && (world.frame.is_multiple_of(60) || world.mission.ended()) {
+        let m = &world.mission;
+        let ended = if m.ended() {
+            format!(" at frame {}", m.end_frame)
+        } else {
+            String::new()
+        };
+        stats.mission_line = format!(
+            "\n3d mission              : {:?}{ended}  {}  kills {}  ships down {}/{}",
+            m.status,
+            m.goal_line().unwrap_or_default(),
+            world.kills,
+            world.ships.iter().filter(|s| s.down()).count(),
+            world.ships.len(),
+        );
+    }
 }
 
 fn note_frame(stats: &mut Stats, f: u32) {
@@ -244,7 +264,7 @@ impl Stats {
              rendered frames         : {}  avg fps {:.1}\n\
              frame time ms           : p50 {:.2}  p99 {:.2}  p99.9 {:.2}  worst5 [{}]\n\
              frames > 16.7/20/33 ms  : {} / {} / {}\n\
-             ggrs update ms (sim+rb) : p50 {:.3}  p99 {:.3}  max {:.3}{}\n\
+             ggrs update ms (sim+rb) : p50 {:.3}  p99 {:.3}  max {:.3}{}{}\n\
              ======================",
             self.max_frame,
             self.max_frame as f64 / 3600.0,
@@ -269,6 +289,7 @@ impl Stats {
             percentile(&gg, 0.99),
             gg.last().copied().unwrap_or(0.0),
             pacing.map_or(String::new(), Pacing::report),
+            self.mission_line,
         )
     }
 }
