@@ -15,7 +15,22 @@
 # freshly linked binary is slower on macOS (the OS scans it), so the first run
 # after a code change takes a few seconds more than a repeat run.
 # The longer checks moved out of this run are in ci/full-check.sh.
+#
+# Every step has a hard timeout (TAKOAI-177; ci/timeout.sh), so a hang fails
+# fast with "::error::timed out after N s" instead of holding the laptop:
+#   BUILD_TIMEOUT=3600  each build / clippy call (a cold Bevy build is long)
+#   FMT_TIMEOUT=60      cargo fmt --check
+#   TEST_TIMEOUT=600    cargo test (the first run after a relink is slow on
+#                       macOS: 352 s once in M5; warm ~8 s)
+#   GATE_TIMEOUT=300    the whole SyncTest step; each SyncTest run inside it
+#                       is capped at RUN_TIMEOUT=60 by ci/determinism-gate.sh
 set -euo pipefail
+source "$(dirname "$0")/timeout.sh"
+stay_awake "$@"  # the Mac must not idle-sleep mid-run (ci/timeout.sh)
+BUILD_TIMEOUT=${BUILD_TIMEOUT:-3600}
+FMT_TIMEOUT=${FMT_TIMEOUT:-60}
+TEST_TIMEOUT=${TEST_TIMEOUT:-600}
+GATE_TIMEOUT=${GATE_TIMEOUT:-300}
 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/Users/chenwei/.cache/oni-spacewar-target}
 [[ -d $(dirname "$CARGO_TARGET_DIR") ]] || export CARGO_TARGET_DIR=target
@@ -55,35 +70,36 @@ client_bin() {
 
 now() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
 report=()
+# step NAME TIMEOUT CMD...: one timed step with a hard time limit.
 step() {
-  local name=$1
-  shift
+  local name=$1 limit=$2
+  shift 2
   local t0
   t0=$(now)
-  echo "== $name"
-  "$@"
+  echo "== $name (timeout ${limit} s)"
+  with_timeout "$limit" "$@"
   report+=("$(printf '%-34s %5.1f s' "$name" "$(awk "BEGIN { print $(now) - $t0 }")")")
 }
 
 # --- build (not timed against the budget) ---------------------------------
 # clippy is a compile pass (it re-checks every changed crate), so it runs with
 # the build; warm, it takes under a second.
-has lint && cargo clippy --locked --workspace --all-targets -- -D warnings
+has lint && with_timeout "$BUILD_TIMEOUT" cargo clippy --locked --workspace --all-targets -- -D warnings
 if [[ ${#pkgs[@]} -gt 0 ]]; then
-  cargo test --locked "${pkgs[@]}" --all-targets --no-run
-  has client && cargo build --locked "${pkgs[@]}"
+  with_timeout "$BUILD_TIMEOUT" cargo test --locked "${pkgs[@]}" --all-targets --no-run
+  has client && with_timeout "$BUILD_TIMEOUT" cargo build --locked "${pkgs[@]}"
 fi
 
 t_start=$(now)
 if has lint; then
-  step "fmt" cargo fmt --all -- --check
+  step "fmt" "$FMT_TIMEOUT" cargo fmt --all -- --check
 fi
 if [[ ${#pkgs[@]} -gt 0 ]]; then
   # No doctests: the workspace has none, and rustdoc costs ~5 s to say so.
-  step "cargo test" cargo test --locked "${pkgs[@]}" --all-targets
+  step "cargo test" "$TEST_TIMEOUT" cargo test --locked "${pkgs[@]}" --all-targets
 fi
 if has client; then
-  step "3D SyncTest + negative control" env \
+  step "3D SyncTest + negative control" "$GATE_TIMEOUT" env \
     BIN="$(client_bin)" LOGS="$CARGO_TARGET_DIR/determinism" \
     BATTLES=3d MINUTES="$SYNC_MINUTES" NEG_MINUTES=0.1 ci/determinism-gate.sh
 fi

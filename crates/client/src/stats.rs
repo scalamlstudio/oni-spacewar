@@ -18,6 +18,11 @@ pub struct RunLimit {
     pub frames: u32,
     /// Frames ignored for frame-time stats (startup, shader compilation).
     pub warmup_frames: u32,
+    /// Fail the run after this many updates in a row without a new sim
+    /// frame (0 = never; SyncTest only, TAKOAI-177). bevy_ggrs only logs a
+    /// GGRS error that isn't a checksum mismatch, and the session stops
+    /// advancing, so without this a headless SyncTest would spin forever.
+    pub stall_updates: u32,
 }
 
 #[derive(Resource, Default, Debug)]
@@ -49,6 +54,26 @@ pub struct Stats {
     pub disconnected: bool,
     pub prediction_stalls: u64,
     pub finished: bool,
+    /// Set when the stall watchdog ended the run.
+    pub stalled: bool,
+    /// Stall watchdog: the newest frame at the last progress, and updates
+    /// since then.
+    progress_mark: u32,
+    idle_updates: u32,
+}
+
+impl Stats {
+    /// Called once per update: how many updates in a row the sim has not
+    /// reached a new frame.
+    pub fn idle_updates(&mut self) -> u32 {
+        if self.max_frame > self.progress_mark {
+            self.progress_mark = self.max_frame;
+            self.idle_updates = 0;
+        } else {
+            self.idle_updates += 1;
+        }
+        self.idle_updates
+    }
 }
 
 pub struct StatsPlugin;
@@ -197,6 +222,17 @@ fn check_finished(
         exit.write(AppExit::error());
         return;
     }
+    if limit.stall_updates > 0 && stats.idle_updates() >= limit.stall_updates {
+        stats.finished = true;
+        stats.stalled = true;
+        error!(
+            "SYNCTEST STALLED at frame {}: no new sim frame for {} updates (a GGRS error above?)",
+            stats.max_frame, limit.stall_updates
+        );
+        println!("{}", stats.report(pacing.as_deref()));
+        exit.write(AppExit::error());
+        return;
+    }
     if limit.frames == 0 {
         return;
     }
@@ -291,5 +327,24 @@ impl Stats {
             pacing.map_or(String::new(), Pacing::report),
             self.mission_line,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stall watchdog counts updates without a new frame and resets on
+    /// progress; a rollback (the frame going back) is not progress.
+    #[test]
+    fn idle_updates_reset_on_progress() {
+        let mut s = Stats::default();
+        assert_eq!(s.idle_updates(), 1);
+        s.max_frame = 5;
+        assert_eq!(s.idle_updates(), 0);
+        assert_eq!(s.idle_updates(), 1);
+        assert_eq!(s.idle_updates(), 2);
+        s.max_frame = 6;
+        assert_eq!(s.idle_updates(), 0);
     }
 }
