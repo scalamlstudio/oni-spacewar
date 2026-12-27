@@ -364,8 +364,8 @@ stays the default.
   automatic batching instances them (the prototype held ~240–320 fps at 500
   on the M2). Trash is unskinned; any motion is a rigid animation or a
   shader wobble.
-- **What Art delivers** (to be added to ART_GUIDELINES.md by Art when they
-  agree):
+- **What Art delivers** (agreed in TAKOAI-164; now in
+  design/ART_GUIDELINES.md § 3D models (battle)):
 
 | item | contract (proposed) |
 |---|---|

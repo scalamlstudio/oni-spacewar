@@ -88,7 +88,7 @@ crates/
     src/codex.rs        the Codex (from the Sample Analyzer station, or Settings): content browser built from `core.codex` (assets/source/core/codex.json) — category tabs, scrolling thumbnail grid, detail panel; stats read from the catalogue / sim tuning; `discovered` hook
     src/mission.rs      typed client mission config/result handoff into `sim::SimState`; reward rules (survives_failure)
     src/rollback.rs     SimWorld resource, rollback/checksum registration, GgrsSchedule (+ hands each step's events to fx::BattleEvents); SpaceWorld + SpaceRollbackPlugin for the 3D battle (events to fx::SpaceEvents)
-    src/space.rs        3D battle client (`--battle 3d`, M1–M3): mouse-look / keyboard / bot / `--autopilot` → NetInput with absolute aim, the autoplay pilot, the 3D view built while a SpaceWorld exists (models by content ID via `models`, Art's mech as the ship with its idle clip and per-player `primary` tint, shots, fissure, chase camera at the sim's virtual eye, gizmo crosshair + lock-cone ring + lock diamonds, end banners, FX from fx::SpaceEvents: Art's strips as camera-facing billboards, splash spheres, burst rings; `--shots` capture)
+    src/space.rs        3D battle client (`--battle 3d`, M1–M3): mouse-look / keyboard / bot / `--autopilot` → NetInput with absolute aim, the autoplay pilot, the 3D view built while a SpaceWorld exists (models by content ID via `models`, Art's mech as the ship with its clips driven from ship state (`next_ship_clip`: down / hit / dash / fire one-shots, else fly / idle, crossfaded) and per-player `primary` tint, shots, fissure, chase camera at the sim's virtual eye (`--chase M` moves it for captures, negative = front view), gizmo crosshair + lock-cone ring + lock diamonds, end banners, FX from fx::SpaceEvents: Art's strips as camera-facing billboards, splash spheres, burst rings; `--shots` capture from `--shots-from S`, `--hit-spheres` debug overlay, `--reckless` capture pilot that goes down)
     src/space_hud.rs    3D battle readability + HUD (M3, plan § 3): per-type priority markers (Hunter brackets, Warden double chevron), distance-sized off-screen pointers (trash capped to the nearest N by `(distance, id)`), always-on HP bars on screen and on pointers, fissure pointer, edge glow (24 sectors, 1/d² + wind-up boost; Settings picks glow vs arrows), goal line + hull / missile / burst / dash bars, damage numbers; every size and cap a named const
     src/models.rs       3D models by stable content ID (`core.battle.model.<name>`, plan § 6): shipped `.glb` loaded with Bevy's glTF loader as-is, else a placeholder primitive from the registry
     src/fx.rs           battle hit / kill feedback from sim events: EventLog<E> (dedupe by frame + key; BattleEvents for 2D, SpaceEvents for 3D), hit flash, Art's spark / burst / impact strips and the role death / Bloater explosion key poses, damage numbers, screen shake, render-only hit-stop, full-screen flash (Guardian phase change / death)
@@ -1266,7 +1266,13 @@ curve: tiers 1–5, an in-mission ramp, pack pulses and multiplayer scaling.
   shader is worth it. Settings › Battle › 3D off-screen trash picks
   nearest arrows + glow (default), glow only, or nearest arrows only. Models
   come from `models::Models` by ID; every unshipped ID falls back to the
-  prototype's primitive, so Art's models drop in with no code change. 3D
+  prototype's primitive, so Art's models drop in with no code change.
+  A model's clips named in `models::CLIP_NAMES` go into one animation
+  graph; the ship's clip is picked each frame from its sim state and this
+  frame's `SpaceEvent`s (`space::next_ship_clip`, TAKOAI-167) and played
+  through `AnimationTransitions` (0.15 s crossfade). Art's `mech.glb` is
+  centred on the hit sphere, so the ship's transform is the sim position
+  with no offset. 3D
   sound: `audio::SpaceAudioPlugin` maps `SpaceEvent`s to the existing
   effects (no mixing or positional audio yet). With the 3D battle on, the
   Command Console's mission line and the Pilot's briefing say "Destroy the

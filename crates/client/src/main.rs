@@ -95,13 +95,18 @@ usage:
                    [--ice URL]...   STUN/TURN servers (default: public Google STUN;
                                     `--ice none` = host candidates only, LAN)
                    TURN auth from env: ONI_ICE_USERNAME, ONI_ICE_CREDENTIAL
-  oni-spacewar synctest|p2p --battle 3d [--tier 1-5 | --enemies 300] [--shots DIR
-                [--shots-from S]] [--autopilot] [--no-goal]
+  oni-spacewar synctest|p2p --battle 3d [--tier 1-5 | --enemies 300] [--no-goal]
+                [--shots DIR [--shots-from S]] [--autopilot [--reckless]] [--chase M]
+                [--hit-spheres]
                 the 3D mission under rollback at density tier N (default 4,
                 scaled for --players) or a fixed count with no ramp;
-                --shots saves 10 s of frames from sim second S (default 5);
-                --no-goal: no priority targets, ends only when all ships are down;
-                --autopilot: local ships fly the autoplay pilot (implies --bot)
+                --no-goal: no priority targets, ends only when all ships are
+                down; --shots saves 10 s of frames from sim second S (default
+                5); --autopilot: local ships fly the autoplay pilot (implies
+                --bot); --reckless: the first one presses in, never bursts and
+                goes down (clip captures); --chase M: chase camera M metres
+                back (default 28, view only; negative: in front, looking back
+                at the ship); --hit-spheres: draw the ships' sim hit spheres
 common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-desync]
         [--kill-target N] [--mission elimination|guardian-hunt]
         [--battle 2d|3d] [--tier N]      3D: density tier 1-5
@@ -115,6 +120,11 @@ struct Args {
     /// `--autopilot` (3D SyncTest / p2p): local ships fly `space::autopilot`
     /// instead of the scripted pilot (captures that should last).
     autopilot: bool,
+    /// `--reckless` (with `--autopilot`): the first local ship presses in
+    /// and goes down (`space::reckless_autopilot`, clip captures).
+    reckless: bool,
+    /// `--shots-from`, `--chase`, `--hit-spheres` (3D view only).
+    view: space::ViewOptions,
     vsync: bool,
     /// Swapchain images the GPU may queue ahead (wgpu default 2).
     frame_latency: Option<u32>,
@@ -154,8 +164,6 @@ struct Args {
     /// `--tier N`: 3D density tier 1-5 (design/BATTLE_3D_PLAN.md § 4);
     /// overrides Settings › Battle › 3D density tier in the demo flow.
     tier: Option<u8>,
-    /// `--shots-from S`: 3D capture starts at sim second S.
-    shots_from: u32,
     /// `--no-goal` (3D SyncTest / p2p): no priority targets, so the
     /// mission only ends when every ship is down (soaks and tier SyncTests
     /// that must not end early).
@@ -190,6 +198,8 @@ fn parse_args() -> Args {
         headless: false,
         bot: false,
         autopilot: false,
+        reckless: false,
+        view: space::ViewOptions::default(),
         vsync: true,
         frame_latency: None,
         minutes: 0.0,
@@ -215,7 +225,6 @@ fn parse_args() -> Args {
         battle3d: false,
         enemies: None,
         tier: None,
-        shots_from: 5,
         no_goal: false,
         passive_last: false,
     };
@@ -236,6 +245,14 @@ fn parse_args() -> Args {
                 a.bot = true;
                 a.autopilot = true;
             }
+            "--reckless" => {
+                a.bot = true;
+                a.autopilot = true;
+                a.reckless = true;
+            }
+            "--shots-from" => a.view.shots_from = val(&flag, it),
+            "--chase" => a.view.chase = val(&flag, it),
+            "--hit-spheres" => a.view.hit_spheres = true,
             "--no-vsync" => a.vsync = false,
             "--frame-latency" => a.frame_latency = Some(val(&flag, it)),
             "--inject-desync" => a.inject_desync = true,
@@ -246,7 +263,6 @@ fn parse_args() -> Args {
             "--players" => a.players = val(&flag, it),
             "--enemies" => a.enemies = Some(val(&flag, it)),
             "--tier" => a.tier = Some(val(&flag, it)),
-            "--shots-from" => a.shots_from = val(&flag, it),
             "--no-goal" => a.no_goal = true,
             "--battle" => {
                 a.battle3d = match val::<String>(&flag, it).as_str() {
@@ -381,13 +397,13 @@ fn main() {
                 audio::BattleAudioPlugin,
                 space::SpaceViewPlugin {
                     shots: None,
-                    shots_from: 0,
+                    view: default(),
                 },
             ));
         } else if args.battle3d {
             app.add_plugins(space::SpaceViewPlugin {
                 shots: args.shots.clone(),
-                shots_from: args.shots_from,
+                view: args.view,
             });
             if let Some(dir) = &args.shots {
                 std::fs::create_dir_all(dir).expect("create --shots dir");
@@ -469,7 +485,10 @@ fn main() {
         }
         app.insert_resource(SpaceWorld(sim::space::SpaceState::new(params)))
             .init_resource::<space::LocalAim>()
-            .insert_resource(space::Autopilot(args.autopilot))
+            .insert_resource(space::Autopilot {
+                on: args.autopilot,
+                reckless: args.reckless,
+            })
             .add_plugins(SpaceRollbackPlugin)
             .add_systems(ReadInputs, space::read_space_inputs);
     } else {

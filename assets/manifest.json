@@ -6,7 +6,7 @@
       "id": "core",
       "version": "0.2.0",
       "gameplay_affecting": false,
-      "content_hash": "0831c5a417ad1afd6e6d734f38767c5805ad33583baeb57ed85196b649b12b05",
+      "content_hash": "d105c0921c74935374d51e01ce1588e4b626bf7922c5f89082fc0a1d4343bcac",
       "assets": [
         {
           "id": "core.audio.music.battle",
@@ -491,7 +491,7 @@
           "source": "source/core/battle/model/mech.glb",
           "processed": "packs/core/processed/battle/model/mech.glb",
           "compressed": "",
-          "hash": "d52245311e382e87f5013e49c88b5efbd1d565e1e0213e094836b5b5aa858495",
+          "hash": "24d5c7c7d5036c2c1d5f149f5009fdbd08d46f6e20d7891c2237410856c9f1ec",
           "gameplay_affecting": false
         },
         {

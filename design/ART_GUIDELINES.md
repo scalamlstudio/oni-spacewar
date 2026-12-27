@@ -115,3 +115,36 @@ step.
 - **Keep the source.** Commit the generated or painted sheet and its exact
   prompt next to it (`assets/authoring/`), together with the importer that
   turns it into runtime frames, so it can be redrawn and re-imported.
+
+## 3D models (battle)
+
+The glTF contract for 3D battle models (design/BATTLE_3D_PLAN.md § 6,
+agreed by Art in TAKOAI-164). The client imports each `.glb` byte for byte
+through the content pipeline as `core.battle.model.<name>` and changes
+nothing in it but the two transforms below; a model that breaks the
+contract goes back to Art (§ Who fixes art).
+
+| item | contract |
+|---|---|
+| format | glTF binary `.glb`, one model per file, Blender's stock exporter |
+| scale | 1 unit = 1 m; the model fits the sim's hit sphere within ±20% (table below) |
+| orientation | +Y up; the model's front faces glTF +Z (Blender's front, −Y, with the stock exporter); the client turns it half a turn to face its flight direction |
+| pivot | the centre of the hit sphere (not the feet), so position = sim position |
+| materials | the names `primary`, `secondary`, `accent`, `glow` (glow is emissive, for bloom); grayscale mechs: the client tints `primary` per player |
+| animation clip names | ship: `idle`, `fly`, `dash`, `fire`, `hit`, `down`; elites / roles: `idle`, `move`, `windup`, `attack`, `death`; trash: none required (rigid) |
+| budgets | trash ≤ 1.5 k triangles, unskinned, 1 material; roles and elites ≤ 8 k; Guardian ≤ 40 k; ship ≤ 30 k skinned |
+
+| model | hit radius | approx. size |
+|---|---:|---|
+| ship (mech) | ~1.5 m | ~3 m |
+| trash / Swarmer, shooter / Spitter | 1.3 m | ~2.6 m |
+| elite (any role) | 2.2 m | ~4.4 m |
+| Hunter | 3.5 m | ~7 m |
+| Warden (gold ring) | 8 m | ~16 m |
+| Guardian | to be set in M6 | ~30–40 m |
+
+How the client plays the ship clips (TAKOAI-167): `down` from hull 0 (held
+on its last pose); otherwise `hit` on damage, `dash` on a dash, `fire` on a
+missile batch or burst, each played once (a higher one in that order
+interrupts a lower one); then `fly` while moving and `idle` when still.
+Clips crossfade over 0.15 s. Clip timing and poses are played as authored.
