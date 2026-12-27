@@ -34,8 +34,8 @@ crates/
     src/trig.rs         integer sin/cos from a committed Q16 table (from the spike)
     src/rng.rs          SimRng, seeded xorshift64* (part of SimState)
     src/input.rs        NetInput: u16 buttons (WASD, fire, skills 1/2/3/4; 3D: up/down, dash, burst) + cursor (2D) + absolute aim yaw/pitch (3D), exchanged per tick
-    src/space/          the 3D battle sim (design/BATTLE_3D_PLAN.md, M1), beside the 2D one until cutover; see § 3D battle simulation
-      mod.rs              SpaceState (all rolled-back 3D state), step() phases, ships / Swarmer / missiles / burst / spawner, pick_batch targeting, scripted_inputs
+    src/space/          the 3D battle sim (design/BATTLE_3D_PLAN.md, M1–M2), beside the 2D one until cutover; see § 3D battle simulation
+      mod.rs              SpaceState (all rolled-back 3D state), step() phases, ships / Swarmer / Spitter / Hunter / Warden / missiles / enemy shots / burst / spawner, SpaceMission + goal, pick_batch targeting, scripted_inputs
       fx3.rs              FxVec3 (i32 sub-units, SUB_M = 1024 per metre), unit helpers (m, dm, mps, rate256), integer swept test
       trig3.rs            finer integer sin/cos: committed 4 096-entry Q16 quarter wave, 65 536 steps per turn
       grid.rs             uniform-grid broad phase (16 m cells), rebuilt every step, deterministic queries
@@ -86,10 +86,12 @@ crates/
     src/settings.rs     player settings (settings.json beside the save, not in it), the Settings screen and gear button, carrier floor / wall colour presets + contrast check, CarrierPalette (recoloured tile images)
     src/codex.rs        the Codex (from the Sample Analyzer station, or Settings): content browser built from `core.codex` (assets/source/core/codex.json) — category tabs, scrolling thumbnail grid, detail panel; stats read from the catalogue / sim tuning; `discovered` hook
     src/mission.rs      typed client mission config/result handoff into `sim::SimState`; reward rules (survives_failure)
-    src/rollback.rs     SimWorld resource, rollback/checksum registration, GgrsSchedule (+ hands each step's events to fx::BattleEvents); SpaceWorld + SpaceRollbackPlugin for the 3D battle
-    src/space.rs        3D battle client (`--battle 3d`, M1): mouse-look / keyboard / bot → NetInput with absolute aim, SpaceFxLog, placeholder 3D view (primitives, fissure, chase camera at the sim's virtual eye, gizmo crosshair + lock-cone ring + lock diamonds, HUD text, `--shots` capture)
-    src/fx.rs           battle hit / kill feedback from sim events: BattleEvents (dedupe by frame + key), hit flash, Art's spark / burst / impact strips and the role death / Bloater explosion key poses, damage numbers, screen shake, render-only hit-stop, full-screen flash (Guardian phase change / death)
-    src/audio.rs        placeholder CC0 battle sound: effects from sim events, looping battle music, volumes from settings
+    src/rollback.rs     SimWorld resource, rollback/checksum registration, GgrsSchedule (+ hands each step's events to fx::BattleEvents); SpaceWorld + SpaceRollbackPlugin for the 3D battle (events to fx::SpaceEvents)
+    src/space.rs        3D battle client (`--battle 3d`, M1–M3): mouse-look / keyboard / bot / `--autopilot` → NetInput with absolute aim, the autoplay pilot, the 3D view built while a SpaceWorld exists (models by content ID via `models`, Art's mech as the ship with its idle clip and per-player `primary` tint, shots, fissure, chase camera at the sim's virtual eye, gizmo crosshair + lock-cone ring + lock diamonds, end banners, FX from fx::SpaceEvents: Art's strips as camera-facing billboards, splash spheres, burst rings; `--shots` capture)
+    src/space_hud.rs    3D battle readability + HUD (M3, plan § 3): per-type priority markers (Hunter brackets, Warden double chevron), distance-sized off-screen pointers (trash capped to the nearest N by `(distance, id)`), always-on HP bars on screen and on pointers, fissure pointer, edge glow (24 sectors, 1/d² + wind-up boost; Settings picks glow vs arrows), goal line + hull / missile / burst / dash bars, damage numbers; every size and cap a named const
+    src/models.rs       3D models by stable content ID (`core.battle.model.<name>`, plan § 6): shipped `.glb` loaded with Bevy's glTF loader as-is, else a placeholder primitive from the registry
+    src/fx.rs           battle hit / kill feedback from sim events: EventLog<E> (dedupe by frame + key; BattleEvents for 2D, SpaceEvents for 3D), hit flash, Art's spark / burst / impact strips and the role death / Bloater explosion key poses, damage numbers, screen shake, render-only hit-stop, full-screen flash (Guardian phase change / death)
+    src/audio.rs        placeholder CC0 battle sound: effects from sim events (2D `SimEvent`s and, via SpaceAudioPlugin, 3D `SpaceEvent`s), looping battle music for either battle, volumes from settings
     src/input.rs        mouse + keyboard / bot → NetInput (ReadInputs)
     src/net.rs          matchbox ↔ ggrs socket adapter + latency/loss emulator (from the spike)
     src/stats.rs        rollback / frame-time / desync measurement + report (from the spike)
@@ -209,6 +211,16 @@ The target shipped formats are:
   Vorbis sound the same way (`audio/sfx/hit.ogg` -> `core.audio.sfx.hit`,
   kind `audio/ogg`; sources and licences in `audio/CREDITS.md`) plus the
   HUD text, and writes the zstd bundles and manifest. Images ship as PNG for now.
+  3D models (`.glb`, kind `model/gltf-binary`; `battle/model/mech.glb` ->
+  `core.battle.model.mech`) are copied and hashed but not zstd-bundled
+  (`compressed` is empty) until patching needs it (design/BATTLE_3D_PLAN.md
+  § 6). The client loads them with Bevy's glTF loader from the manifest's
+  processed path; the asset server's root is set to the working
+  directory's `assets/`, the same one `ContentImages` reads. Art's files
+  are imported byte for byte (`cp` from `design/art/...`, checked by
+  `models::tests::the_mech_ships_as_is`); the only transform the client
+  applies is the § 6 contract's half turn from glTF +Z front to the sim's
+  -Z forward, plus the per-player tint of the `primary` material.
 
 Run the current pipeline after editing pack source files:
 
@@ -1117,29 +1129,59 @@ follow:
   derived from velocity in the client and never stored. No `HashMap` in the
   sim, no floats, no wall clock (the benchmark binary times from outside).
 
-### 3D battle simulation (`sim::space`, M1)
+### 3D battle simulation (`sim::space`, M1–M2)
 
 The 3D battle (design/BATTLE_3D_PLAN.md, approved 2026-12-27) is rebuilt in
 `sim::space` beside the 2D sim, which is **frozen** (bug fixes only, decision
-11) and stays the default until cutover (M10). M1 is the sim core: ship flight,
-one enemy (Swarmer = the prototype's trash), missile batches with splash, the
-radial burst, the spawner at a fixed count, under SyncTest.
+11) and stays the default until cutover (M10). M1 (TAKOAI-153) is the sim
+core: ship flight, the Swarmer, missile batches with splash, the radial burst,
+the spawner at a fixed count. M2 (TAKOAI-156) makes it a playable mission:
+shooters and enemy shots, ship down / mission fail, the first goal, and the
+Carrier loop.
 
 - **State.** `SpaceState` holds everything gameplay reads: `params`
-  (players, seed, alive count), `frame`, `rng: SimRng`, `ships` (by handle),
-  `enemies` (ascending ID: one counter, `retain` keeps order), `missiles`
-  (launch order; target = enemy **ID**, binary-searched), `fissures`, totals,
-  and the last step's `events`. `Scratch` (grid, inbound counts, query
+  (players, seed, alive count, Spitter share, priority targets), `frame`,
+  `rng: SimRng`, `ships` (by handle), `enemies` (ascending ID: one counter,
+  `retain` keeps order), `missiles` (launch order; target = enemy **ID**,
+  binary-searched), enemy `shots` (ascending ID), `fissures`, totals, the
+  `mission` (goal, priority targets destroyed, status, end frame) and the
+  last step's `events`. `Scratch` (grid, inbound counts, query
   buffers) is derived each step: it clones empty and is ignored by `Hash` /
   `PartialEq`, so it is never rolled back or checksummed.
 - **Step phases.** ships (absolute aim from input, WASD + up/down relative to
-  the aim, dash edge-triggered, soft boundary) → enemies (nearest living ship,
-  ties to the lower handle; steer with the prototype's integer `lerp`; ram =
-  contact damage + the Swarmer dies; farther than `RECYCLE_RANGE` from every
-  ship = recalled to a fissure) → grid rebuild → weapons per ship in handle
-  order (burst sphere, then the missile batch) → missiles (home, swept hit
-  test, then every impact of the tick applied in (missile order, enemy index)
-  order: direct damage + splash) → drop the dead → spawner.
+  the aim, dash edge-triggered, soft boundary; a down ship drifts to a stop)
+  → enemies (nearest living ship, ties to the lower handle; steer by role
+  with the prototype's integer `lerp`; ram = contact damage + trash dies,
+  priority targets do touch damage per tick; farther than `RECYCLE_RANGE`
+  from every ship = recalled to a fissure; then the role's gun) → enemy shots
+  (straight, swept test against every living ship in (shot ID, handle) order;
+  dash i-frames ignore the damage) → grid rebuild → weapons per ship in
+  handle order (burst sphere, then the missile batch) → missiles (home, swept
+  hit test, then every impact of the tick applied in (missile order, enemy
+  index) order: direct damage + splash) → drop the dead → spawner → mission
+  end. Once the mission has ended the world is frozen and only `frame`
+  advances (the 2D rule).
+- **Roster (M2).** `Swarmer` (trash: rushes, rams, one hit), `Spitter` (the
+  prototype's shooter: holds 75 m and orbits, a 45 m/s shot every 3–5 s
+  inside 170 m, one hit), and two **placeholder priority targets** ported
+  from the prototype until M5 gives them real roles (plan § 8 Q6): `Hunter`
+  (fast, orbits at 60 m, bursts of 4 leading shots) and `Warden` (the gold
+  ring: holds the line 130 m from the ship toward the fissure, a 24-pellet
+  spread). Priority targets take damage instead of dying in one hit (Hunter
+  80 HP, Warden 450 HP in prototype units) and don't count against the
+  spawner's `alive`.
+- **Down / fail / goal (plan § 8 Q4, Q8).** `SpaceShip::down()` is hull ≤ 0,
+  for the rest of the mission: no flight, no weapons, not chased or targeted.
+  The mission fails when every ship is down. The goal is `SpaceGoal::
+  DestroyPriority { total }` ("Destroy the priority targets N"): the targets
+  wait at the fissure from frame 0 (Hunter, Warden, Hunter, ...) and the
+  mission succeeds when all are destroyed (success wins a same-tick tie).
+  `SpaceParams::mission(players, seed)` is the default first mission: 300
+  trash, 23% Spitters, 2 priority targets; `priority_targets: 0` is a
+  sandbox with no win (tests).
+- **Events.** `SpaceEvent::key()` identifies an event within its frame
+  (`(kind, id, id)`, like `SimEvent::key`), so the client's `fx::EventLog`
+  dedupes re-simulated frames for both battles.
 - **Targeting.** The lock cone (20°, 420 m) is measured from a **virtual
   eye** `CAM_BACK` behind / `CAM_UP` above the ship along its aim, the chase
   camera's offset, so the sim never reads the camera. `pick_batch` is the
@@ -1150,20 +1192,51 @@ radial burst, the spawner at a fixed count, under SyncTest.
   launched.
 - **Broad phase.** `grid::Grid` is `(cell key, enemy index)` pairs sorted as
   a total order; a query scans the covering cells and returns indices sorted
-  ascending. Splash and burst use it; nearest-ship and the lock cone scan
-  linearly (≤ 4 ships; the cone only on firing ticks).
-- **M1 defaults (reversible).** Ships never go down (`SpaceShip::down()` is
-  `false`, hull floors at 0, the prototype's behaviour); M2 adds the 2D down /
-  fail rule. One fissure 450 m ahead; enemy count fixed by `--enemies`
-  (default 300); hit points are tenths of the prototype's.
-- **Client.** `--battle 3d` (synctest / p2p, or alone = a one-player local
-  SyncTest with a window) registers `SpaceWorld` + `SpaceRollbackPlugin`
-  instead of the 2D pair, reads input with `space::read_space_inputs` and
-  draws with `space::SpaceViewPlugin`. The local camera, crosshair and ship
-  rotation use the local undelayed aim (plan § 1.7).
+  ascending. Splash and burst use it for grid-sized enemies (radius ≤
+  `GRID_RADIUS`, the Swarmer's); the few big ones (priority targets) are
+  listed per step in `Scratch::big` and tested one by one after the grid
+  candidates, so a Warden's 8 m radius doesn't widen every splash query.
+  Nearest-ship, enemy shots and the lock cone scan linearly (≤ 4 ships; the
+  cone only on firing ticks).
+- **Defaults (reversible).** One fissure 450 m ahead; trash count fixed by
+  `--enemies` (default 300) until M4's density curve; hit points are tenths
+  of the prototype's; the priority targets don't respawn.
+- **Client.** In the demo flow, `--battle 3d` or Settings › Battle › 3D
+  battle (playtest) makes `flow::enter_battle` insert a `SpaceWorld` built by
+  `mission::launch_space` from the same `MissionConfig` (one ship per
+  loadout, the seed) instead of a `SimWorld`; `flow::step_demo_space` steps
+  it at 60 Hz with the local input (or `space::autopilot` under
+  `--autoplay`, `--passive-last` to fail the last mission) and moves to the
+  Result `RESULT_DELAY` frames after the end, with
+  `mission::result_from_space` (goal line, success bonus only: 3D loot is
+  M7). Under synctest / p2p `--battle 3d` registers `SpaceWorld` +
+  `SpaceRollbackPlugin` instead of the 2D pair and reads input with
+  `space::read_space_inputs`. Either way `space::SpaceViewPlugin` draws it:
+  it builds its scene (a `Camera3d` that is also the UI camera, lights,
+  fissures, HUD) the first frame a `SpaceWorld` exists, switches the 2D
+  camera off, and tears it all down (2D camera back on, cursor freed) once
+  the world is removed. The local camera, crosshair and ship rotation use
+  the local undelayed aim (plan § 1.7); mouse look pauses with the pause
+  menu. The run report adds a `3d mission` line (status, goal, kills, ships
+  down).
+- **Readability, HUD, models (M3).** `space_hud` draws the plan § 3 layer
+  from the sim's state, never writing it: markers and pointers are gizmos on
+  a plane just in front of the camera (screen "height units"), so they keep
+  their size at any distance. Edge glow is drawn as layered wide gizmo lines
+  per sector (`GlowGizmos`), not a UI material: a cheap stand-in until a
+  shader is worth it. Settings › Battle › 3D off-screen trash picks
+  nearest arrows + glow (default), glow only, or nearest arrows only. Models
+  come from `models::Models` by ID; every unshipped ID falls back to the
+  prototype's primitive, so Art's models drop in with no code change. 3D
+  sound: `audio::SpaceAudioPlugin` maps `SpaceEvent`s to the existing
+  effects (no mixing or positional audio yet). With the 3D battle on, the
+  Command Console's mission line and the Pilot's briefing say "Destroy the
+  priority targets" (every 3D mission has that goal until M6).
 - **Benchmark.** `cargo run --release -p oni-sim --bin space_bench` prints
   p50 / p99 / max step time at 100 / 300 / 500 enemies × 1 / 4 players with
-  scripted pilots holding fire into the front; `ci/full-check.sh` runs it
+  scripted pilots holding fire into the front, the M2 mission's Spitters and
+  both priority targets shooting (ships and priority targets made unkillable
+  in the benchmark so the mission never ends); `ci/full-check.sh` runs it
   with `--gate` (fails if the 500 × 4 p99 is over 1 ms). Re-run it in every
   milestone that adds sim work.
 
@@ -1231,7 +1304,8 @@ signaling server can't be reached.
 machine: 4 peers, 5 minutes, 50 ms ± 5 one-way and 2% loss by default (`PEERS`,
 `MINUTES`, `NET` override). It passes when every peer reaches the frame limit
 with 0 desyncs. `NEGATIVE=1` makes peer 1 inject a desync and passes only if
-every peer catches it. It takes real time, so CI doesn't run it.
+every peer catches it. `EXTRA="--battle 3d"` soaks the 3D battle instead.
+It takes real time, so CI doesn't run it.
 
 ### Frame pacing
 

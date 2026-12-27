@@ -9,10 +9,11 @@
 //! gameplay is the Elimination mission in `sim`; synctest / p2p runs give the
 //! players alternating Kite / Bulwark loadouts so both ships are exercised.
 //!
-//! `--battle 3d` runs the 3D battle's sim core (`sim::space`,
-//! design/BATTLE_3D_PLAN.md M1) instead: under synctest / p2p, or on its own
-//! as a one-player local session with a placeholder 3D view. The 2D battle
-//! is frozen (bug fixes only) and stays the default until cutover (M10).
+//! `--battle 3d` (or Settings › Battle › 3D battle) flies the 3D battle
+//! (`sim::space`, design/BATTLE_3D_PLAN.md M2) instead: in the demo flow
+//! (Command Console → Loading → 3D battle → Result → Carrier), or under
+//! synctest / p2p. The 2D battle is frozen (bug fixes only) and stays the
+//! default until cutover (M10).
 
 mod art;
 mod audio;
@@ -24,6 +25,7 @@ mod input;
 mod layout;
 mod loading;
 mod mission;
+mod models;
 mod modules;
 mod net;
 mod pacing;
@@ -33,6 +35,7 @@ mod save;
 mod settings;
 mod sky;
 mod space;
+mod space_hud;
 mod stats;
 mod tips;
 mod workshop;
@@ -64,13 +67,27 @@ use stats::{RunLimit, Stats, StatsPlugin};
 /// `render::BATTLE_ZOOM` (checked by a test).
 pub const DEFAULT_WINDOW: UVec2 = UVec2::new(1000, 580);
 
+/// Bevy's asset server reads the same `assets/` directory as
+/// [`art::ContentImages`] (the working directory's), not the crate's, so a
+/// model's manifest path loads whatever `cargo run` sets
+/// `CARGO_MANIFEST_DIR` to.
+fn asset_plugin() -> AssetPlugin {
+    let root = std::env::current_dir().unwrap_or_default().join("assets");
+    AssetPlugin {
+        file_path: root.to_string_lossy().into_owned(),
+        ..default()
+    }
+}
+
 const USAGE: &str = "\
 usage:
   oni-spacewar [--autoplay [--ship kite|bulwark] [--missions N] [--continue] [--abandon]
                 [--shots DIR [--clip]] [--mission elimination|guardian-hunt]]
-                [--kill-target N]
+                [--kill-target N] [--battle 3d [--passive-last]]
                 Eliminations end at 10 kills for now (KILL_TARGET_FIXED);
-                --kill-target N (1-50) overrides it
+                --kill-target N (1-50) overrides it. --battle 3d flies the 3D
+                battle; --passive-last: the autoplay's last 3D mission holds
+                fire so it fails (failure capture)
   oni-spacewar synctest [--minutes M] [--check-distance D] [--headless] [--bot]
   oni-spacewar p2p [--room ws://127.0.0.1:3536/oni?next=2]
                    [--delay-ms 50] [--jitter-ms 0] [--loss 0.0] [--input-delay 2]
@@ -78,8 +95,9 @@ usage:
                    [--ice URL]...   STUN/TURN servers (default: public Google STUN;
                                     `--ice none` = host candidates only, LAN)
                    TURN auth from env: ONI_ICE_USERNAME, ONI_ICE_CREDENTIAL
-  oni-spacewar --battle 3d [--enemies 300] [--bot] [--shots DIR]
-                3D battle (M1 sim core) as a local one-player session
+  oni-spacewar synctest|p2p --battle 3d [--enemies 300] [--shots DIR] [--autopilot]
+                the 3D mission under rollback; --shots saves 10 s of frames;
+                --autopilot: local ships fly the autoplay pilot (implies --bot)
 common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-desync]
         [--kill-target N] [--mission elimination|guardian-hunt]
         [--battle 2d|3d] [--enemies N]   3D: enemies the spawner holds (1-500)";
@@ -89,6 +107,9 @@ struct Args {
     mode: String,
     headless: bool,
     bot: bool,
+    /// `--autopilot` (3D SyncTest / p2p): local ships fly `space::autopilot`
+    /// instead of the scripted pilot (captures that should last).
+    autopilot: bool,
     vsync: bool,
     /// Swapchain images the GPU may queue ahead (wgpu default 2).
     frame_latency: Option<u32>,
@@ -124,6 +145,8 @@ struct Args {
     battle3d: bool,
     /// `--enemies N`: 3D enemies the spawner keeps alive.
     enemies: u32,
+    /// `--passive-last`: the autoplay's last 3D mission holds fire.
+    passive_last: bool,
 }
 
 impl Args {
@@ -151,6 +174,7 @@ fn parse_args() -> Args {
         mode,
         headless: false,
         bot: false,
+        autopilot: false,
         vsync: true,
         frame_latency: None,
         minutes: 0.0,
@@ -175,8 +199,8 @@ fn parse_args() -> Args {
         mission: sim::MissionKind::Elimination,
         battle3d: false,
         enemies: sim::space::DEFAULT_ALIVE,
+        passive_last: false,
     };
-    let mut players_given = false;
 
     fn val<T: std::str::FromStr>(name: &str, it: &mut dyn Iterator<Item = String>) -> T {
         let raw = it
@@ -190,6 +214,10 @@ fn parse_args() -> Args {
         match flag.as_str() {
             "--headless" => a.headless = true,
             "--bot" => a.bot = true,
+            "--autopilot" => {
+                a.bot = true;
+                a.autopilot = true;
+            }
             "--no-vsync" => a.vsync = false,
             "--frame-latency" => a.frame_latency = Some(val(&flag, it)),
             "--inject-desync" => a.inject_desync = true,
@@ -197,10 +225,7 @@ fn parse_args() -> Args {
             "--seed" => a.seed = val(&flag, it),
             "--check-distance" => a.check_distance = val(&flag, it),
             "--room" => a.room = val(&flag, it),
-            "--players" => {
-                a.players = val(&flag, it);
-                players_given = true;
-            }
+            "--players" => a.players = val(&flag, it),
             "--enemies" => a.enemies = val(&flag, it),
             "--battle" => {
                 a.battle3d = match val::<String>(&flag, it).as_str() {
@@ -222,6 +247,7 @@ fn parse_args() -> Args {
             "--continue" => a.resume = true,
             "--abandon" => a.abandon = true,
             "--clip" => a.clip = true,
+            "--passive-last" => a.passive_last = true,
             "--shots" => a.shots = Some(val(&flag, it)),
             "--kill-target" => a.kill_target = Some(val(&flag, it)),
             "--mission" => {
@@ -247,15 +273,6 @@ fn parse_args() -> Args {
     }
     if !(1..=500).contains(&a.enemies) {
         usage_exit("--enemies must be 1..=500\n");
-    }
-    // The 3D battle has no Carrier flow yet (M2): with no mode it is a local
-    // one-player session, run as a SyncTest so it goes through rollback.
-    if a.battle3d && a.mode == "demo" {
-        a.mode = "synctest".into();
-        if !players_given {
-            a.players = 1;
-        }
-        a.check_distance = 2;
     }
     if a.room.is_empty() {
         a.room = format!("ws://127.0.0.1:3536/oni?next={}", a.players);
@@ -302,7 +319,7 @@ fn main() {
             )));
         }
     } else {
-        app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        app.add_plugins(DefaultPlugins.set(asset_plugin()).set(WindowPlugin {
             primary_window: Some(Window {
                 title: format!("Oni Spacewar — {}", args.mode),
                 resolution: WindowResolution::new(DEFAULT_WINDOW.x, DEFAULT_WINDOW.y),
@@ -313,8 +330,9 @@ fn main() {
                 },
                 desired_maximum_frame_latency: args.frame_latency.and_then(std::num::NonZero::new),
                 // macOS presents no frames for a fully covered window, so
-                // autoplay screenshots would be black: keep it on top.
-                window_level: if args.autoplay {
+                // autoplay and `--shots` screenshots would be black: keep
+                // it on top.
+                window_level: if args.autoplay || args.shots.is_some() {
                     WindowLevel::AlwaysOnTop
                 } else {
                     WindowLevel::Normal
@@ -325,12 +343,22 @@ fn main() {
         }))
         // Keep simulating when the window is in the background (two windows side by side).
         .insert_resource(WinitSettings::continuous());
-        if args.battle3d {
+        if args.mode == "demo" {
+            // The 2D scenes and battle, plus the 3D battle's view, which
+            // stays idle until a 3D mission inserts its world.
+            app.add_plugins((
+                render::RenderPlugin,
+                fx::FxPlugin,
+                audio::BattleAudioPlugin,
+                space::SpaceViewPlugin { shots: None },
+            ));
+        } else if args.battle3d {
             app.add_plugins(space::SpaceViewPlugin {
                 shots: args.shots.clone(),
             });
             if let Some(dir) = &args.shots {
                 std::fs::create_dir_all(dir).expect("create --shots dir");
+                app.add_systems(Update, bring_window_to_front);
             }
         } else {
             app.add_plugins((render::RenderPlugin, fx::FxPlugin, audio::BattleAudioPlugin));
@@ -361,7 +389,9 @@ fn main() {
                 settings::SettingsPlugin,
                 codex::CodexPlugin,
             ))
-            .insert_resource(flow::KillTarget(args.kill_target()));
+            .insert_resource(flow::KillTarget(args.kill_target()))
+            .insert_resource(flow::Battle3d(args.battle3d))
+            .insert_resource(KeyboardPlayer(!args.autoplay));
         if args.autoplay {
             if let Some(dir) = &args.shots {
                 std::fs::create_dir_all(dir).expect("create --shots dir");
@@ -375,6 +405,7 @@ fn main() {
                 resume: args.resume,
                 abandon: args.abandon,
                 clip: args.clip,
+                passive_last: args.passive_last,
                 ..Default::default()
             });
         }
@@ -389,12 +420,12 @@ fn main() {
     if args.battle3d {
         app.insert_resource(SpaceWorld(sim::space::SpaceState::new(
             sim::space::SpaceParams {
-                num_players: args.players,
-                seed: args.seed,
                 alive: args.enemies,
+                ..sim::space::SpaceParams::mission(args.players, args.seed)
             },
         )))
         .init_resource::<space::LocalAim>()
+        .insert_resource(space::Autopilot(args.autopilot))
         .add_plugins(SpaceRollbackPlugin)
         .add_systems(ReadInputs, space::read_space_inputs);
     } else {

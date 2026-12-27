@@ -1,5 +1,6 @@
 //! The 3D space battle's deterministic simulation (design/BATTLE_3D_PLAN.md,
-//! milestone M1). Lives beside the 2D [`crate::SimState`] until cutover (M10).
+//! milestones M1 and M2). Lives beside the 2D [`crate::SimState`] until
+//! cutover (M10).
 //!
 //! Same rules as the rest of the crate: fixed 60 Hz ticks driven only by
 //! [`NetInput`]s, integer maths ([`fx3`], [`trig3`]), all state in plain
@@ -14,10 +15,13 @@
 //! prototype's HP.
 //!
 //! Step phases, in order: ships (aim, flight, dash, boundary) → enemies
-//! (steer toward the nearest ship, contact, recycle) → grid → weapons per
-//! ship in handle order (burst, then missile batch) → missiles (home, swept
-//! hit, then impacts + splash applied in (impact order, enemy index) order)
-//! → remove the dead → spawner.
+//! (steer toward the nearest living ship by role, contact, recycle, fire)
+//! → enemy shots (move, swept hit on ships) → grid → weapons per ship in
+//! handle order (burst, then missile batch) → missiles (home, swept hit,
+//! then impacts + splash applied in (impact order, enemy index) order) →
+//! remove the dead → spawner → mission end. Once the mission has ended
+//! (goal met, or every ship down) the world is frozen and only `frame`
+//! advances, like the 2D sim.
 
 pub mod fx3;
 pub mod grid;
@@ -108,18 +112,134 @@ pub const SWARMER_HP: i32 = 10;
 /// ship (so a swarm surrounds instead of queueing); inside it, the ship.
 pub const SWARMER_SPREAD_RANGE: i32 = m(35);
 pub const SWARMER_OFFSET: (i32, i32) = (m(5), m(30));
-/// Hull lost when a Swarmer rams a ship (prototype 4 HP); it dies doing it.
+/// Hull lost when a Swarmer or Spitter rams a ship (prototype 4 HP); it
+/// dies doing it.
 pub const CONTACT_DAMAGE: i32 = 40;
-/// Default enemy count the spawner holds (M1: fixed; M4 adds the density curve).
+/// Hull lost per tick while touching a priority target (prototype 10 HP/s,
+/// here 12/s).
+pub const TOUCH_DAMAGE: i32 = 2;
+/// Default enemy count the spawner holds (M1: fixed; M4 adds the density
+/// curve). Priority targets don't count against it.
 pub const DEFAULT_ALIVE: u32 = 300;
+/// Share of spawns (percent) that are Spitters (prototype: ~23% shooters).
+pub const DEFAULT_SHOOTER_PCT: u8 = 23;
+/// Priority targets of the first 3D goal (plan § 8 Q4: N is 1–2 from the
+/// density tier, which arrives in M4; until then 2, the prototype's pair).
+pub const DEFAULT_PRIORITY_TARGETS: u8 = 2;
+
+/// Spitter (the prototype's shooter): one-hit, holds `SPITTER_HOLD` and
+/// orbits, fires slow single shots.
+pub const SPITTER_SPEED: i32 = mps(38);
+pub const SPITTER_TURN: i32 = fx3::rate256(14);
+pub const SPITTER_HOLD: i32 = m(75);
+pub const SPITTER_RANGE: i32 = m(170);
+pub const SPITTER_SHOT_SPEED: i32 = mps(45);
+pub const SPITTER_SHOT_DAMAGE: i32 = 20;
+/// Ticks between Spitter shots, rolled per shot (prototype 3–5 s).
+pub const SPITTER_COOLDOWN: (i32, i32) = (3 * TICKS, 5 * TICKS);
+/// Hunter (prototype priority target, placeholder until M5): fast, holds
+/// 60 m and orbits, fires bursts of leading shots.
+pub const HUNTER_SPEED: i32 = mps(75);
+pub const HUNTER_TURN: i32 = fx3::rate256(25);
+pub const HUNTER_HOLD: i32 = m(60);
+pub const HUNTER_RADIUS: i32 = dm(35);
+pub const HUNTER_HP: i32 = 800;
+pub const HUNTER_RANGE: i32 = m(250);
+pub const HUNTER_SHOT_SPEED: i32 = mps(110);
+pub const HUNTER_SHOT_DAMAGE: i32 = 60;
+pub const HUNTER_BURST: u8 = 4;
+pub const HUNTER_BURST_GAP: u16 = 7;
+pub const HUNTER_COOLDOWN: u16 = 132;
+/// Warden (the prototype's gold ring, placeholder until M5): slow, holds the
+/// line between the fissure and the ship, fires a shotgun spread.
+pub const WARDEN_SPEED: i32 = mps(20);
+pub const WARDEN_TURN: i32 = fx3::rate256(10);
+pub const WARDEN_RADIUS: i32 = m(8);
+pub const WARDEN_HP: i32 = 4500;
+/// How far in front of the ship (toward the fissure) the Warden holds.
+pub const WARDEN_LINE: i32 = m(130);
+pub const WARDEN_RANGE: i32 = m(300);
+pub const WARDEN_SHOT_SPEED: i32 = mps(55);
+pub const WARDEN_SHOT_DAMAGE: i32 = 50;
+pub const WARDEN_PELLETS: usize = 24;
+/// Pellet scatter: a random offset of this length (/1024) added to the aim.
+pub const WARDEN_SPREAD: i32 = 358;
+pub const WARDEN_COOLDOWN: u16 = 192;
+/// Enemy shots live this long and hit a ship within this distance.
+pub const SHOT_LIFE: u16 = (6 * TICKS) as u16;
+pub const SHOT_HIT_RADIUS: i32 = dm(16);
+/// First shot of a new shooter, rolled (prototype 1–4 s).
+pub const FIRST_SHOT: (i32, i32) = (TICKS, 4 * TICKS);
 
 /// Match setup, identical on every peer.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SpaceParams {
     pub num_players: usize,
     pub seed: u64,
-    /// Enemies the spawner keeps alive (fixed count in M1).
+    /// Trash the spawner keeps alive (fixed count until M4's density curve).
     pub alive: u32,
+    /// Percent of spawns that are Spitters.
+    pub shooter_pct: u8,
+    /// The goal: destroy this many priority targets. 0 = no goal (a
+    /// sandbox that only ends when every ship is down).
+    pub priority_targets: u8,
+}
+
+impl SpaceParams {
+    /// The default first mission (plan M2): `DEFAULT_ALIVE` trash with
+    /// `DEFAULT_SHOOTER_PCT` Spitters, goal "destroy the priority targets
+    /// (`DEFAULT_PRIORITY_TARGETS`)".
+    pub fn mission(num_players: usize, seed: u64) -> Self {
+        Self {
+            num_players,
+            seed,
+            alive: DEFAULT_ALIVE,
+            shooter_pct: DEFAULT_SHOOTER_PCT,
+            priority_targets: DEFAULT_PRIORITY_TARGETS,
+        }
+    }
+}
+
+/// What wins the mission (plan § 2 "Mission types", § 8 Q4).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SpaceGoal {
+    /// No win condition (tests, sandbox runs).
+    None,
+    /// "Destroy the priority targets (N)".
+    DestroyPriority { total: u8 },
+}
+
+impl SpaceGoal {
+    /// The HUD / Result line, e.g. "Destroy the priority targets 1/2".
+    pub fn describe(self, done: u8) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::DestroyPriority { total } => {
+                Some(format!("Destroy the priority targets {done}/{total}"))
+            }
+        }
+    }
+}
+
+/// The 3D mission's progress, rolled back with the rest of the state.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SpaceMission {
+    pub goal: SpaceGoal,
+    /// Priority targets destroyed so far.
+    pub destroyed: u8,
+    pub status: crate::MissionStatus,
+    /// Frame the mission ended (meaningful once `status` isn't `InProgress`).
+    pub end_frame: u32,
+}
+
+impl SpaceMission {
+    pub fn ended(&self) -> bool {
+        self.status != crate::MissionStatus::InProgress
+    }
+    /// The goal line for the HUD and Result.
+    pub fn goal_line(&self) -> Option<String> {
+        self.goal.describe(self.destroyed)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -146,12 +266,12 @@ impl SpaceShip {
         basis(self.yaw, self.pitch)
     }
 
-    /// Out of the fight. M1: never (hull floors at 0 and the ship keeps
-    /// flying, the prototype's behaviour); M2 adds the 2D rule (hull 0 =
-    /// down for the rest of the mission, fail when every ship is down).
-    /// Every "living ship" query already goes through this.
+    /// Out of the fight for the rest of the mission (the 2D rule, plan
+    /// § 8 Q8): hull 0. A down ship stops, doesn't fire and isn't a target;
+    /// the mission fails when every ship is down. Every "living ship" query
+    /// goes through this.
     pub fn down(&self) -> bool {
-        false
+        self.hull <= 0
     }
 
     /// Where the lock cone is measured from.
@@ -183,26 +303,64 @@ fn along(dir_q16: FxVec3, len: i32) -> FxVec3 {
 pub enum SpaceEnemyKind {
     /// Prototype trash: rushes the nearest ship, rams it, one-hit kill.
     Swarmer,
+    /// Prototype shooter: holds its range and orbits, fires single shots;
+    /// one-hit kill, rams like trash when it gets that close.
+    Spitter,
+    /// Priority target (placeholder from the prototype until M5): fast,
+    /// orbits close, bursts of leading shots.
+    Hunter,
+    /// Priority target (the prototype's gold-ring Warden, placeholder until
+    /// M5): holds the line toward the fissure, shotgun spread.
+    Warden,
 }
 
 impl SpaceEnemyKind {
     pub fn radius(self) -> i32 {
         match self {
-            Self::Swarmer => SWARMER_RADIUS,
+            Self::Swarmer | Self::Spitter => SWARMER_RADIUS,
+            Self::Hunter => HUNTER_RADIUS,
+            Self::Warden => WARDEN_RADIUS,
+        }
+    }
+    pub fn max_hp(self) -> i32 {
+        match self {
+            Self::Swarmer | Self::Spitter => SWARMER_HP,
+            Self::Hunter => HUNTER_HP,
+            Self::Warden => WARDEN_HP,
         }
     }
     /// Dies from any missile hit, splash or burst.
     pub fn one_hit(self) -> bool {
-        matches!(self, Self::Swarmer)
+        matches!(self, Self::Swarmer | Self::Spitter)
     }
-    /// A priority target (markers, picked first among equals by the batch).
+    /// A priority target: counts toward the goal, is picked first among
+    /// equals by the batch, gets markers.
     pub fn priority(self) -> bool {
-        false
+        matches!(self, Self::Hunter | Self::Warden)
+    }
+    /// (speed, hold distance (0 = chase), turn rate /256 per tick).
+    fn motion(self) -> (i32, i32, i32) {
+        match self {
+            Self::Swarmer => (SWARMER_SPEED, 0, SWARMER_TURN),
+            Self::Spitter => (SPITTER_SPEED, SPITTER_HOLD, SPITTER_TURN),
+            Self::Hunter => (HUNTER_SPEED, HUNTER_HOLD, HUNTER_TURN),
+            Self::Warden => (WARDEN_SPEED, 0, WARDEN_TURN),
+        }
+    }
+    /// Burst damage (prototype: Hunter 20 HP, Warden 30); trash dies.
+    fn burst_damage(self) -> i32 {
+        match self {
+            Self::Hunter => 200,
+            Self::Warden => 300,
+            _ => BURST_DAMAGE,
+        }
     }
 }
 
-/// Largest enemy radius, for broad-phase query padding.
-const MAX_ENEMY_RADIUS: i32 = SWARMER_RADIUS;
+/// Largest radius of an enemy kept in the broad-phase grid. Bigger ones
+/// (the priority targets, a handful at most) are checked one by one, so
+/// splash and burst queries stay small.
+const GRID_RADIUS: i32 = SWARMER_RADIUS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SpaceEnemy {
@@ -211,10 +369,28 @@ pub struct SpaceEnemy {
     pub kind: SpaceEnemyKind,
     pub pos: FxVec3,
     pub vel: FxVec3,
-    /// Personal offset around its target ship (swarm spread).
+    /// Personal offset around its target ship (swarm spread); its sign on
+    /// x picks the orbit direction of a holding enemy.
     pub offset: FxVec3,
     pub hp: i32,
     pub max_hp: i32,
+    /// Ticks until the next shot (shooters).
+    pub shot_cd: u16,
+    /// Shots left in the current burst (Hunter).
+    pub burst_left: u8,
+}
+
+/// An enemy shot, flying straight.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct EnemyShot {
+    /// Unique, ascending in `SpaceState::shots`.
+    pub id: u32,
+    /// The enemy that fired it.
+    pub from: u32,
+    pub pos: FxVec3,
+    pub vel: FxVec3,
+    pub damage: i32,
+    pub life: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -228,16 +404,19 @@ pub struct Missile {
 }
 
 /// What happened in the last step, for client FX / audio. Part of the state
-/// (deterministic), rebuilt every step.
+/// (deterministic), rebuilt every step. The client dedupes re-simulated
+/// frames by `(frame, key())` (`fx::EventLog`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SpaceEvent {
     BatchLaunched {
         ship: u8,
         missiles: u8,
     },
-    /// A missile hit at `pos` (the splash centre).
+    /// A missile from `owner` hit enemy `target` at `pos` (the splash centre).
     Impact {
         pos: FxVec3,
+        target: u32,
+        owner: u8,
     },
     Killed {
         id: u32,
@@ -251,14 +430,49 @@ pub enum SpaceEvent {
     Dashed {
         ship: u8,
     },
+    /// `source` is the enemy (contact) or the enemy shot that hit.
     ShipHit {
         ship: u8,
         damage: i32,
+        source: u32,
+    },
+    /// The ship's hull reached 0: down for the rest of the mission.
+    ShipDown {
+        ship: u8,
+        pos: FxVec3,
+    },
+    /// Enemy `enemy` fired `shots` shots (one, or a Warden's spread).
+    ShotFired {
+        enemy: u32,
+        pos: FxVec3,
+        shots: u8,
     },
     /// An enemy left every ship's range and went back to a fissure.
     Recalled {
         id: u32,
     },
+    MissionEnded {
+        success: bool,
+    },
+}
+
+impl SpaceEvent {
+    /// Identifies the event within its frame, so a re-simulated frame's
+    /// copy can be dropped (the 2D `SimEvent::key` rule).
+    pub fn key(&self) -> (u8, u32, u32) {
+        match *self {
+            Self::BatchLaunched { ship, .. } => (0, ship as u32, 0),
+            Self::Impact { target, owner, .. } => (1, target, owner as u32),
+            Self::Killed { id, .. } => (2, id, 0),
+            Self::BurstFired { ship, .. } => (3, ship as u32, 0),
+            Self::Dashed { ship } => (4, ship as u32, 0),
+            Self::ShipHit { ship, source, .. } => (5, ship as u32, source),
+            Self::ShipDown { ship, .. } => (6, ship as u32, 0),
+            Self::ShotFired { enemy, .. } => (7, enemy, 0),
+            Self::Recalled { id } => (8, id, 0),
+            Self::MissionEnded { .. } => (9, 0, 0),
+        }
+    }
 }
 
 /// Per-step derived data. Not part of the state: cloning gives an empty one,
@@ -269,6 +483,8 @@ pub struct Scratch {
     inbound: Vec<u16>,
     query: Vec<u32>,
     impacts: Vec<(FxVec3, u32, u8)>,
+    /// Indices of enemies too big for the grid (`GRID_RADIUS`).
+    big: Vec<u32>,
 }
 
 impl Clone for Scratch {
@@ -297,9 +513,13 @@ pub struct SpaceState {
     /// Ascending by `id`.
     pub enemies: Vec<SpaceEnemy>,
     pub missiles: Vec<Missile>,
+    /// Ascending by `id`.
+    pub shots: Vec<EnemyShot>,
     pub fissures: Vec<FxVec3>,
     pub next_enemy_id: u32,
+    pub next_shot_id: u32,
     pub kills: u32,
+    pub mission: SpaceMission,
     pub events: Vec<SpaceEvent>,
     pub scratch: Scratch,
 }
@@ -325,19 +545,47 @@ impl SpaceState {
                 missiles_fired: 0,
             })
             .collect();
-        Self {
+        let goal = match params.priority_targets {
+            0 => SpaceGoal::None,
+            total => SpaceGoal::DestroyPriority { total },
+        };
+        let mut s = Self {
             params,
             frame: 0,
             rng: SimRng::new(params.seed),
             ships,
             enemies: Vec::new(),
             missiles: Vec::new(),
+            shots: Vec::new(),
             fissures: vec![FISSURE],
             next_enemy_id: 1,
+            next_shot_id: 1,
             kills: 0,
+            mission: SpaceMission {
+                goal,
+                destroyed: 0,
+                status: crate::MissionStatus::InProgress,
+                end_frame: 0,
+            },
             events: Vec::new(),
             scratch: Scratch::default(),
+        };
+        // The goal's priority targets wait at the fissure from the start:
+        // Hunter, Warden, Hunter, ... (the prototype's pair, placeholders
+        // for M5's roles).
+        for k in 0..params.priority_targets {
+            let f = s.fissures[k as usize % s.fissures.len()];
+            let (kind, pos) = if k % 2 == 0 {
+                (
+                    SpaceEnemyKind::Hunter,
+                    f + random_offset(&mut s.rng, (m(30), m(50))),
+                )
+            } else {
+                (SpaceEnemyKind::Warden, f + FxVec3::from_m(0, 0, 60))
+            };
+            s.spawn(kind, pos, FxVec3::ZERO);
         }
+        s
     }
 
     /// Platform-independent checksum (FNV-1a over `Hash`), for tests/logs.
@@ -354,6 +602,7 @@ impl SpaceState {
             + self.ships.len() * size_of::<SpaceShip>()
             + self.enemies.len() * size_of::<SpaceEnemy>()
             + self.missiles.len() * size_of::<Missile>()
+            + self.shots.len() * size_of::<EnemyShot>()
             + self.fissures.len() * size_of::<FxVec3>()
             + self.events.len() * size_of::<SpaceEvent>()
     }
@@ -363,27 +612,53 @@ impl SpaceState {
         self.enemies.binary_search_by_key(&id, |e| e.id).ok()
     }
 
+    /// Priority targets still alive.
+    pub fn priority_left(&self) -> impl Iterator<Item = &SpaceEnemy> {
+        self.enemies
+            .iter()
+            .filter(|e| e.kind.priority() && e.hp > 0)
+    }
+
     /// Advance one tick. `inputs[h]` is player `h`'s input (missing = idle).
+    /// Once the mission has ended the world is frozen and only `frame`
+    /// advances.
     pub fn step(&mut self, inputs: &[NetInput]) {
         self.frame += 1;
         self.events.clear();
+        if self.mission.ended() {
+            return;
+        }
         let mut scratch = core::mem::take(&mut self.scratch);
         self.ships_phase(inputs);
         self.enemies_phase();
+        self.shots_phase();
         scratch.grid.rebuild(self.enemies.iter().map(|e| e.pos));
+        scratch.big.clear();
+        scratch.big.extend(
+            (0..self.enemies.len() as u32)
+                .filter(|&i| self.enemies[i as usize].kind.radius() > GRID_RADIUS),
+        );
         self.weapons_phase(inputs, &mut scratch);
         self.missiles_phase(&mut scratch);
         self.enemies.retain(|e| e.hp > 0);
         self.missiles.retain(|m| m.life > 0);
+        self.shots.retain(|s| s.life > 0);
         self.spawn_phase();
         for (ship, input) in self.ships.iter_mut().zip(inputs) {
             ship.prev_buttons = input.buttons;
         }
+        self.check_end();
         self.scratch = scratch;
     }
 
     fn ships_phase(&mut self, inputs: &[NetInput]) {
         for ship in &mut self.ships {
+            if ship.down() {
+                // Drifts to a stop where it went down.
+                ship.vel = ship.vel.approach(FxVec3::ZERO, SHIP_ACCEL);
+                ship.pos += ship.vel;
+                continue;
+            }
             let input = inputs
                 .get(ship.handle as usize)
                 .copied()
@@ -430,12 +705,34 @@ impl SpaceState {
         }
     }
 
+    /// Hull damage to ship `h` from `source` (an enemy or shot ID). Dash
+    /// i-frames ignore it. Returns whether it landed.
+    fn damage_ship(&mut self, h: usize, damage: i32, source: u32) -> bool {
+        let ship = &mut self.ships[h];
+        if ship.down() || ship.iframes > 0 {
+            return false;
+        }
+        ship.hull = (ship.hull - damage).max(0);
+        self.events.push(SpaceEvent::ShipHit {
+            ship: ship.handle,
+            damage,
+            source,
+        });
+        if ship.down() {
+            self.events.push(SpaceEvent::ShipDown {
+                ship: ship.handle,
+                pos: ship.pos,
+            });
+        }
+        true
+    }
+
     fn enemies_phase(&mut self) {
-        let living: Vec<(u8, FxVec3)> = self
+        let living: Vec<(u8, FxVec3, FxVec3)> = self
             .ships
             .iter()
             .filter(|s| !s.down())
-            .map(|s| (s.handle, s.pos))
+            .map(|s| (s.handle, s.pos, s.vel))
             .collect();
         if living.is_empty() {
             return;
@@ -443,11 +740,14 @@ impl SpaceState {
         let recycle2 = (RECYCLE_RANGE as i64).pow(2);
         for i in 0..self.enemies.len() {
             let e = self.enemies[i];
+            if e.hp <= 0 {
+                continue;
+            }
             // Nearest living ship; ties go to the lower handle.
-            let (handle, ship_pos, d2) = living
+            let (handle, ship_pos, ship_vel, d2) = living
                 .iter()
-                .map(|&(h, p)| (h, p, p.dist_squared(e.pos)))
-                .min_by_key(|&(h, _, d2)| (d2, h))
+                .map(|&(h, p, v)| (h, p, v, p.dist_squared(e.pos)))
+                .min_by_key(|&(h, _, _, d2)| (d2, h))
                 .unwrap();
             if d2 > recycle2 {
                 let pos = self.fissure_point();
@@ -457,35 +757,165 @@ impl SpaceState {
                 self.events.push(SpaceEvent::Recalled { id: en.id });
                 continue;
             }
-            let en = &mut self.enemies[i];
-            let spread = (SWARMER_SPREAD_RANGE as i64).pow(2);
-            let goal = if d2 > spread {
-                ship_pos + en.offset
+            let to = ship_pos - e.pos;
+            let dist = d2.isqrt() as i32;
+            let (speed, hold, turn) = e.kind.motion();
+            let desired = if e.kind == SpaceEnemyKind::Warden {
+                // Holds the line between the ship and the nearest fissure.
+                let fissure = self.nearest_fissure(ship_pos);
+                let goal = ship_pos + (fissure - ship_pos).scale_to(WARDEN_LINE) + e.offset;
+                let d = goal - e.pos;
+                if d.length() > m(1) as i64 {
+                    d.scale_to(speed)
+                } else {
+                    d.mul_div(speed, m(1))
+                }
+            } else if hold > 0 && dist < hold {
+                // Orbit (around +Y through the ship), backing off to `hold`.
+                let orbit = FxVec3::new(-to.z, 0, to.x).scale_to(speed * 6 / 10);
+                let orbit = if e.offset.x >= 0 { orbit } else { -orbit };
+                let back = (hold - dist).min(m(10)) / TICKS;
+                orbit - to.scale_to(back)
             } else {
-                ship_pos
+                let spread = SWARMER_SPREAD_RANGE as i64;
+                let goal = if d2 > spread * spread {
+                    ship_pos + e.offset
+                } else {
+                    ship_pos
+                };
+                (goal - e.pos).scale_to(speed)
             };
-            let desired = (goal - en.pos).scale_to(SWARMER_SPEED);
-            en.vel = en.vel.approach(desired, SWARMER_TURN);
+            let en = &mut self.enemies[i];
+            en.vel = en.vel.approach(desired, turn);
             en.pos += en.vel;
-            // Contact: rams the ship it chases and dies doing it.
+            // Contact with the ship it chases.
             let reach = (en.kind.radius() + SHIP_RADIUS) as i64;
             if en.pos.dist_squared(ship_pos) < reach * reach {
-                en.hp = 0;
-                let ship = &mut self.ships[handle as usize];
-                if ship.iframes == 0 {
-                    // M1: hull floors at 0; down / mission fail arrive in M2.
-                    ship.hull = (ship.hull - CONTACT_DAMAGE).max(0);
-                    self.events.push(SpaceEvent::ShipHit {
-                        ship: handle,
-                        damage: CONTACT_DAMAGE,
-                    });
+                let (id, pos) = (en.id, en.pos);
+                if en.kind.priority() {
+                    self.damage_ship(handle as usize, TOUCH_DAMAGE, id);
+                } else {
+                    // Trash rams the ship and dies doing it.
+                    en.hp = 0;
+                    self.damage_ship(handle as usize, CONTACT_DAMAGE, id);
+                    self.events.push(SpaceEvent::Killed { id, pos, by: None });
+                    continue;
                 }
-                self.events.push(SpaceEvent::Killed {
-                    id: en.id,
-                    pos: en.pos,
-                    by: None,
-                });
             }
+            self.enemy_fire(i, ship_pos, ship_vel, dist);
+        }
+    }
+
+    /// Enemy `i`'s gun, aimed at a ship at `target` (moving at `target_vel`)
+    /// `dist` away.
+    fn enemy_fire(&mut self, i: usize, target: FxVec3, target_vel: FxVec3, dist: i32) {
+        let e = self.enemies[i];
+        let range = match e.kind {
+            SpaceEnemyKind::Swarmer => return,
+            SpaceEnemyKind::Spitter => SPITTER_RANGE,
+            SpaceEnemyKind::Hunter => HUNTER_RANGE,
+            SpaceEnemyKind::Warden => WARDEN_RANGE,
+        };
+        if e.shot_cd > 0 {
+            self.enemies[i].shot_cd -= 1;
+            return;
+        }
+        if dist >= range {
+            return;
+        }
+        let aim = target - e.pos;
+        let (cd, burst_left, shots) = match e.kind {
+            SpaceEnemyKind::Spitter => {
+                self.shoot(
+                    e.id,
+                    e.pos,
+                    aim.scale_to(SPITTER_SHOT_SPEED),
+                    SPITTER_SHOT_DAMAGE,
+                );
+                let (lo, hi) = SPITTER_COOLDOWN;
+                (self.rng.range(lo, hi) as u16, 0, 1)
+            }
+            SpaceEnemyKind::Hunter => {
+                // Leads the ship by half its flight time (the prototype's).
+                let lead = aim.scale_to(HUNTER_SHOT_SPEED) + target_vel.mul_div(1, 2);
+                self.shoot(
+                    e.id,
+                    e.pos,
+                    lead.scale_to(HUNTER_SHOT_SPEED),
+                    HUNTER_SHOT_DAMAGE,
+                );
+                let left = if e.burst_left == 0 {
+                    HUNTER_BURST - 1
+                } else {
+                    e.burst_left - 1
+                };
+                let cd = if left > 0 {
+                    HUNTER_BURST_GAP
+                } else {
+                    HUNTER_COOLDOWN
+                };
+                (cd, left, 1)
+            }
+            SpaceEnemyKind::Warden => {
+                let dir = aim.scale_to(1024);
+                for _ in 0..WARDEN_PELLETS {
+                    let d = dir + random_offset(&mut self.rng, (WARDEN_SPREAD, WARDEN_SPREAD));
+                    self.shoot(
+                        e.id,
+                        e.pos,
+                        d.scale_to(WARDEN_SHOT_SPEED),
+                        WARDEN_SHOT_DAMAGE,
+                    );
+                }
+                (WARDEN_COOLDOWN, 0, WARDEN_PELLETS as u8)
+            }
+            SpaceEnemyKind::Swarmer => unreachable!(),
+        };
+        let en = &mut self.enemies[i];
+        en.shot_cd = cd;
+        en.burst_left = burst_left;
+        self.events.push(SpaceEvent::ShotFired {
+            enemy: e.id,
+            pos: e.pos,
+            shots,
+        });
+    }
+
+    fn shoot(&mut self, from: u32, pos: FxVec3, vel: FxVec3, damage: i32) {
+        let id = self.next_shot_id;
+        self.next_shot_id += 1;
+        self.shots.push(EnemyShot {
+            id,
+            from,
+            pos,
+            vel,
+            damage,
+            life: SHOT_LIFE,
+        });
+    }
+
+    /// Enemy shots fly straight; a swept test against every living ship
+    /// (few ships: brute force), in (shot ID, handle) order.
+    fn shots_phase(&mut self) {
+        let reach = SHOT_HIT_RADIUS as i64 * SHOT_HIT_RADIUS as i64;
+        for k in 0..self.shots.len() {
+            let shot = self.shots[k];
+            let next = shot.pos + shot.vel;
+            let mut life = shot.life - 1;
+            for h in 0..self.ships.len() {
+                let ship = self.ships[h];
+                if ship.down() {
+                    continue;
+                }
+                if fx3::seg_dist_squared(shot.pos, next, ship.pos) < reach {
+                    self.damage_ship(h, shot.damage, shot.id);
+                    life = 0;
+                    break;
+                }
+            }
+            let s = &mut self.shots[k];
+            s.pos = next;
+            s.life = life;
         }
     }
 
@@ -517,11 +947,7 @@ impl SpaceState {
                     ship: ship.handle,
                     pos: ship.pos,
                 });
-                scratch.grid.query(
-                    ship.pos,
-                    BURST_RADIUS + MAX_ENEMY_RADIUS,
-                    &mut scratch.query,
-                );
+                self.sphere_query(scratch, ship.pos, BURST_RADIUS);
                 for q in 0..scratch.query.len() {
                     let i = scratch.query[q] as usize;
                     let e = self.enemies[i];
@@ -529,7 +955,7 @@ impl SpaceState {
                     let reach = (BURST_RADIUS + e.kind.radius()) as i64;
                     if e.hp > 0 && d.length_squared() < reach * reach {
                         self.enemies[i].vel += d.scale_to(BURST_PUSH);
-                        self.hurt(i, BURST_DAMAGE, Some(ship.handle));
+                        self.hurt(i, e.kind.burst_damage(), Some(ship.handle));
                     }
                 }
             }
@@ -546,6 +972,20 @@ impl SpaceState {
                 }
             }
         }
+    }
+
+    /// Candidate enemy indices for a sphere test at `at` of `radius`:
+    /// grid-sized enemies from the grid (ascending), then the big ones
+    /// (ascending). Each index appears once; callers do the exact test.
+    fn sphere_query(&self, scratch: &mut Scratch, at: FxVec3, radius: i32) {
+        scratch
+            .grid
+            .query(at, radius + GRID_RADIUS, &mut scratch.query);
+        let enemies = &self.enemies;
+        scratch
+            .query
+            .retain(|&i| enemies[i as usize].kind.radius() <= GRID_RADIUS);
+        scratch.query.extend_from_slice(&scratch.big);
     }
 
     /// Living enemies inside the ship's lock cone and range, in index order.
@@ -632,14 +1072,16 @@ impl SpaceState {
             m.life = life;
         }
         // Impacts in missile order; each: the direct hit, then the splash in
-        // enemy index order.
+        // enemy index order (grid-sized first, then the big ones).
         for n in 0..scratch.impacts.len() {
             let (at, target, owner) = scratch.impacts[n];
-            self.events.push(SpaceEvent::Impact { pos: at });
+            self.events.push(SpaceEvent::Impact {
+                pos: at,
+                target: self.enemies[target as usize].id,
+                owner,
+            });
             self.hurt(target as usize, MISSILE_DAMAGE, Some(owner));
-            scratch
-                .grid
-                .query(at, SPLASH_RADIUS + MAX_ENEMY_RADIUS, &mut scratch.query);
+            self.sphere_query(scratch, at, SPLASH_RADIUS);
             for q in 0..scratch.query.len() {
                 let i = scratch.query[q] as usize;
                 let e = self.enemies[i];
@@ -661,8 +1103,11 @@ impl SpaceState {
         if e.hp > 0 {
             return false;
         }
-        let (id, pos) = (e.id, e.pos);
+        let (id, pos, priority) = (e.id, e.pos, e.kind.priority());
         self.kills += 1;
+        if priority {
+            self.mission.destroyed = self.mission.destroyed.saturating_add(1);
+        }
         if let Some(h) = by {
             self.ships[h as usize].kills += 1;
         }
@@ -675,6 +1120,39 @@ impl SpaceState {
         f + random_offset(&mut self.rng, FISSURE_SPREAD)
     }
 
+    /// The fissure nearest `p` (ties: the lower index).
+    fn nearest_fissure(&self, p: FxVec3) -> FxVec3 {
+        *self
+            .fissures
+            .iter()
+            .min_by_key(|f| f.dist_squared(p))
+            .unwrap()
+    }
+
+    /// Add an enemy of `kind` at `pos`, heading `vel`, with the next ID.
+    fn spawn(&mut self, kind: SpaceEnemyKind, pos: FxVec3, vel: FxVec3) {
+        let offset = if kind == SpaceEnemyKind::Warden {
+            FxVec3::ZERO
+        } else {
+            random_offset(&mut self.rng, SWARMER_OFFSET)
+        };
+        let (lo, hi) = FIRST_SHOT;
+        let shot_cd = self.rng.range(lo, hi) as u16;
+        let id = self.next_enemy_id;
+        self.next_enemy_id += 1;
+        self.enemies.push(SpaceEnemy {
+            id,
+            kind,
+            pos,
+            vel,
+            offset,
+            hp: kind.max_hp(),
+            max_hp: kind.max_hp(),
+            shot_cd,
+            burst_left: 0,
+        });
+    }
+
     fn spawn_phase(&mut self) {
         let living: Vec<FxVec3> = self
             .ships
@@ -685,33 +1163,49 @@ impl SpaceState {
         if living.is_empty() {
             return;
         }
+        // Priority targets don't count against the trash the spawner holds.
+        let mut alive = self.enemies.iter().filter(|e| !e.kind.priority()).count();
         let mut budget = SPAWN_BUDGET;
-        while self.enemies.len() < self.params.alive as usize && budget > 0 {
+        while alive < self.params.alive as usize && budget > 0 {
             budget -= 1;
+            alive += 1;
             let pos = if self.rng.range(0, 99) < FRONT_SHARE {
                 self.fissure_point()
             } else {
                 let ship = living[self.rng.range(0, living.len() as i32 - 1) as usize];
                 ship + random_offset(&mut self.rng, FLANK_RANGE)
             };
+            let kind = if self.rng.range(0, 99) < self.params.shooter_pct as i32 {
+                SpaceEnemyKind::Spitter
+            } else {
+                SpaceEnemyKind::Swarmer
+            };
             let toward = living
                 .iter()
                 .copied()
                 .min_by_key(|p| p.dist_squared(pos))
                 .unwrap();
-            let offset = random_offset(&mut self.rng, SWARMER_OFFSET);
-            let id = self.next_enemy_id;
-            self.next_enemy_id += 1;
-            self.enemies.push(SpaceEnemy {
-                id,
-                kind: SpaceEnemyKind::Swarmer,
-                pos,
-                vel: (toward - pos).scale_to(mps(20)),
-                offset,
-                hp: SWARMER_HP,
-                max_hp: SWARMER_HP,
-            });
+            self.spawn(kind, pos, (toward - pos).scale_to(mps(20)));
         }
+    }
+
+    /// Success once the goal is met; failure once every ship is down
+    /// (success wins a tie). Either freezes the world from the next step.
+    fn check_end(&mut self) {
+        let won = match self.mission.goal {
+            SpaceGoal::None => false,
+            SpaceGoal::DestroyPriority { total } => self.mission.destroyed >= total,
+        };
+        let status = if won {
+            crate::MissionStatus::Success
+        } else if self.ships.iter().all(|s| s.down()) {
+            crate::MissionStatus::Failed
+        } else {
+            return;
+        };
+        self.mission.status = status;
+        self.mission.end_frame = self.frame;
+        self.events.push(SpaceEvent::MissionEnded { success: won });
     }
 }
 

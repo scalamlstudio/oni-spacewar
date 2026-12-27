@@ -6,14 +6,17 @@ or `target/` on machines without it).
 
 | command | when | time (M2, warm) |
 |---|---|---|
-| `ci/check.sh` | before every merge; CI runs it on every PR | ~12 s (≤ 30 s budget) |
+| `ci/check.sh` | before every merge; CI runs it on every PR | ~12–13 s (≤ 30 s budget) |
 | `ci/full-check.sh` | only when Wei or an issue asks for it | ~2–3 min incl. a release build |
 
 Both build first and only then start the clock; building (and clippy, which is
 a compile pass) is not part of the budget. `ci/check.sh` prints a timing table
 at the end. On macOS the first launch of a freshly linked binary is slower
-(the OS scans it), so the first run after a code change can take ~5–10 s more
-than a repeat run.
+(the OS scans it): after a change that relinks every test binary (a
+`Cargo.toml` or `sim` change), the first run measured ~44 s and repeat runs
+~12 s. A change to one crate relinks only that crate's binaries. Adding the
+terminal app under System Settings → Privacy & Security → Developer Tools
+turns that scan off for processes it starts.
 
 ## Default run: `ci/check.sh`
 
@@ -28,7 +31,7 @@ workflow calls its own scopes: `determinism.yml` → `sim client`,
 | build + `cargo clippy --workspace --all-targets -D warnings` | compiles everything, lints | not counted (< 1 s warm) |
 | `cargo fmt --all --check` | formatting | 0.3 s |
 | `cargo test --workspace --all-targets` | every non-ignored unit and integration test (no doctests: there are none) | ~7.5 s |
-| `ci/determinism-gate.sh`, 3D only | 3D SyncTest, 4 players, 500 enemies, 10 sim-seconds (600 frames) on the debug binary, 0 mismatches; the 3D `--inject-desync` negative control must be caught | ~3 s |
+| `ci/determinism-gate.sh`, 3D only | 3D SyncTest, 4 players, 500 enemies, 10 sim-seconds (600 frames) on the debug binary, 0 mismatches; the 3D `--inject-desync` negative control must be caught | ~3–4 s |
 
 The slowest tests left are the galaxy universe tests (~3.5 s) and the client
 loading/art tests (~2 s together).

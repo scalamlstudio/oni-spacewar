@@ -9,11 +9,12 @@ use std::collections::HashMap;
 use bevy::audio::Volume;
 use bevy::prelude::*;
 use bevy_ggrs::LocalPlayers;
+use sim::space::SpaceEvent;
 use sim::{Attack, EnemyKind, LootKind, SimEvent, Skill};
 
 use crate::art::ContentImages;
-use crate::fx::{local_handle, BattleEvents};
-use crate::rollback::SimWorld;
+use crate::fx::{local_handle, BattleEvents, SpaceEvents};
+use crate::rollback::{SimWorld, SpaceWorld};
 use crate::settings::{AudioSettings, SettingsFile};
 
 pub struct BattleAudioPlugin;
@@ -24,6 +25,113 @@ impl Plugin for BattleAudioPlugin {
             Update,
             (preload, play_effects, battle_music, music_volume).chain(),
         );
+    }
+}
+
+/// The 3D battle's sound (plan M3): the existing effects hooked to the 3D
+/// sim's events, and the battle track while a 3D mission runs. No mixing
+/// or 3D positioning yet.
+pub struct SpaceAudioPlugin;
+
+impl Plugin for SpaceAudioPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<LastPlayed>()
+            .add_systems(Update, (preload_space, play_space_effects).chain());
+        // The demo flow has both plugins: one music system, which knows
+        // both battles (two would fight over the one track).
+        if !app.is_plugin_added::<BattleAudioPlugin>() {
+            app.add_systems(Update, (battle_music, music_volume).chain());
+        }
+    }
+}
+
+/// The sound a 3D event makes, if any: our own ship's fire, hits, burst,
+/// dash and damage; every kill; the mission's end.
+pub fn space_sound_for(ev: &SpaceEvent, me: usize) -> Option<Sfx> {
+    let mine = |s: u8| s as usize == me;
+    Some(match *ev {
+        SpaceEvent::BatchLaunched { ship, .. } if mine(ship) => BASIC_FIRE,
+        SpaceEvent::Impact { owner, .. } if mine(owner) => HIT,
+        SpaceEvent::Killed { .. } => ENEMY_DEATH,
+        SpaceEvent::BurstFired { ship, .. } if mine(ship) => BULWARK_SHOCKWAVE,
+        SpaceEvent::Dashed { ship } if mine(ship) => KITE_AFTERBURN,
+        SpaceEvent::ShipHit { ship, .. } if mine(ship) => SHIP_HIT,
+        SpaceEvent::MissionEnded { success } => {
+            if success {
+                MISSION_SUCCESS
+            } else {
+                MISSION_FAILURE
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn preload_space(
+    world: Option<Res<SpaceWorld>>,
+    mut art: ResMut<ContentImages>,
+    mut sources: ResMut<Assets<AudioSource>>,
+) {
+    if world.is_some_and(|w| w.is_added()) {
+        for sfx in SOUNDS {
+            art.sound(&mut sources, sfx.id);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_space_effects(
+    mut commands: Commands,
+    events: Res<SpaceEvents>,
+    time: Res<Time>,
+    local: Option<Res<LocalPlayers>>,
+    settings: Option<Res<SettingsFile>>,
+    mut last: ResMut<LastPlayed>,
+    mut art: ResMut<ContentImages>,
+    mut sources: ResMut<Assets<AudioSource>>,
+) {
+    let me = local_handle(local.as_deref());
+    let sounds = events.fresh().filter_map(|ev| space_sound_for(ev, me));
+    play(
+        &mut commands,
+        sounds,
+        time.elapsed_secs(),
+        settings.as_deref(),
+        &mut last,
+        &mut art,
+        &mut sources,
+    );
+}
+
+/// Plays each effect (respecting its `min_gap`) at the settings' volume.
+fn play(
+    commands: &mut Commands,
+    sounds: impl Iterator<Item = Sfx>,
+    now: f32,
+    settings: Option<&SettingsFile>,
+    last: &mut LastPlayed,
+    art: &mut ContentImages,
+    sources: &mut Assets<AudioSource>,
+) {
+    let audio = settings
+        .map(|s| s.settings.audio.clone())
+        .unwrap_or_default();
+    for sfx in sounds {
+        let volume = audio.sfx_volume() * sfx.volume;
+        if volume <= 0.0 {
+            continue;
+        }
+        if last.0.get(sfx.id).is_some_and(|t| now - t < sfx.min_gap) {
+            continue;
+        }
+        let Some(handle) = art.sound(sources, sfx.id) else {
+            continue;
+        };
+        last.0.insert(sfx.id, now);
+        commands.spawn((
+            AudioPlayer(handle),
+            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume)),
+        ));
     }
 }
 
@@ -150,52 +258,51 @@ fn play_effects(
     mut art: ResMut<ContentImages>,
     mut sources: ResMut<Assets<AudioSource>>,
 ) {
-    let audio = settings
-        .map(|s| s.settings.audio.clone())
-        .unwrap_or_default();
     let me = local_handle(local.as_deref());
-    let now = time.elapsed_secs();
-    for ev in events.fresh() {
-        let Some(sfx) = sound_for(ev, me) else {
-            continue;
-        };
-        let volume = audio.sfx_volume() * sfx.volume;
-        if volume <= 0.0 {
-            continue;
-        }
-        if last.0.get(sfx.id).is_some_and(|t| now - t < sfx.min_gap) {
-            continue;
-        }
-        let Some(handle) = art.sound(&mut sources, sfx.id) else {
-            continue;
-        };
-        last.0.insert(sfx.id, now);
-        commands.spawn((
-            AudioPlayer(handle),
-            PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume)),
-        ));
-    }
+    let sounds = events.fresh().filter_map(|ev| sound_for(ev, me));
+    play(
+        &mut commands,
+        sounds,
+        time.elapsed_secs(),
+        settings.as_deref(),
+        &mut last,
+        &mut art,
+        &mut sources,
+    );
 }
 
 #[derive(Component)]
 struct BattleMusic;
 
-/// The battle track loops while a battle is running (muted it plays at
+/// The battle track loops while a battle (2D or 3D) is running (muted it plays at
 /// volume 0, so unmuting brings it back) and stops when the battle ends.
 #[allow(clippy::too_many_arguments)]
 fn battle_music(
     mut commands: Commands,
     world: Option<Res<SimWorld>>,
+    space: Option<Res<SpaceWorld>>,
     settings: Option<Res<SettingsFile>>,
     music: Query<Entity, With<BattleMusic>>,
+    art: ResMut<ContentImages>,
+    sources: ResMut<Assets<AudioSource>>,
+) {
+    let ended = world.as_ref().is_some_and(|w| w.outcome().is_some());
+    let wanted = (world.is_some() && !ended) || space.is_some_and(|w| !w.mission.ended());
+    loop_music(&mut commands, wanted, settings, &music, art, sources);
+}
+
+/// Starts or stops the looping battle track.
+fn loop_music(
+    commands: &mut Commands,
+    wanted: bool,
+    settings: Option<Res<SettingsFile>>,
+    music: &Query<Entity, With<BattleMusic>>,
     mut art: ResMut<ContentImages>,
     mut sources: ResMut<Assets<AudioSource>>,
 ) {
     let playing = !music.is_empty();
-    let ended = world.as_ref().is_some_and(|w| w.outcome().is_some());
-    let wanted = world.is_some() && !ended;
     if playing && !wanted {
-        for entity in &music {
+        for entity in music {
             commands.entity(entity).despawn();
         }
     } else if !playing && wanted {
@@ -262,6 +369,33 @@ mod tests {
             );
         }
         assert!(credits.contains("CC0"));
+    }
+
+    #[test]
+    fn space_events_pick_their_sounds() {
+        use sim::space::FxVec3;
+        let p = FxVec3::default();
+        let mine = SpaceEvent::BatchLaunched {
+            ship: 1,
+            missiles: 24,
+        };
+        assert_eq!(space_sound_for(&mine, 1), Some(BASIC_FIRE));
+        assert_eq!(space_sound_for(&mine, 0), None, "another player's batch");
+        let hit = SpaceEvent::ShipHit {
+            ship: 0,
+            damage: 20,
+            source: 3,
+        };
+        assert_eq!(space_sound_for(&hit, 0), Some(SHIP_HIT));
+        let kill = SpaceEvent::Killed {
+            id: 4,
+            pos: p,
+            by: None,
+        };
+        assert_eq!(space_sound_for(&kill, 2), Some(ENEMY_DEATH));
+        let won = SpaceEvent::MissionEnded { success: true };
+        assert_eq!(space_sound_for(&won, 0), Some(MISSION_SUCCESS));
+        assert_eq!(space_sound_for(&SpaceEvent::Recalled { id: 1 }, 0), None);
     }
 
     #[test]

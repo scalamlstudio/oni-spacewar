@@ -1,0 +1,39 @@
+{
+  "mesh": "Pilot_skin",
+  "bones": 13,
+  "clips": {
+    "idle": {
+      "frames": [
+        1.0,
+        49.0
+      ],
+      "max_vertex_motion_m": 0.0784
+    },
+    "walk": {
+      "frames": [
+        1.0,
+        25.0
+      ],
+      "max_vertex_motion_m": 0.12593
+    },
+    "interact": {
+      "frames": [
+        1.0,
+        49.0
+      ],
+      "max_vertex_motion_m": 0.29758
+    }
+  },
+  "bounds_blender_m": {
+    "min": [
+      -0.47,
+      -0.4656,
+      0.0
+    ],
+    "max": [
+      0.58445,
+      0.37096,
+      1.44664
+    ]
+  }
+}

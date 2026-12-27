@@ -255,10 +255,32 @@ const HUNT_BRIEFING: [Line; 3] = [
     ),
 ];
 
+/// The Pilot's briefing when missions fly the 3D battle (plan M3): every
+/// 3D mission is "destroy the priority targets" until the 3D Guardian Hunt
+/// (M6). Engineer placeholder lines in the briefing's voice.
+const BRIEFING_3D: [Line; 3] = [
+    line(
+        Crew::Pilot,
+        "serious",
+        "Priority targets in the next segment. Void monsters are nesting around them.",
+    ),
+    line(
+        Crew::Pilot,
+        "normal",
+        "Destroy the priority targets and we're clear. The swarm is only cover.",
+    ),
+    line(
+        Crew::Pilot,
+        "excited",
+        "Keep the big ones in the lock cone - the missiles do the rest.",
+    ),
+];
+
 /// The Pilot's briefing after Launch prep at the Command Console, for the
-/// mission picked there.
-pub fn pilot_briefing(mission: MissionKind) -> Vec<Line> {
+/// mission picked there (`three_d`: missions fly the 3D battle).
+pub fn pilot_briefing(mission: MissionKind, three_d: bool) -> Vec<Line> {
     match mission {
+        _ if three_d => BRIEFING_3D.to_vec(),
         MissionKind::Elimination => BRIEFING.to_vec(),
         MissionKind::GuardianHunt => HUNT_BRIEFING.to_vec(),
     }
@@ -2236,6 +2258,8 @@ fn carrier_input(
     mut order: ResMut<WalkOrder>,
     mut pilot: Query<&mut Transform, With<Pilot>>,
     mut requests: MessageWriter<MissionRequest>,
+    battle3d: Res<flow::Battle3d>,
+    settings: Option<Res<crate::settings::SettingsFile>>,
 ) {
     if pause.open {
         return;
@@ -2357,7 +2381,12 @@ fn carrier_input(
             } else if right {
                 *ship = (*ship + 1) % n;
             } else if confirm || clicked == Some(Click::Launch) {
-                next = Some(launch_prep(*ship, *mission, save.game.as_mut()));
+                next = Some(launch_prep(
+                    *ship,
+                    *mission,
+                    save.game.as_mut(),
+                    flow::battle_3d_on(&battle3d, settings.as_deref()),
+                ));
                 // The picks are saved for the next visit, like a purchase.
                 save.store();
             }
@@ -2741,9 +2770,14 @@ fn module_label(m: Option<Module>) -> String {
     }
 }
 
-/// The mission screen's line for a mission: what wins it.
-pub fn mission_brief(mission: MissionKind, kill_target: u32) -> String {
+/// The mission screen's line for a mission: what wins it. In the 3D
+/// battle every mission is the 3D goal (`sim::space::SpaceGoal`).
+pub fn mission_brief(mission: MissionKind, kill_target: u32, three_d: bool) -> String {
     match mission {
+        _ if three_d => format!(
+            "Destroy the priority targets ({})",
+            sim::space::DEFAULT_PRIORITY_TARGETS
+        ),
         MissionKind::Elimination => format!("{kill_target} kills clears it"),
         MissionKind::GuardianHunt => "Destroy the Fissure Guardian".to_string(),
     }
@@ -2800,13 +2834,18 @@ pub fn interact_with(hotspot: Hotspot, game: Option<&mut SaveGame>, overlay: &mu
 /// The mission screen's Launch prep: battleship [`SHIPS`]`[ship]` and
 /// `mission` are saved as the next launch's, and the Pilot's briefing for
 /// it starts; its last line launches.
-pub fn launch_prep(ship: usize, mission: MissionKind, game: Option<&mut SaveGame>) -> Overlay {
+pub fn launch_prep(
+    ship: usize,
+    mission: MissionKind,
+    game: Option<&mut SaveGame>,
+    three_d: bool,
+) -> Overlay {
     if let Some(game) = game {
         game.selected_battleship = SHIPS[ship].id.to_string();
         game.mission_kind = mission;
     }
     Overlay::Dialogue {
-        lines: pilot_briefing(mission),
+        lines: pilot_briefing(mission, three_d),
         index: 0,
         launch: Some(ship),
     }
@@ -3586,6 +3625,7 @@ fn update_hud(save: Res<SaveSlot>, mut hud: Query<(&mut Text, &HudField)>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_overlay(
     mut commands: Commands,
     overlay: Res<Overlay>,
@@ -3594,7 +3634,10 @@ fn sync_overlay(
     save: Res<SaveSlot>,
     kill_target: Res<flow::KillTarget>,
     existing: Query<Entity, With<OverlayUi>>,
+    battle3d: Res<flow::Battle3d>,
+    settings: Option<Res<crate::settings::SettingsFile>>,
 ) {
+    let three_d = flow::battle_3d_on(&battle3d, settings.as_deref());
     if !overlay.is_changed() {
         return;
     }
@@ -3748,7 +3791,11 @@ fn sync_overlay(
                             .with_children(|c| {
                                 c.spawn((Text::new(m.name()), font(18.0, Color::WHITE)));
                                 c.spawn((
-                                    Text::new(mission_brief(*m, kill_target.for_mission(&game))),
+                                    Text::new(mission_brief(
+                                        *m,
+                                        kill_target.for_mission(&game),
+                                        three_d,
+                                    )),
                                     font(14.0, Color::srgb(0.95, 0.85, 0.45)),
                                 ));
                             });
@@ -5579,7 +5626,7 @@ mod tests {
             }
         );
         assert_eq!(Hotspot::CommandConsole.verb(), "Missions");
-        let overlay = launch_prep(0, MissionKind::GuardianHunt, Some(&mut game));
+        let overlay = launch_prep(0, MissionKind::GuardianHunt, Some(&mut game), false);
         assert_eq!(game.selected_battleship, "kite");
         assert_eq!(game.mission_kind, MissionKind::GuardianHunt);
         let Overlay::Dialogue {
@@ -5591,7 +5638,7 @@ mod tests {
             panic!("{overlay:?}");
         };
         assert!(lines[0].text.starts_with("Guardian Hunt"));
-        let overlay = launch_prep(1, MissionKind::Elimination, Some(&mut game));
+        let overlay = launch_prep(1, MissionKind::Elimination, Some(&mut game), false);
         let Overlay::Dialogue { lines, .. } = &overlay else {
             panic!("{overlay:?}");
         };
@@ -5652,8 +5699,11 @@ mod tests {
                 }
             }
         }
-        for mission in MissionKind::ALL {
-            for l in pilot_briefing(mission) {
+        for (mission, three_d) in MissionKind::ALL
+            .into_iter()
+            .flat_map(|m| [(m, false), (m, true)])
+        {
+            for l in pilot_briefing(mission, three_d) {
                 let id = format!("core.portraits.{}.{}", l.speaker.key(), l.expression);
                 assert!(manifest.asset(&id).is_ok(), "{id}");
             }
@@ -5664,13 +5714,23 @@ mod tests {
     #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn mission_brief_says_what_wins_it() {
         assert_eq!(
-            mission_brief(MissionKind::GuardianHunt, 10),
+            mission_brief(MissionKind::GuardianHunt, 10, false),
             "Destroy the Fissure Guardian"
         );
         assert_eq!(
-            mission_brief(MissionKind::Elimination, 10),
+            mission_brief(MissionKind::Elimination, 10, false),
             "10 kills clears it"
         );
+        // The 3D battle (plan M3): its own goal, not the kill count.
+        assert_eq!(
+            mission_brief(MissionKind::Elimination, 10, true),
+            "Destroy the priority targets (2)"
+        );
+        let lines = pilot_briefing(MissionKind::Elimination, true);
+        assert!(lines
+            .iter()
+            .any(|l| l.text.contains("Destroy the priority targets")));
+        assert!(!lines.iter().any(|l| l.text.contains("kill count")));
     }
 
     #[test]
