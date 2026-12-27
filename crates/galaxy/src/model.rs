@@ -318,6 +318,23 @@ pub struct GalaxyParams {
     pub cluster_sector_pc: f64,
     /// Share of cluster-grid objects that are loose OB associations.
     pub association_fraction: f64,
+    /// Multiplier on the young kinds (O, B, A, supergiants) and on clusters:
+    /// 0 for ellipticals (no star formation), > 1 for star-bursting irregulars.
+    pub young_factor: f64,
+    /// Multiplier on every kind's thin-disk scale height (dwarfs and irregulars are puffier).
+    pub height_scale: f64,
+    /// If set, every component (and the cluster and dust densities with it) is
+    /// rescaled so the galaxy holds this many field stars in total (the local
+    /// density at `sun` then follows). `None` keeps
+    /// the `local_density` normalisation (the TAKOAI-150 Milky Way).
+    pub total_stars: Option<f64>,
+    /// Outer radius and half-height (pc) of the region that holds visible light:
+    /// glow rays stop here, maps and notable-system picking cover it.
+    pub extent: [f64; 2],
+    /// Star-forming clumps `[x, y, sigma, amplitude]` (pc): Gaussian
+    /// enhancements of the young population in the plane (irregulars).
+    /// The young kinds' thin-disk density is × `1 + arm_amp × Σ clumps`.
+    pub clumps: Vec<[f64; 4]>,
 }
 
 impl Default for GalaxyParams {
@@ -350,9 +367,17 @@ impl Default for GalaxyParams {
             cluster_scale_height: 70.0,
             cluster_sector_pc: 500.0,
             association_fraction: 0.15,
+            young_factor: 1.0,
+            height_scale: 1.0,
+            total_stars: None,
+            extent: [22000.0, 8000.0],
+            clumps: Vec::new(),
         }
     }
 }
+
+/// Clump contrast of cluster/association centres (field young stars use their `arm_amp`).
+pub const CLUMP_CLUSTER_AMP: f64 = 0.3;
 
 /// Model-derived constants (normalisations), computed once from the params.
 #[derive(Clone, Debug)]
@@ -563,7 +588,7 @@ impl Model {
         // Radial integrals ∫ exp(-R/L) edge(R) 2πR dR.
         let radial = |l: f64| {
             let n = 8000;
-            let dr = 40000.0 / n as f64;
+            let dr = 40000.0f64.max(2.5 * p.disk_edge) / n as f64;
             (0..n)
                 .map(|i| {
                     let r = (i as f64 + 0.5) * dr;
@@ -579,11 +604,12 @@ impl Model {
         let mut thin_unit = [0.0; 10];
         let mut g = 0.0;
         for (i, k) in KINDS.iter().enumerate() {
-            let shape_sun = libm::exp(-r0 / p.thin_scale_length)
-                * model.edge(r0)
-                * libm::exp(-z0 / k.scale_height);
-            thin_unit[i] = k.mix / shape_sun;
-            g += thin_unit[i] * i_thin * 2.0 * k.scale_height;
+            let h = k.scale_height * p.height_scale;
+            let shape_sun =
+                libm::exp(-r0 / p.thin_scale_length) * model.edge(r0) * libm::exp(-z0 / h);
+            let young = if k.young { p.young_factor } else { 1.0 };
+            thin_unit[i] = k.mix / shape_sun * young;
+            g += thin_unit[i] * i_thin * 2.0 * h;
         }
         // Thick disk: N_thick = f/(1-f) N_thin.
         let thick_unit = p.thick_fraction / (1.0 - p.thick_fraction) * g
@@ -611,10 +637,23 @@ impl Model {
         model.n_thick = n_disk_unit * t - g * t;
         model.n_bulge = bulge_unit * t * 8.0 * PI * a * b * c;
         // Clusters and dust are pinned to their local values.
-        model.cluster_c = p.cluster_local_density
+        model.cluster_c = p.cluster_local_density * p.young_factor
             / (libm::exp(-r0 / p.thin_scale_length)
                 * model.edge(r0)
                 * libm::exp(-z0 / p.cluster_scale_height));
+        if let Some(total) = p.total_stars {
+            let f = total / (model.n_thin + model.n_thick + model.n_bulge);
+            model.thin_c = model.thin_c.map(|v| v * f);
+            model.thick_c *= f;
+            model.bulge_c *= f;
+            model.halo_c *= f;
+            model.n_thin *= f;
+            model.n_thick *= f;
+            model.n_bulge *= f;
+            // clusters and dust follow the stellar density
+            model.cluster_c *= f;
+            model.dust_c *= f;
+        }
         model.dust_c = p.dust_av_per_kpc
             / 1000.0
             / (libm::exp(-r0 / p.dust_scale_length)
@@ -647,6 +686,9 @@ impl Model {
     /// Arm profile (mean 1 over azimuth) and its inner fade.
     #[inline]
     pub fn arm(&self, g: &Geo) -> (f64, f64) {
+        if self.p.arms == 0 {
+            return (1.0, 0.0);
+        }
         let fade = smoothstep(self.p.arm_fade[0], self.p.arm_fade[1], g.r_cyl);
         if fade <= 0.0 {
             return (1.0, 0.0);
@@ -655,6 +697,28 @@ impl Model {
         let phi = m * (g.theta - libm::log(g.r_cyl) / self.tan_pitch) - self.arm_phase0;
         let s = ipow(0.5 * (1.0 + libm::cos(phi)), self.p.arm_sharpness);
         (s / self.arm_mean, fade)
+    }
+
+    /// Sum of the clump profiles at `(x, y)`.
+    #[inline]
+    pub fn clump(&self, x: f64, y: f64) -> f64 {
+        let mut c = 0.0;
+        for k in &self.p.clumps {
+            let (dx, dy) = (x - k[0], y - k[1]);
+            c += k[3] * libm::exp(-(dx * dx + dy * dy) / (2.0 * k[2] * k[2]));
+        }
+        c
+    }
+
+    /// Upper bound of [`Model::clump`] over the box `[lo, hi]`.
+    pub fn clump_bound(&self, lo: [f64; 3], hi: [f64; 3]) -> f64 {
+        let mut c = 0.0;
+        for k in &self.p.clumps {
+            let dx = k[0].clamp(lo[0], hi[0]) - k[0];
+            let dy = k[1].clamp(lo[1], hi[1]) - k[1];
+            c += k[3] * libm::exp(-(dx * dx + dy * dy) / (2.0 * k[2] * k[2]));
+        }
+        c
     }
 
     /// Arm factor of a kind with contrast `amp`.
@@ -683,12 +747,20 @@ impl Model {
         };
         let mut last_h = -1.0;
         let mut vert = 0.0;
+        let clump = if self.p.clumps.is_empty() {
+            0.0
+        } else {
+            self.clump(g.x, g.y)
+        };
         for (i, k) in KINDS.iter().enumerate() {
             if k.scale_height != last_h {
                 last_h = k.scale_height;
-                vert = libm::exp(-az / k.scale_height);
+                vert = libm::exp(-az / (k.scale_height * self.p.height_scale));
             }
-            let thin = self.thin_c[i] * thin_r * vert * Self::arm_factor(k.arm_amp, arm, fade);
+            let mut thin = self.thin_c[i] * thin_r * vert * Self::arm_factor(k.arm_amp, arm, fade);
+            if k.young && clump > 0.0 {
+                thin *= 1.0 + k.arm_amp * clump;
+            }
             d.kind[i] = thin + (thick + halo) * self.old_mix[i] + bulge * self.bulge_mix[i];
         }
         d
@@ -704,11 +776,15 @@ impl Model {
         let mut d = 0.0;
         if self.thin_c[i] > 0.0 {
             let (arm, fade) = self.arm(&g);
-            d += self.thin_c[i]
+            let mut thin = self.thin_c[i]
                 * libm::exp(-g.r_cyl / self.p.thin_scale_length)
                 * edge
-                * libm::exp(-az / k.scale_height)
+                * libm::exp(-az / (k.scale_height * self.p.height_scale))
                 * Self::arm_factor(k.arm_amp, arm, fade);
+            if k.young && !self.p.clumps.is_empty() {
+                thin *= 1.0 + k.arm_amp * self.clump(g.x, g.y);
+            }
+            d += thin;
         }
         if self.old_mix[i] > 0.0 {
             let thick = self.thick_c
@@ -742,14 +818,22 @@ impl Model {
         let z_min = cz.abs();
         let r3_min = libm::sqrt(cx * cx + cy * cy + cz * cz);
         let edge = self.edge(r_min);
-        let arm_max = 1.0 + k.arm_amp * (1.0 / self.arm_mean - 1.0);
+        let arm_max = if self.p.arms == 0 {
+            1.0
+        } else {
+            1.0 + k.arm_amp * (1.0 / self.arm_mean - 1.0)
+        };
         let mut d = 0.0;
         if self.thin_c[i] > 0.0 {
-            d += self.thin_c[i]
+            let mut thin = self.thin_c[i]
                 * libm::exp(-r_min / self.p.thin_scale_length)
                 * edge
-                * libm::exp(-z_min / k.scale_height)
+                * libm::exp(-z_min / (k.scale_height * self.p.height_scale))
                 * arm_max;
+            if k.young && !self.p.clumps.is_empty() {
+                thin *= 1.0 + k.arm_amp * self.clump_bound(lo, hi);
+            }
+            d += thin;
         }
         if self.old_mix[i] > 0.0 {
             d += (self.thick_c
@@ -775,6 +859,7 @@ impl Model {
             * self.edge(g.r_cyl)
             * libm::exp(-g.z.abs() / self.p.cluster_scale_height)
             * Self::arm_factor(0.95, arm, fade)
+            * (1.0 + CLUMP_CLUSTER_AMP * self.clump(g.x, g.y))
     }
 
     pub fn cluster_density_bound(&self, lo: [f64; 3], hi: [f64; 3]) -> f64 {
@@ -786,7 +871,12 @@ impl Model {
             * libm::exp(-r_min / self.p.thin_scale_length)
             * self.edge(r_min)
             * libm::exp(-cz.abs() / self.p.cluster_scale_height)
-            * (1.0 + 0.95 * (1.0 / self.arm_mean - 1.0))
+            * if self.p.arms == 0 {
+                1.0
+            } else {
+                1.0 + 0.95 * (1.0 / self.arm_mean - 1.0)
+            }
+            * (1.0 + CLUMP_CLUSTER_AMP * self.clump_bound(lo, hi))
     }
 
     /// V extinction per pc (magnitudes) at a point.

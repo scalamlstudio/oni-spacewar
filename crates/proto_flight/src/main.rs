@@ -9,7 +9,8 @@
 //!
 //! Run: `cargo run -p proto_flight --release` (see `--help` for flags).
 //!
-//! The skybox comes from the procedural galaxy (TAKOAI-150, `sky.rs`); G jumps
+//! The skybox comes from the procedural galaxy (TAKOAI-150/155, `sky.rs`): J jumps
+//! to the next galaxy of the universe, B cycles the background star count; G jumps
 //! the player to another galactic position.
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -74,6 +75,7 @@ pub(crate) struct Cfg {
     capsule: bool,
     vsync: bool,
     galaxy_seed: u64,
+    galaxy: u16,
     galaxy_pos: Option<[f64; 3]>,
     sky_shots: Option<String>,
     /// TAKOAI-154 void fissure.
@@ -95,6 +97,7 @@ fn parse_args() -> Option<Cfg> {
         capsule: false,
         vsync: false,
         galaxy_seed: 1,
+        galaxy: 0,
         galaxy_pos: None,
         sky_shots: None,
         fissure: true,
@@ -127,6 +130,10 @@ fn parse_args() -> Option<Cfg> {
             "--galaxy-seed" => {
                 i += 1;
                 cfg.galaxy_seed = args[i].parse().expect("--galaxy-seed N");
+            }
+            "--galaxy" => {
+                i += 1;
+                cfg.galaxy = args[i].parse().expect("--galaxy N (0 = home)");
             }
             "--galaxy-pos" => {
                 i += 1;
@@ -165,7 +172,7 @@ fn parse_args() -> Option<Cfg> {
             "--help" | "-h" => {
                 println!(
                     "proto_flight [--count 100|300|500] [--corridor] [--no-arrows|--all-arrows] [--capsule] [--vsync]\n\
-                     \x20            [--galaxy-seed N] [--galaxy-pos X,Y,Z] [--sky-shots DIR]\n\
+                     \x20            [--galaxy-seed N] [--galaxy N] [--galaxy-pos X,Y,Z] [--sky-shots DIR]\n\
                      \x20            [--no-fissure] [--fissure-mood pearl|violet|natural] [--fissure-params FILE]\n\
                      \x20            [--fissure-shots DIR] | --fissure-dump MOOD\n\
                      \x20            [--autoplay] [--bench] [--capture DIR] | --make-gif DIR OUT.gif"
@@ -399,7 +406,7 @@ fn main() {
             fissure::FissurePlugin,
         ))
         .insert_resource(fissure::params_from_cfg(&cfg))
-        .insert_resource(sky::Sky::new(cfg.galaxy_seed, cfg.galaxy_pos))
+        .insert_resource(sky::Sky::new(cfg.galaxy_seed, cfg.galaxy, cfg.galaxy_pos))
         .insert_resource(cfg)
         .insert_resource(Rng(0x9E37_79B9_7F4A_7C15))
         .insert_resource(ClearColor(Color::srgb(0.01, 0.01, 0.025)))
@@ -1852,8 +1859,10 @@ fn hud_text(
 
 // ---------------------------------------------------------------- bench/capture
 
-/// `--sky-shots DIR`: one screenshot per reference galactic position, looking
-/// toward the galactic centre (world -X), then exit.
+/// `--sky-shots DIR`: one screenshot per entry of `sky::shot_list` (three
+/// galaxies with different moods, then the home view at each background-star
+/// setting), looking toward the galactic centre (world -X), then exit.
+#[allow(clippy::too_many_arguments)]
 fn sky_shots(
     mut commands: Commands,
     cfg: Res<Cfg>,
@@ -1868,30 +1877,32 @@ fn sky_shots(
         return;
     };
     const PER: u32 = 45;
+    let list = sky::shot_list(&sky.universe);
     let shot = (*frame / PER) as usize;
     let t = *frame % PER;
     *frame += 1;
-    if shot >= galaxy::positions::ALL.len() {
+    if shot >= list.len() {
         exit.write(AppExit::Success);
         return;
     }
-    // In the disk: the band across the view. Above it: look down at the disk.
-    let pitch = if galaxy::positions::ALL[shot].1[2] > 1000.0 {
-        -0.45
-    } else {
-        0.08
-    };
+    let (gid, pos, bg, ref tag) = list[shot];
     player.yaw = FRAC_PI_2;
-    player.pitch = pitch;
+    player.pitch = 0.08;
     if t == 0 {
-        sky.select(shot);
+        if sky.gid != gid {
+            sky.enter(gid);
+        }
+        sky.select(pos);
+        sky.background = galaxy::BACKGROUND_PRESETS
+            .iter()
+            .position(|&b| b == bg)
+            .unwrap_or(0);
         sky::rebuild(&mut sky, &mut images, &mut skybox);
     }
     if t == PER - 5 {
-        let name = galaxy::positions::ALL[shot].0.replace(' ', "_");
         commands
             .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(format!("{dir}/sky_{shot}_{name}.png")));
+            .observe(save_to_disk(format!("{dir}/sky_{shot}_{tag}.png")));
     }
 }
 

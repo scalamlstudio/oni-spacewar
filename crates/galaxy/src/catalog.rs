@@ -448,9 +448,11 @@ impl Galaxy {
                 }
             }
         }
+        // members lie within 4 radii (≤ 4 × 50 pc) of their centre
+        const MAX_REACH: f64 = 200.0;
         let cs = self.model.p.cluster_sector_pc;
-        let a = lo.map(|v| libm::floor(v / cs) as i32 - 1);
-        let b = hi.map(|v| libm::floor(v / cs) as i32 + 1);
+        let a = lo.map(|v| libm::floor((v - MAX_REACH) / cs) as i32);
+        let b = hi.map(|v| libm::floor((v + MAX_REACH) / cs) as i32);
         for sx in a[0]..=b[0] {
             for sy in a[1]..=b[1] {
                 for sz in a[2]..=b[2] {

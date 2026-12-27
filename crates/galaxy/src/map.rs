@@ -19,22 +19,32 @@ impl Galaxy {
             * 2.0
             * m.p.thick_scale_height;
         let mut bulge = 0.0;
-        if g.r_cyl < 10000.0 {
+        let [ba, _, bc] = m.p.bar_axes;
+        let zmax = (6.0 * bc).max(1500.0);
+        if g.r_cyl < (12.0 * ba).max(10000.0) {
             let n = 24;
-            let dz = 3000.0 / n as f64;
+            let dz = 2.0 * zmax / n as f64;
             for i in 0..n {
-                let z = -1500.0 + (i as f64 + 0.5) * dz;
+                let z = -zmax + (i as f64 + 0.5) * dz;
                 bulge += m.bulge_shape(&Geo::new([x, y, z])) * dz;
             }
             bulge *= m.bulge_c;
         }
         let mut out = [0.0; 3];
         let mut b_col = 0.0;
+        let clump = m.clump(x, y);
         for (i, k) in KINDS.iter().enumerate() {
-            let thin = m.thin_c[i]
+            let young = if k.young {
+                1.0 + k.arm_amp * clump
+            } else {
+                1.0
+            };
+            let thin = young
+                * m.thin_c[i]
                 * thin_r
                 * 2.0
                 * k.scale_height
+                * m.p.height_scale
                 * Model::arm_factor(k.arm_amp, arm, fade);
             let col = thin + thick * m.old_mix[i] + bulge * m.bulge_mix[i];
             if i == Kind::B.idx() {
@@ -61,6 +71,18 @@ impl Galaxy {
         half_extent: f64,
         markers: &[([f64; 3], [u8; 3])],
     ) -> Vec<u8> {
+        self.render_map_with(size, half_extent, markers, &[])
+    }
+
+    /// [`Galaxy::render_map`] plus `dots`: small filled discs with a dark
+    /// outline (notable systems).
+    pub fn render_map_with(
+        &self,
+        size: usize,
+        half_extent: f64,
+        markers: &[([f64; 3], [u8; 3])],
+        dots: &[([f64; 3], [u8; 3])],
+    ) -> Vec<u8> {
         let rgb = kind_colors();
         let px = 2.0 * half_extent / size as f64;
         let mut lum = vec![[0.0f64; 3]; size * size];
@@ -80,7 +102,10 @@ impl Galaxy {
             }
         });
         let sun = self.face_on(self.model.p.sun[0], self.model.p.sun[1], &rgb, 0.6);
-        let r_ref = (sun[0] + sun[1] + sun[2]) / 3.0 * 0.05;
+        let mut r_ref = (sun[0] + sun[1] + sun[2]) / 3.0 * 0.05;
+        if r_ref <= 0.0 {
+            r_ref = 1e-12;
+        }
         let peak = lum
             .iter()
             .map(|c| (c[0] + c[1] + c[2]) / 3.0)
@@ -121,6 +146,28 @@ impl Galaxy {
                 }
             }
         }
+        let dot_r = (size as f64 / 300.0).max(2.0);
+        for (p, col) in dots {
+            let cx = (p[0] + half_extent) / px;
+            let cy = (half_extent - p[1]) / px;
+            let r = libm::ceil(dot_r + 1.5) as i64;
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let x = libm::floor(cx) as i64 + dx;
+                    let y = libm::floor(cy) as i64 + dy;
+                    if x < 0 || y < 0 || x as usize >= size || y as usize >= size {
+                        continue;
+                    }
+                    let d = libm::sqrt((dx * dx + dy * dy) as f64);
+                    let o = (y as usize * size + x as usize) * 3;
+                    if d <= dot_r {
+                        out[o..o + 3].copy_from_slice(col);
+                    } else if d <= dot_r + 1.5 {
+                        out[o..o + 3].copy_from_slice(&[0, 0, 0]);
+                    }
+                }
+            }
+        }
         for (k, (p, col)) in markers.iter().enumerate() {
             let cx = (p[0] + half_extent) / px;
             let cy = (half_extent - p[1]) / px;
@@ -137,5 +184,117 @@ impl Galaxy {
             }
         }
         out
+    }
+}
+
+/// Placeholder map colour of a notable system by spectral letter.
+pub fn spectral_color(s: crate::Spectral) -> [u8; 3] {
+    use crate::Spectral::*;
+    match s {
+        O => [150, 170, 255],
+        B => [170, 200, 255],
+        A => [235, 240, 255],
+        F => [255, 250, 220],
+        G => [255, 235, 120],
+        K => [255, 170, 80],
+        M => [255, 90, 60],
+        D => [120, 255, 230],
+    }
+}
+
+impl crate::Universe {
+    /// Universe map: two panels (x–y and x–z projections, `size`² each, side
+    /// by side) of the whole web: filaments as faint lines, node radii as
+    /// faint rings, galaxies as dots coloured by type (`GalaxyType::color`),
+    /// sized by light; the home galaxy gets a white ring.
+    pub fn render_map(&self, size: usize) -> (usize, usize, Vec<u8>) {
+        let w = size * 2 + 8;
+        let h = size;
+        let mut out = vec![8u8; w * h * 3];
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for g in &self.galaxies {
+            for c in 0..3 {
+                lo[c] = lo[c].min(g.pos[c]);
+                hi[c] = hi[c].max(g.pos[c]);
+            }
+        }
+        let span = (0..3).map(|c| hi[c] - lo[c]).fold(0.0, f64::max) * 1.08;
+        let mid = [0, 1, 2].map(|c| 0.5 * (lo[c] + hi[c]));
+        let to_px = |p: [f64; 3], panel: usize| -> (f64, f64) {
+            let (a, b) = if panel == 0 { (0, 1) } else { (0, 2) };
+            let x = (p[a] - mid[a]) / span * size as f64 + size as f64 * 0.5;
+            let y = size as f64 * 0.5 - (p[b] - mid[b]) / span * size as f64;
+            (x + (panel * (size + 8)) as f64, y)
+        };
+        let put = |out: &mut Vec<u8>, x: i64, y: i64, col: [u8; 3], add: bool| {
+            if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+                return;
+            }
+            let o = (y as usize * w + x as usize) * 3;
+            for c in 0..3 {
+                out[o + c] = if add {
+                    out[o + c].saturating_add(col[c])
+                } else {
+                    col[c]
+                };
+            }
+        };
+        // separator
+        for y in 0..h {
+            for x in size..size + 8 {
+                put(&mut out, x as i64, y as i64, [40, 40, 40], false);
+            }
+        }
+        let km = self.galaxies.iter().map(|g| g.stars).fold(0.0, f64::max);
+        for panel in 0..2 {
+            for &(a, b) in &self.filaments {
+                let (x0, y0) = to_px(self.nodes[a as usize].pos, panel);
+                let (x1, y1) = to_px(self.nodes[b as usize].pos, panel);
+                let n = (libm::fabs(x1 - x0).max(libm::fabs(y1 - y0)) as usize).max(1);
+                for i in 0..=n {
+                    let t = i as f64 / n as f64;
+                    put(
+                        &mut out,
+                        (x0 + (x1 - x0) * t) as i64,
+                        (y0 + (y1 - y0) * t) as i64,
+                        [22, 22, 30],
+                        true,
+                    );
+                }
+            }
+            for nd in &self.nodes {
+                let (cx, cy) = to_px(nd.pos, panel);
+                let r = nd.radius / span * size as f64;
+                for a in 0..720 {
+                    let t = a as f64 * core::f64::consts::PI / 360.0;
+                    put(
+                        &mut out,
+                        (cx + r * libm::cos(t)) as i64,
+                        (cy + r * libm::sin(t)) as i64,
+                        [30, 30, 45],
+                        false,
+                    );
+                }
+            }
+            for g in &self.galaxies {
+                let (cx, cy) = to_px(g.pos, panel);
+                let r = (2.0 + 7.0 * libm::pow(g.stars / km, 0.25)) * size as f64 / 1024.0;
+                let col = g.kind.color();
+                let ri = libm::ceil(r) as i64 + 4;
+                for dy in -ri..=ri {
+                    for dx in -ri..=ri {
+                        let d = libm::sqrt((dx * dx + dy * dy) as f64);
+                        let (x, y) = (cx as i64 + dx, cy as i64 + dy);
+                        if d <= r {
+                            put(&mut out, x, y, col, false);
+                        } else if g.id == crate::GalaxyId::HOME && d > r + 2.0 && d <= r + 3.5 {
+                            put(&mut out, x, y, [255, 255, 255], false);
+                        }
+                    }
+                }
+            }
+        }
+        (w, h, out)
     }
 }
