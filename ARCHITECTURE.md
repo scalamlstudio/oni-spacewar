@@ -1275,15 +1275,20 @@ curve: tiers 1–5, an in-mission ramp, pack pulses and multiplayer scaling.
   through `AnimationTransitions` (0.15 s crossfade). A shipped ship model
   must be centred on the hit sphere (the ship's transform is the sim
   position with no offset); its materials are used as exported and the
-  battle camera's `Bloom::NATURAL` on HDR makes emissive parts glow. While
+  battle camera's bloom on HDR (`Bloom::NATURAL` with
+  `space::BLOOM_INTENSITY` = 0.3, TAKOAI-174) makes emissive parts glow. While
   none ships (TAKOAI-171), the placeholder ship is the player-tinted
   glowing cone (tip = forward) with a glowing white nose marker on the tip
   and a plain neutral-grey dorsal fin on top (`SHIP_NOSE_R`, `SHIP_FIN`):
   facing and up read from any angle, and the fin shows the scene light's
   colour on a neutral surface. Lighting: a white directional light
   (4000 lx), white ambient (250) and, per fissure, a violet point light
-  (5e9 lm, range 1500 m); that point light is what turns fissure-facing
-  surfaces violet (TAKOAI-171 tint check), not the tonemapper. 3D
+  (`FISSURE_LIGHT_LUMENS` 1e9 lm, `FISSURE_LIGHT_RANGE` 300 m, TAKOAI-174;
+  it was 5e9 / 1500 m and tinted fissure-facing surfaces violet across the
+  whole battlefield, TAKOAI-171), so the violet only shows near the fissure.
+  Camera: vertical FOV 55° (`space::FOV`, client-only; the sim's virtual
+  eye `CAM_BACK` / `CAM_UP` is unchanged and the lock-cone ring is
+  projected from `FOV`, so it still matches the sim's cone). 3D
   sound: `audio::SpaceAudioPlugin` maps `SpaceEvent`s to the existing
   effects (no mixing or positional audio yet). With the 3D battle on, the
   Command Console's mission line and the Pilot's briefing say "Destroy the
