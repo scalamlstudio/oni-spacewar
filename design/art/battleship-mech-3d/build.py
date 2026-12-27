@@ -122,11 +122,24 @@ track=rig.animation_data.nla_tracks.new(); track.name='idle'; track.strips.new('
 for f,l,r,z,lean,ll,lr in [(1,20,-20,-.08,-3,0,0),(7,6,-6,.03,2,.14,0),(13,-20,20,-.08,3,0,0),(19,-6,6,.03,-2,0,.14),(25,20,-20,-.08,-3,0,0)]: pose(f,l,r,z,lean,ll,lr)
 walk=rig.animation_data.action; walk.name='walk'; rig.animation_data.action=None
 track=rig.animation_data.nla_tracks.new(); track.name='walk'; track.strips.new('walk',1,walk)
+# Battle actions are separate exploratory poses, with readable anticipation and recovery.
+def battle_clip(name, keys):
+    for f,l,r,z,lean,ll,lr in keys: pose(f,l,r,z,lean,ll,lr)
+    action=rig.animation_data.action; action.name=name; rig.animation_data.action=None
+    track=rig.animation_data.nla_tracks.new(); track.name=name; track.strips.new(name,1,action)
+battle_clip('fly', [(1,8,-8,0,0,0,0),(13,12,-12,.04,2,0,0),(25,8,-8,0,0,0,0)])
+battle_clip('dash', [(1,8,-8,0,0,0,0),(5,-22,-22,-.06,12,0,0),(14,-16,-16,0,8,0,0),(20,8,-8,0,0,0,0)])
+battle_clip('fire', [(1,8,-8,0,0,0,0),(4,22,-5,-.04,-5,0,0),(12,8,-8,0,0,0,0)])
+battle_clip('hit', [(1,8,-8,0,0,0,0),(4,-12,18,-.08,-12,0,0),(14,8,-8,0,0,0,0)])
+battle_clip('down', [(1,8,-8,0,0,0,0),(20,35,20,-.18,24,0,0)])
 for t in rig.animation_data.nla_tracks: t.mute=True
 scene.frame_start=1; scene.frame_end=25
 rig.animation_data.action=idle; scene.frame_set(1)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HERE,'mech.blend'))
 
+# Centre the battle model on its hit sphere. The Blender source remains feet-based
+# for the existing sprite renders; the exported scene root supplies the offset.
+rig.location.z = -1.36
 # Export a ready-to-view file for each shoulder option on the same rig.
 rig.animation_data.action=None
 for t in rig.animation_data.nla_tracks: t.mute=False
@@ -138,6 +151,7 @@ for variant,filename in [('rounded','mech.glb'),('layered','mech-layered.glb'),(
     bpy.context.view_layer.objects.active=rig
     bpy.ops.export_scene.gltf(filepath=os.path.join(HERE,filename), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 show_variant('rounded')
+rig.location.z = 0  # restore the original framing for the transparent test render
 for t in rig.animation_data.nla_tracks: t.mute=True
 rig.animation_data.action=idle; scene.frame_set(1)
 scene.render.filepath=os.path.join(HERE,'test-v1.png'); bpy.ops.render.render(write_still=True)
