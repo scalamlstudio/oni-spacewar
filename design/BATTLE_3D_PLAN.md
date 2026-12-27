@@ -1,7 +1,8 @@
 # 3D Battle Engineering Plan
 
-_**Proposed** by Engineer for TAKOAI-151 (2026-12-27); **awaiting Wei's
-approval**. This is an engineering plan: how to turn the throwaway
+_Written by Engineer for TAKOAI-151 (2026-12-27); **approved (Wei,
+2026-12-27)** with all 11 default decisions in § 8 accepted (see § 8,
+"Decisions"). M1 is TAKOAI-153. This is an engineering plan: how to turn the throwaway
 `crates/proto_flight` prototype (TAKOAI-146/147/148) into the real,
 deterministic, rollback-netcoded core battle. It makes no gameplay decisions.
 Where the build needs a gameplay answer that design/ hasn't given yet, the
@@ -430,7 +431,22 @@ milestone waits on a model.
 | Motion sickness / disorientation in free flight | players drop out | pitch clamp, no roll (prototype), camera lag tuning; corridor option (Q10) |
 | Running two battles until cutover | double maintenance | 2D frozen (bug fixes only) from M1; cutover as soon as M7 is accepted |
 
-### Open questions for Wei
+### Decisions
+
+Wei approved the plan on 2026-12-27 and **accepted all 11 defaults below
+as decisions**: 1 shared prototype kit until M7; 2 the § 2 module mapping
+in M7; 3 the main gun choice retired (saved value kept, ignored); 4 first
+goal "Destroy the priority targets (N)", Guardian Hunt = "Destroy the
+Guardian"; 5 tier 1–5 picker, placeholder table, +25% per extra player,
+capped at 500; 6 Hunter and gold-ring Warden as two new roles in M5; 7
+Guardian ring = sphere shell with two gap cones; 8 the 2D down rule; 9
+trash credits as a tally, pickups for elites / priority / Guardian, chaff
+module chance 0 until design gives a 3D table; 10 free flight inside the
+boundary, no corridor; 11 the order as written, **2D battle frozen from M1**
+(bug fixes only, it keeps working) and removed at M10 once M7 is accepted.
+The original questions and defaults stay below for the record.
+
+### Open questions for Wei (answered: all defaults accepted)
 
 Each has the default the plan builds with until answered. None blocks M1.
 

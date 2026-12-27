@@ -24,9 +24,10 @@ use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::window::{CursorGrabMode, CursorOptions, PresentMode, WindowResolution};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+mod fissure;
 mod sky;
 
-const FISSURE: Vec3 = Vec3::new(0.0, 0.0, -450.0);
+pub(crate) const FISSURE: Vec3 = Vec3::new(0.0, 0.0, -450.0);
 const FOV: f32 = 70.0 * PI / 180.0;
 const HUD_D: f32 = 1.0; // distance of the HUD plane in front of the camera
                         // ---- tuning (TAKOAI-147/148: Wei asks for tweaks by these names)
@@ -63,7 +64,7 @@ const PLAYER_SPEED: f32 = 42.0;
 // ---------------------------------------------------------------- config
 
 #[derive(Resource, Clone)]
-struct Cfg {
+pub(crate) struct Cfg {
     count: usize,
     corridor: bool,
     /// 0 = off, 1 = priority + 20 nearest trash, 2 = every enemy in range
@@ -77,6 +78,11 @@ struct Cfg {
     galaxy: u16,
     galaxy_pos: Option<[f64; 3]>,
     sky_shots: Option<String>,
+    /// TAKOAI-154 void fissure.
+    fissure: bool,
+    fissure_mood: Option<String>,
+    fissure_params: Option<String>,
+    fissure_shots: Option<String>,
 }
 
 fn parse_args() -> Option<Cfg> {
@@ -94,6 +100,10 @@ fn parse_args() -> Option<Cfg> {
         galaxy: 0,
         galaxy_pos: None,
         sky_shots: None,
+        fissure: true,
+        fissure_mood: None,
+        fissure_params: None,
+        fissure_shots: None,
     };
     let mut i = 1;
     while i < args.len() {
@@ -138,6 +148,23 @@ fn parse_args() -> Option<Cfg> {
                 cfg.sky_shots = Some(args[i].clone());
                 cfg.count = 0;
             }
+            "--no-fissure" => cfg.fissure = false,
+            "--fissure-mood" => {
+                i += 1;
+                cfg.fissure_mood = Some(args[i].clone());
+            }
+            "--fissure-params" => {
+                i += 1;
+                cfg.fissure_params = Some(args[i].clone());
+            }
+            "--fissure-shots" => {
+                i += 1;
+                cfg.fissure_shots = Some(args[i].clone());
+            }
+            "--fissure-dump" => {
+                print!("{}", fissure::FissureParams::mood(&args[i + 1]).to_text());
+                return None;
+            }
             "--make-gif" => {
                 make_gif(&args[i + 1], &args[i + 2]);
                 return None;
@@ -146,6 +173,8 @@ fn parse_args() -> Option<Cfg> {
                 println!(
                     "proto_flight [--count 100|300|500] [--corridor] [--no-arrows|--all-arrows] [--capsule] [--vsync]\n\
                      \x20            [--galaxy-seed N] [--galaxy N] [--galaxy-pos X,Y,Z] [--sky-shots DIR]\n\
+                     \x20            [--no-fissure] [--fissure-mood pearl|violet|natural] [--fissure-params FILE]\n\
+                     \x20            [--fissure-shots DIR] | --fissure-dump MOOD\n\
                      \x20            [--autoplay] [--bench] [--capture DIR] | --make-gif DIR OUT.gif"
                 );
                 return None;
@@ -229,7 +258,7 @@ struct Player {
 }
 
 #[derive(Component)]
-struct MainCam;
+pub(crate) struct MainCam;
 #[derive(Component)]
 struct Hud;
 
@@ -372,7 +401,11 @@ fn main() {
                     ..default()
                 }),
         )
-        .add_plugins(FrameTimeDiagnosticsPlugin::default())
+        .add_plugins((
+            FrameTimeDiagnosticsPlugin::default(),
+            fissure::FissurePlugin,
+        ))
+        .insert_resource(fissure::params_from_cfg(&cfg))
         .insert_resource(sky::Sky::new(cfg.galaxy_seed, cfg.galaxy, cfg.galaxy_pos))
         .insert_resource(cfg)
         .insert_resource(Rng(0x9E37_79B9_7F4A_7C15))
@@ -400,11 +433,16 @@ fn main() {
             Update,
             (
                 read_input,
+                fissure::fissure_input,
                 sky::sky_input,
                 sky_shots,
                 autopilot,
                 move_player,
                 follow_camera,
+                fissure_shots,
+                fissure::orbit_camera,
+                fissure::rebuild,
+                fissure::animate,
                 weapons,
                 enemy_ai,
                 projectiles,
@@ -573,35 +611,7 @@ fn setup(
         Transform::from_xyz(0.0, -0.6, 1.4),
     ));
 
-    // Void fissure: a tall glowing tear with rings and a strong light.
-    let tear = meshes.add(Capsule3d::new(5.0, 160.0));
-    let tear_mat = emissive(&mut mats, LinearRgba::rgb(0.7, 0.3, 1.0), 12.0);
-    let ring = meshes.add(Torus::new(55.0, 58.0));
-    let ring_mat = emissive(&mut mats, LinearRgba::rgb(0.5, 0.1, 0.9), 6.0);
-    commands.spawn((
-        Mesh3d(tear.clone()),
-        MeshMaterial3d(tear_mat.clone()),
-        Transform::from_translation(FISSURE),
-    ));
-    for k in 0..3 {
-        let a = k as f32 * 0.7;
-        commands.spawn((
-            Mesh3d(ring.clone()),
-            MeshMaterial3d(ring_mat.clone()),
-            Transform::from_translation(FISSURE)
-                .with_rotation(Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(a))
-                .with_scale(Vec3::splat(1.0 + k as f32 * 0.35)),
-        ));
-    }
-    commands.spawn((
-        PointLight {
-            intensity: 5.0e9,
-            range: 1500.0,
-            color: Color::srgb(0.7, 0.4, 1.0),
-            ..default()
-        },
-        Transform::from_translation(FISSURE + Vec3::Z * 20.0),
-    ));
+    // The void fissure (TAKOAI-154) is built by `fissure::rebuild`.
 
     // The sky is the procedural galaxy skybox (sky.rs, TAKOAI-150).
     // Some dust near the play space so speed reads.
@@ -1787,6 +1797,8 @@ fn hud_text(
     missiles: Query<(), With<Missile>>,
     mut text: Single<&mut Text, With<Hud>>,
     sky: Res<sky::Sky>,
+    fissure: Res<fissure::FissureState>,
+    orbit: Res<fissure::Orbit>,
 ) {
     let fps = diagnostics
         .get(&FrameTimeDiagnosticsPlugin::FPS)
@@ -1812,7 +1824,8 @@ fn hud_text(
          WASD move  mouse look  Space/Ctrl up/down  Shift dash\n\
          LMB hold = homing missile batches  RMB radial burst\n\
          1/2/3 = 100/300/500 enemies  C corridor  I arrows (nearest/all/off)  P autopilot  R reset  Esc free mouse\n\
-         {}",
+         O orbit fissure (arrows rotate, =/- zoom, Backspace spin)  M fissure mood  T reload params  F hide fissure\n\
+         {}\n{}{}",
         n[0],
         n[1],
         n[2],
@@ -1835,6 +1848,12 @@ fn hud_text(
         cd(player.dash_cd),
         if cfg.autoplay { "   [AUTOPILOT]" } else { "" },
         sky.info,
+        fissure.info,
+        if orbit.on {
+            format!("   [ORBIT {:.0} m]", orbit.dist)
+        } else {
+            String::new()
+        },
     );
 }
 
@@ -1884,6 +1903,79 @@ fn sky_shots(
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(format!("{dir}/sky_{shot}_{tag}.png")));
+    }
+}
+
+/// `--fissure-shots DIR`: orbit stills of the fissure from named angles, then
+/// stills from inside the enemy stream at 300 enemies; prints FPS per shot.
+fn fissure_shots(
+    mut commands: Commands,
+    mut cfg: ResMut<Cfg>,
+    mut frame: Local<u32>,
+    diagnostics: Res<DiagnosticsStore>,
+    mut orbit: ResMut<fissure::Orbit>,
+    mut player: Single<(&mut Player, &mut Transform), Without<MainCam>>,
+    mut cam: Single<&mut Transform, With<MainCam>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(dir) = cfg.fissure_shots.clone() else {
+        return;
+    };
+    cfg.count = 300;
+    cfg.autoplay = false;
+    // Stream shots: player this far in front of the fissure, facing it.
+    const STREAM: [(&str, f32); 3] = [
+        ("stream_near", 110.0),
+        ("stream_mid", 220.0),
+        ("stream_far", 380.0),
+    ];
+    const WARM: u32 = 360; // let 300 enemies spawn and pour out first
+    const PER: u32 = 90;
+    let f = *frame;
+    *frame += 1;
+    let n = fissure::SHOTS.len() as u32;
+    let (name, fire) = if f < WARM {
+        ("", false)
+    } else {
+        let k = (f - WARM) / PER;
+        let t = (f - WARM) % PER;
+        if k < n {
+            let (name, yaw, pitch, dist) = fissure::SHOTS[k as usize];
+            orbit.on = true;
+            orbit.spin = false;
+            orbit.yaw = yaw;
+            orbit.pitch = pitch;
+            orbit.dist = dist;
+            (name, t == PER - 5)
+        } else if k < n + STREAM.len() as u32 {
+            let (name, d) = STREAM[(k - n) as usize];
+            orbit.on = false;
+            let (p, tf) = &mut *player;
+            p.yaw = 0.0;
+            p.pitch = 0.05;
+            p.vel = Vec3::ZERO;
+            p.hp = 100.0;
+            tf.translation = FISSURE + Vec3::new(8.0, -6.0, d);
+            tf.rotation = Quat::from_euler(EulerRot::YXZ, 0.0, 0.05, 0.0);
+            **cam = Transform::from_translation(
+                tf.translation + tf.rotation * Vec3::new(0.0, CAM_UP, CAM_BACK),
+            )
+            .with_rotation(tf.rotation);
+            (name, t == PER - 5)
+        } else {
+            exit.write(AppExit::Success);
+            return;
+        }
+    };
+    if fire {
+        let fps = diagnostics
+            .get(&FrameTimeDiagnosticsPlugin::FPS)
+            .and_then(|d| d.smoothed())
+            .unwrap_or(0.0);
+        println!("SHOT {name} fps={fps:.0}");
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(format!("{dir}/fissure_{name}.png")));
     }
 }
 
@@ -2019,6 +2111,22 @@ mod tests {
         let elite_need = (6.0 / MISSILE_DAMAGE).ceil() as usize;
         assert_eq!(t.len(), 2 + elite_need);
         assert_eq!(t.iter().filter(|&&x| x == e[2]).count(), elite_need);
+    }
+
+    #[test]
+    fn fissure_params_round_trip_through_the_text_file() {
+        for mood in fissure::MOODS {
+            let p = fissure::FissureParams::mood(mood);
+            let mut q = fissure::FissureParams::mood("pearl");
+            q.apply_text(&p.to_text()).unwrap();
+            assert_eq!(p.to_text(), q.to_text());
+        }
+        let mut p = fissure::FissureParams::mood("pearl");
+        p.apply_text("mood = violet\nrim_brightness = 9 // brighter\naccent = #112233")
+            .unwrap();
+        assert_eq!(p.mood, "violet");
+        assert_eq!(p.rim_brightness, 9.0);
+        assert!(p.apply_text("nope = 1").is_err());
     }
 
     #[test]

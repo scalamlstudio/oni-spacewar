@@ -9,7 +9,7 @@ use bevy_ggrs::prelude::*;
 use bevy_ggrs::RunGgrsSystems;
 
 use crate::pacing::Pacing;
-use crate::rollback::{GameConfig, SimWorld};
+use crate::rollback::{GameConfig, SimWorld, SpaceWorld};
 
 /// When the run should stop and print its report.
 #[derive(Resource, Clone, Copy, Debug)]
@@ -64,7 +64,15 @@ impl Plugin for StatsPlugin {
 /// Runs first in `GgrsSchedule`; notices rollbacks by watching the sim frame
 /// counter jump backwards.
 pub fn track_sim_frame(world: Res<SimWorld>, mut stats: ResMut<Stats>) {
-    let f = world.frame;
+    note_frame(&mut stats, world.frame);
+}
+
+/// [`track_sim_frame`] for the 3D battle.
+pub fn track_space_frame(world: Res<SpaceWorld>, mut stats: ResMut<Stats>) {
+    note_frame(&mut stats, world.frame);
+}
+
+fn note_frame(stats: &mut Stats, f: u32) {
     stats.advances += 1;
     stats.advances_this_update += 1;
     if let Some(last) = stats.last_frame {

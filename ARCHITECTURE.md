@@ -33,9 +33,19 @@ crates/
     src/fixed.rs        fixed-point: SUB (1 px = 256), FxVec2 (+ scale_to), mul_q16
     src/trig.rs         integer sin/cos from a committed Q16 table (from the spike)
     src/rng.rs          SimRng, seeded xorshift64* (part of SimState)
-    src/input.rs        NetInput: u16 buttons (WASD, fire, skills 1/2/3/4) + cursor, exchanged per tick
+    src/input.rs        NetInput: u16 buttons (WASD, fire, skills 1/2/3/4; 3D: up/down, dash, burst) + cursor (2D) + absolute aim yaw/pitch (3D), exchanged per tick
+    src/space/          the 3D battle sim (design/BATTLE_3D_PLAN.md, M1), beside the 2D one until cutover; see § 3D battle simulation
+      mod.rs              SpaceState (all rolled-back 3D state), step() phases, ships / Swarmer / missiles / burst / spawner, pick_batch targeting, scripted_inputs
+      fx3.rs              FxVec3 (i32 sub-units, SUB_M = 1024 per metre), unit helpers (m, dm, mps, rate256), integer swept test
+      trig3.rs            finer integer sin/cos: committed 4 096-entry Q16 quarter wave, 65 536 steps per turn
+      grid.rs             uniform-grid broad phase (16 m cells), rebuilt every step, deterministic queries
+      tests.rs            determinism / replay, targeting, splash, burst, contact, recycle, flight + boundary tests
+    src/bin/space_bench.rs  headless 3D sim benchmark (p50/p99/max step, save + hash cost); `--gate` fails over 1 ms p99
   proto_flight/       THROWAWAY binary (TAKOAI-146), not part of the game; see § Prototypes
     src/sky.rs          galaxy skybox: builds the cubemap at the player's position in a galaxy; G = position, J = galaxy, B = background stars
+    src/fissure.rs      3D void fissure (TAKOAI-154): ribbon sheets, mood params, haze/debris, orbit camera
+    shaders/            fissure.wgsl (ragged rim, seam, portal cubemap), fissure_lens.wgsl (screen-space bending)
+    fissure.params      example params file for Art (`--fissure-params`, T reloads)
   galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies (TAKOAI-150/155), NO Bevy; see § Procedural galaxy
     src/universe.rs     universe layer: cosmic web (nodes, filaments), GalaxyId / GalaxyRecord, satellites, face-on looks, outside views
     src/presets.rs      GalaxyType (barred/unbarred spiral, S0, E, Irr, dE, dIrr) → GalaxyParams ranges
@@ -76,7 +86,8 @@ crates/
     src/settings.rs     player settings (settings.json beside the save, not in it), the Settings screen and gear button, carrier floor / wall colour presets + contrast check, CarrierPalette (recoloured tile images)
     src/codex.rs        the Codex (from the Sample Analyzer station, or Settings): content browser built from `core.codex` (assets/source/core/codex.json) — category tabs, scrolling thumbnail grid, detail panel; stats read from the catalogue / sim tuning; `discovered` hook
     src/mission.rs      typed client mission config/result handoff into `sim::SimState`; reward rules (survives_failure)
-    src/rollback.rs     SimWorld resource, rollback/checksum registration, GgrsSchedule (+ hands each step's events to fx::BattleEvents)
+    src/rollback.rs     SimWorld resource, rollback/checksum registration, GgrsSchedule (+ hands each step's events to fx::BattleEvents); SpaceWorld + SpaceRollbackPlugin for the 3D battle
+    src/space.rs        3D battle client (`--battle 3d`, M1): mouse-look / keyboard / bot → NetInput with absolute aim, SpaceFxLog, placeholder 3D view (primitives, fissure, chase camera at the sim's virtual eye, gizmo crosshair + lock-cone ring + lock diamonds, HUD text, `--shots` capture)
     src/fx.rs           battle hit / kill feedback from sim events: BattleEvents (dedupe by frame + key), hit flash, Art's spark / burst / impact strips and the role death / Bloater explosion key poses, damage numbers, screen shake, render-only hit-stop, full-screen flash (Guardian phase change / death)
     src/audio.rs        placeholder CC0 battle sound: effects from sim events, looping battle music, volumes from settings
     src/input.rs        mouse + keyboard / bot → NetInput (ReadInputs)
@@ -1092,6 +1103,69 @@ follow:
   `SimState`, not Bevy entities, so their order is part of the state.
 - `SimState::checksum()` is an FNV-1a hash of the state for tests/logs; GGRS's
   own desync checksum comes from bevy_ggrs hashing `SimWorld`.
+- **3D (`sim::space`): the same integer model, extended.** Positions are
+  `i32` sub-units, `SUB_M = 1024` per metre (≈ 1 mm); velocities per tick,
+  timers in ticks. The soft mission boundary (3 km, hard clamp 3.5 km) keeps
+  coordinates under ±2²², so squared lengths and dot products fit `i64`; the
+  lock-cone test (`dot² ≥ cos²(20°)·|d|²`, cos² as a Q16 constant) widens to
+  `i128`. Aim is `yaw: u16` (65 536 per turn) and `pitch: i16` (clamped to
+  ±83°) taken **absolute** from the input; forward / right / up come from
+  `space::trig3`, a committed 4 096-entry Q16 quarter-wave table with integer
+  linear interpolation. Homing and steering are `v += (desired − v)·k/256`
+  with `desired = delta.scale_to(speed)`: no trig. Random directions are
+  rejection-sampled integer points from `SimRng`. Missile and enemy facing is
+  derived from velocity in the client and never stored. No `HashMap` in the
+  sim, no floats, no wall clock (the benchmark binary times from outside).
+
+### 3D battle simulation (`sim::space`, M1)
+
+The 3D battle (design/BATTLE_3D_PLAN.md, approved 2026-12-27) is rebuilt in
+`sim::space` beside the 2D sim, which is **frozen** (bug fixes only, decision
+11) and stays the default until cutover (M10). M1 is the sim core: ship flight,
+one enemy (Swarmer = the prototype's trash), missile batches with splash, the
+radial burst, the spawner at a fixed count, under SyncTest.
+
+- **State.** `SpaceState` holds everything gameplay reads: `params`
+  (players, seed, alive count), `frame`, `rng: SimRng`, `ships` (by handle),
+  `enemies` (ascending ID: one counter, `retain` keeps order), `missiles`
+  (launch order; target = enemy **ID**, binary-searched), `fissures`, totals,
+  and the last step's `events`. `Scratch` (grid, inbound counts, query
+  buffers) is derived each step: it clones empty and is ignored by `Hash` /
+  `PartialEq`, so it is never rolled back or checksummed.
+- **Step phases.** ships (absolute aim from input, WASD + up/down relative to
+  the aim, dash edge-triggered, soft boundary) → enemies (nearest living ship,
+  ties to the lower handle; steer with the prototype's integer `lerp`; ram =
+  contact damage + the Swarmer dies; farther than `RECYCLE_RANGE` from every
+  ship = recalled to a fissure) → grid rebuild → weapons per ship in handle
+  order (burst sphere, then the missile batch) → missiles (home, swept hit
+  test, then every impact of the tick applied in (missile order, enemy index)
+  order: direct damage + splash) → drop the dead → spawner.
+- **Targeting.** The lock cone (20°, 420 m) is measured from a **virtual
+  eye** `CAM_BACK` behind / `CAM_UP` above the ship along its aim, the chase
+  camera's offset, so the sim never reads the camera. `pick_batch` is the
+  prototype's: fewest inbound first, priority first among equals, then
+  nearest the crosshair, then lowest index; covered targets are skipped. The
+  inbound counts include every player's missiles, so two ships don't
+  overkill the same trash. The batch cooldown starts only when something
+  launched.
+- **Broad phase.** `grid::Grid` is `(cell key, enemy index)` pairs sorted as
+  a total order; a query scans the covering cells and returns indices sorted
+  ascending. Splash and burst use it; nearest-ship and the lock cone scan
+  linearly (≤ 4 ships; the cone only on firing ticks).
+- **M1 defaults (reversible).** Ships never go down (`SpaceShip::down()` is
+  `false`, hull floors at 0, the prototype's behaviour); M2 adds the 2D down /
+  fail rule. One fissure 450 m ahead; enemy count fixed by `--enemies`
+  (default 300); hit points are tenths of the prototype's.
+- **Client.** `--battle 3d` (synctest / p2p, or alone = a one-player local
+  SyncTest with a window) registers `SpaceWorld` + `SpaceRollbackPlugin`
+  instead of the 2D pair, reads input with `space::read_space_inputs` and
+  draws with `space::SpaceViewPlugin`. The local camera, crosshair and ship
+  rotation use the local undelayed aim (plan § 1.7).
+- **Benchmark.** `cargo run --release -p oni-sim --bin space_bench` prints
+  p50 / p99 / max step time at 100 / 300 / 500 enemies × 1 / 4 players with
+  scripted pilots holding fire into the front; CI runs it with `--gate`
+  (fails if the 500 × 4 p99 is over 1 ms). Re-run it in every milestone that
+  adds sim work.
 
 ### Verifying determinism
 
@@ -1108,7 +1182,10 @@ mismatch, on a run that doesn't reach its frame limit, and if the
 `--inject-desync` negative control is *not* caught (non-zero exit plus a
 reported mismatch), so the checker can't pass vacuously. The job has a timeout
 because a swallowed mismatch would otherwise stall the headless run forever.
-Run `ci/determinism-gate.sh` locally after `cargo build --release`.
+Run `ci/determinism-gate.sh` locally after `cargo build --release`. The gate
+runs both battles: the 2D runs as above, then the same SyncTest (4 players,
+500 enemies) and negative control with `--battle 3d`. The determinism workflow
+also runs the 3D sim benchmark with `--gate` before the SyncTests.
 
 ## Netcode
 
@@ -1425,9 +1502,10 @@ determinism rules on purpose (frame delta, `f32` trig, no rollback). Nothing in
 the game may depend on it. Delete the crate once the battle direction is
 decided; if 3D flight is chosen, the real version gets rebuilt inside `sim`
 and `client` under the rules above. 3D flight was chosen (TAKOAI-149); the
-proposed rebuild plan, milestones and the prototype parts that can't survive
-rollback are in `design/BATTLE_3D_PLAN.md` (TAKOAI-151, awaiting Wei's
-approval).
+rebuild plan, milestones and the prototype parts that can't survive
+rollback are in `design/BATTLE_3D_PLAN.md` (TAKOAI-151, approved by Wei on
+2026-12-27). M1 (TAKOAI-153) landed the sim core in `sim::space`; the
+prototype stays as the feel reference until cutover (M10) deletes it.
 
 Run: `cargo run -p proto_flight --release` (`--help` lists the bench,
 autopilot and capture flags). Its sky is the procedural galaxy skybox
@@ -1438,3 +1516,26 @@ count (0 / 500 / 2000); `--galaxy-seed N` (universe seed), `--galaxy N`,
 `--galaxy-pos X,Y,Z` choose the start, `--sky-shots DIR` saves three galaxies
 with different moods plus the home view at each background setting and exits. It loads `design/art/battleship-mech-3d/mech.glb`
 straight from the repo for the player (`--capsule` to skip it).
+
+The void fissure (TAKOAI-154, `src/fissure.rs`) is a real 3D object, not a
+billboard. Four twisted, cupped ribbon sheets with jagged spines are built as a
+procedural mesh. `shaders/fissure.wgsl` (a custom `Material`, unlit) cuts a
+crawling ragged lip, paints the pearly rim and the coloured seam, and fills the
+sheet with a second small "void" cubemap looked up by view direction. That
+lookup is the portal: from any angle the inside shows another sky, with no
+stencil pass. `shaders/fissure_lens.wgsl` bends space. It reads Bevy's
+`view_transmission_texture`, so it renders in the transmissive pass with depth
+writes off. It redraws the scene behind a lumpy shell around the tear and
+behind wider "halo" copies of each sheet, with a screen-space offset that falls
+to zero at its borders. Additive glow billboards, a far glow that fades in past
+`far_start`, and sparks and rocks drifting into the tear make up the haze and
+debris. Every colour and intensity is a `FissureParams` field. Three moods
+(`pearl` default, `violet`, `natural`) start from
+`design/art/space-sky/palette-rules-v1.md`. `--fissure-params FILE` overrides
+keys (`crates/proto_flight/fissure.params` is a complete example,
+`--fissure-dump MOOD` prints one), T reloads the file, M cycles moods, F hides
+the fissure, O orbits the camera around it and `--no-fissure` drops it for FPS
+comparisons. `--fissure-shots DIR` saves orbit stills (front, three-quarter,
+side, edge-on, end-on, back, 2 km) and three stills from inside the enemy
+stream at 300 enemies, then exits. Shaders load by path from the repo root (the
+asset root), like the mech.

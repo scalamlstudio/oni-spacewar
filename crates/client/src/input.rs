@@ -112,6 +112,7 @@ fn bot_input(brains: &mut BotBrains, handle: usize) -> NetInput {
         buttons,
         target_x: bot.target.x,
         target_y: bot.target.y,
+        ..default()
     }
 }
 
@@ -124,6 +125,7 @@ fn human_input(
         buttons: battle_buttons(keys, mouse),
         target_x: cursor.x,
         target_y: cursor.y,
+        ..default()
     }
 }
 

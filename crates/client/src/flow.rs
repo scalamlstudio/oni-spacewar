@@ -1199,6 +1199,7 @@ fn step_demo_battle(
             buttons: input::battle_buttons(&keys, &mouse),
             target_x: last_cursor.x,
             target_y: last_cursor.y,
+            ..Default::default()
         }
     };
     world.step(&[input]);
@@ -1304,6 +1305,7 @@ fn pilot_input(ship: &sim::Ship, goal: FxVec2, aim: FxVec2, buttons: u16, shoot:
         buttons,
         target_x: aim.x / SUB,
         target_y: aim.y / SUB,
+        ..Default::default()
     }
 }
 

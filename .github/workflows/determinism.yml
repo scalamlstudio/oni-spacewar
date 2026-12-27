@@ -41,6 +41,8 @@ jobs:
         run: cargo build --release --locked -p oni-client
       - name: Sim unit tests
         run: cargo test --release --locked -p oni-sim
+      - name: 3D sim benchmark (p99 <= 1 ms at 500 enemies x 4 players)
+        run: cargo run --release --locked -p oni-sim --bin space_bench -- --gate
       - name: SyncTest + negative control
         timeout-minutes: 10
         run: ci/determinism-gate.sh

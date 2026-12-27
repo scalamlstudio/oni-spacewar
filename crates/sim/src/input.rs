@@ -22,6 +22,17 @@ pub const INPUT_SKILL_2: u16 = 1 << 6;
 pub const INPUT_SKILL_3: u16 = 1 << 7;
 pub const INPUT_SKILL_4: u16 = 1 << 8;
 
+// 3D battle (`sim::space`, design/BATTLE_3D_PLAN.md § 1.7). There, WASD
+// is forward / back / strafe relative to the aim, `INPUT_FIRE` holds the
+// missile batches, and these add vertical thrust, dash and the burst.
+/// Thrust up / down along the aim's up axis (Space / Ctrl).
+pub const INPUT_ASCEND: u16 = 1 << 9;
+pub const INPUT_DESCEND: u16 = 1 << 10;
+/// Dash (Shift), edge-triggered in the sim.
+pub const INPUT_DASH: u16 = 1 << 11;
+/// Radial burst (right mouse), edge-triggered in the sim.
+pub const INPUT_BURST: u16 = 1 << 12;
+
 /// One player's input for one simulation tick. Must stay `Copy`, small and
 /// serialisable: GGRS sends it over the wire and predicts it on rollback.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Default, Debug, Serialize, Deserialize)]
@@ -31,6 +42,12 @@ pub struct NetInput {
     /// skills aim.
     pub target_x: i32,
     pub target_y: i32,
+    /// 3D battle only: absolute aim yaw (a full turn = 65 536, 0 = looking
+    /// down -Z, increasing turns left) and pitch (+ up, the sim clamps it
+    /// to `space::PITCH_LIMIT`). Absolute, not deltas, so a predicted frame
+    /// keeps looking the same way. Unused (0) in the 2D battle.
+    pub aim_yaw: u16,
+    pub aim_pitch: i16,
 }
 
 impl NetInput {
