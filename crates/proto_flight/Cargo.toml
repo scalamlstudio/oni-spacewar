@@ -9,4 +9,6 @@ publish.workspace = true
 
 [dependencies]
 bevy.workspace = true
+galaxy.workspace = true
+half = "=2.7.1"
 image = { version = "0.25", default-features = false, features = ["png", "gif"] }

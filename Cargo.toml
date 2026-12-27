@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sim", "crates/content", "crates/client", "crates/proto_flight"]
+members = ["crates/sim", "crates/content", "crates/client", "crates/proto_flight", "crates/galaxy"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,4 +19,5 @@ bincode = { version = "2", default-features = false, features = ["serde", "alloc
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png"] }
 sim = { path = "crates/sim", package = "oni-sim" }
+galaxy = { path = "crates/galaxy", package = "oni-galaxy" }
 content = { path = "crates/content", package = "oni-content" }

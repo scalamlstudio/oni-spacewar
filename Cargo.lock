@@ -5035,6 +5035,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oni-galaxy"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "libm",
+]
+
+[[package]]
 name = "oni-sim"
 version = "0.1.0"
 dependencies = [
@@ -5428,7 +5436,9 @@ name = "proto_flight"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "half",
  "image",
+ "oni-galaxy",
 ]
 
 [[package]]

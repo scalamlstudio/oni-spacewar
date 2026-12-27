@@ -1,0 +1,15 @@
+[package]
+name = "oni-galaxy"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Procedural galaxy (TAKOAI-150): Milky-Way-like star distribution generated
+# per sector from one seed, plus the per-mission skybox build. No Bevy.
+
+[lib]
+name = "galaxy"
+
+[dependencies]
+libm = "=0.2.16"
+image = { workspace = true }

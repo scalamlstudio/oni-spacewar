@@ -8,6 +8,9 @@
 //! trig freely. None of this code is meant to survive into the real game.
 //!
 //! Run: `cargo run -p proto_flight --release` (see `--help` for flags).
+//!
+//! The skybox comes from the procedural galaxy (TAKOAI-150, `sky.rs`); G jumps
+//! the player to another galactic position.
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
@@ -19,6 +22,8 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::window::{CursorGrabMode, CursorOptions, PresentMode, WindowResolution};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+mod sky;
 
 const FISSURE: Vec3 = Vec3::new(0.0, 0.0, -450.0);
 const FOV: f32 = 70.0 * PI / 180.0;
@@ -67,6 +72,9 @@ struct Cfg {
     capture: Option<String>,
     capsule: bool,
     vsync: bool,
+    galaxy_seed: u64,
+    galaxy_pos: Option<[f64; 3]>,
+    sky_shots: Option<String>,
 }
 
 fn parse_args() -> Option<Cfg> {
@@ -80,6 +88,9 @@ fn parse_args() -> Option<Cfg> {
         capture: None,
         capsule: false,
         vsync: false,
+        galaxy_seed: 1,
+        galaxy_pos: None,
+        sky_shots: None,
     };
     let mut i = 1;
     while i < args.len() {
@@ -103,6 +114,23 @@ fn parse_args() -> Option<Cfg> {
             }
             "--capsule" => cfg.capsule = true,
             "--vsync" => cfg.vsync = true,
+            "--galaxy-seed" => {
+                i += 1;
+                cfg.galaxy_seed = args[i].parse().expect("--galaxy-seed N");
+            }
+            "--galaxy-pos" => {
+                i += 1;
+                let v: Vec<f64> = args[i]
+                    .split(',')
+                    .map(|x| x.parse().expect("--galaxy-pos X,Y,Z (pc)"))
+                    .collect();
+                cfg.galaxy_pos = Some([v[0], v[1], v[2]]);
+            }
+            "--sky-shots" => {
+                i += 1;
+                cfg.sky_shots = Some(args[i].clone());
+                cfg.count = 0;
+            }
             "--make-gif" => {
                 make_gif(&args[i + 1], &args[i + 2]);
                 return None;
@@ -110,6 +138,7 @@ fn parse_args() -> Option<Cfg> {
             "--help" | "-h" => {
                 println!(
                     "proto_flight [--count 100|300|500] [--corridor] [--no-arrows|--all-arrows] [--capsule] [--vsync]\n\
+                     \x20            [--galaxy-seed N] [--galaxy-pos X,Y,Z] [--sky-shots DIR]\n\
                      \x20            [--autoplay] [--bench] [--capture DIR] | --make-gif DIR OUT.gif"
                 );
                 return None;
@@ -194,8 +223,6 @@ struct Player {
 
 #[derive(Component)]
 struct MainCam;
-#[derive(Component)]
-struct Stars;
 #[derive(Component)]
 struct Hud;
 
@@ -339,6 +366,7 @@ fn main() {
                 }),
         )
         .add_plugins(FrameTimeDiagnosticsPlugin::default())
+        .insert_resource(sky::Sky::new(cfg.galaxy_seed, cfg.galaxy_pos))
         .insert_resource(cfg)
         .insert_resource(Rng(0x9E37_79B9_7F4A_7C15))
         .insert_resource(ClearColor(Color::srgb(0.01, 0.01, 0.025)))
@@ -360,11 +388,13 @@ fn main() {
             shots: 0,
             shot_t: 0.0,
         })
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, sky::setup_sky).chain())
         .add_systems(
             Update,
             (
                 read_input,
+                sky::sky_input,
+                sky_shots,
                 autopilot,
                 move_player,
                 follow_camera,
@@ -566,26 +596,7 @@ fn setup(
         Transform::from_translation(FISSURE + Vec3::Z * 20.0),
     ));
 
-    // Starfield parented to an entity that follows the camera (at "infinity").
-    let star = meshes.add(Sphere::new(2.5).mesh().ico(0).unwrap());
-    let star_mat = mats.add(StandardMaterial {
-        base_color: Color::WHITE,
-        emissive: LinearRgba::rgb(3.0, 3.0, 3.5),
-        unlit: true,
-        ..default()
-    });
-    let stars = commands
-        .spawn((Stars, Transform::default(), Visibility::default()))
-        .id();
-    for _ in 0..1500 {
-        let p = rng.unit() * 2500.0;
-        let s = rng.range(0.4, 1.4);
-        commands.entity(stars).with_child((
-            Mesh3d(star.clone()),
-            MeshMaterial3d(star_mat.clone()),
-            Transform::from_translation(p).with_scale(Vec3::splat(s)),
-        ));
-    }
+    // The sky is the procedural galaxy skybox (sky.rs, TAKOAI-150).
     // Some dust near the play space so speed reads.
     let dust = meshes.add(Cuboid::new(0.4, 0.4, 0.4));
     let dust_mat = mats.add(StandardMaterial {
@@ -809,15 +820,13 @@ fn move_player(
 fn follow_camera(
     time: Res<Time>,
     player: Single<&Transform, (With<Player>, Without<MainCam>)>,
-    mut cam: Single<&mut Transform, (With<MainCam>, Without<Player>, Without<Stars>)>,
-    mut stars: Single<&mut Transform, (With<Stars>, Without<MainCam>, Without<Player>)>,
+    mut cam: Single<&mut Transform, (With<MainCam>, Without<Player>)>,
 ) {
     let dt = time.delta_secs();
     let target = player.translation + player.rotation * Vec3::new(0.0, CAM_UP, CAM_BACK);
     let k = 1.0 - (-14.0 * dt).exp();
     cam.translation = cam.translation.lerp(target, k);
     cam.rotation = player.rotation;
-    stars.translation = cam.translation;
 }
 
 // ---------------------------------------------------------------- combat
@@ -1770,6 +1779,7 @@ fn hud_text(
     enemies: Query<&Enemy>,
     missiles: Query<(), With<Missile>>,
     mut text: Single<&mut Text, With<Hud>>,
+    sky: Res<sky::Sky>,
 ) {
     let fps = diagnostics
         .get(&FrameTimeDiagnosticsPlugin::FPS)
@@ -1794,7 +1804,8 @@ fn hud_text(
          \n\
          WASD move  mouse look  Space/Ctrl up/down  Shift dash\n\
          LMB hold = homing missile batches  RMB radial burst\n\
-         1/2/3 = 100/300/500 enemies  C corridor  I arrows (nearest/all/off)  P autopilot  R reset  Esc free mouse",
+         1/2/3 = 100/300/500 enemies  C corridor  I arrows (nearest/all/off)  P autopilot  R reset  Esc free mouse\n\
+         {}",
         n[0],
         n[1],
         n[2],
@@ -1816,10 +1827,54 @@ fn hud_text(
         cd(combat.burst_cd),
         cd(player.dash_cd),
         if cfg.autoplay { "   [AUTOPILOT]" } else { "" },
+        sky.info,
     );
 }
 
 // ---------------------------------------------------------------- bench/capture
+
+/// `--sky-shots DIR`: one screenshot per reference galactic position, looking
+/// toward the galactic centre (world -X), then exit.
+fn sky_shots(
+    mut commands: Commands,
+    cfg: Res<Cfg>,
+    mut frame: Local<u32>,
+    mut sky: ResMut<sky::Sky>,
+    mut images: ResMut<Assets<Image>>,
+    mut skybox: Single<&mut bevy::light::Skybox>,
+    mut player: Single<&mut Player>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(dir) = cfg.sky_shots.as_ref() else {
+        return;
+    };
+    const PER: u32 = 45;
+    let shot = (*frame / PER) as usize;
+    let t = *frame % PER;
+    *frame += 1;
+    if shot >= galaxy::positions::ALL.len() {
+        exit.write(AppExit::Success);
+        return;
+    }
+    // In the disk: the band across the view. Above it: look down at the disk.
+    let pitch = if galaxy::positions::ALL[shot].1[2] > 1000.0 {
+        -0.45
+    } else {
+        0.08
+    };
+    player.yaw = FRAC_PI_2;
+    player.pitch = pitch;
+    if t == 0 {
+        sky.select(shot);
+        sky::rebuild(&mut sky, &mut images, &mut skybox);
+    }
+    if t == PER - 5 {
+        let name = galaxy::positions::ALL[shot].0.replace(' ', "_");
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(format!("{dir}/sky_{shot}_{name}.png")));
+    }
+}
 
 fn bench_and_capture(
     mut commands: Commands,
