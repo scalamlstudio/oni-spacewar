@@ -189,6 +189,47 @@ pub struct BattleFeedback {
     /// Missions fly the 3D battle (design/BATTLE_3D_PLAN.md M2, for
     /// playtests until cutover); same as `--battle 3d`.
     pub battle_3d: bool,
+    /// 3D battle: how off-screen trash is shown (design/BATTLE_3D_PLAN.md
+    /// § 3).
+    pub offscreen_trash: OffscreenTrash,
+}
+
+/// How the 3D battle points at off-screen trash. Priority targets and
+/// fissures always get their own pointers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OffscreenTrash {
+    /// Arrows on the nearest N (`space_hud::TRASH_POINTERS`), edge glow for
+    /// the rest.
+    #[default]
+    ArrowsAndGlow,
+    /// No trash arrows: every off-screen threat goes into the edge glow.
+    GlowOnly,
+    /// Arrows on the nearest N, no glow.
+    ArrowsOnly,
+}
+
+impl OffscreenTrash {
+    pub fn next(self) -> Self {
+        match self {
+            Self::ArrowsAndGlow => Self::GlowOnly,
+            Self::GlowOnly => Self::ArrowsOnly,
+            Self::ArrowsOnly => Self::ArrowsAndGlow,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ArrowsAndGlow => "Nearest arrows + glow",
+            Self::GlowOnly => "Glow only",
+            Self::ArrowsOnly => "Nearest arrows only",
+        }
+    }
+    pub fn arrows(self) -> bool {
+        self != Self::GlowOnly
+    }
+    pub fn glow(self) -> bool {
+        self != Self::ArrowsOnly
+    }
 }
 
 impl Default for BattleFeedback {
@@ -197,6 +238,7 @@ impl Default for BattleFeedback {
             damage_numbers: true,
             screen_shake: true,
             battle_3d: false,
+            offscreen_trash: OffscreenTrash::default(),
         }
     }
 }
@@ -546,6 +588,7 @@ enum SettingsClick {
     DamageNumbers,
     ScreenShake,
     Battle3d,
+    OffscreenTrash,
     Mute,
     Volume(Channel, bool),
 }
@@ -640,6 +683,10 @@ fn settings_clicks(
             SettingsClick::Battle3d => {
                 let b = &mut file.settings.battle;
                 b.battle_3d = !b.battle_3d;
+            }
+            SettingsClick::OffscreenTrash => {
+                let b = &mut file.settings.battle;
+                b.offscreen_trash = b.offscreen_trash.next();
             }
             SettingsClick::Mute => {
                 let a = &mut file.settings.audio;
@@ -841,6 +888,12 @@ fn battle_and_sound(p: &mut ChildSpawnerCommands, settings: &Settings) {
         "3D battle (playtest)",
         on_off(b.battle_3d),
         SettingsClick::Battle3d,
+    );
+    toggle_row(
+        p,
+        "3D off-screen trash",
+        b.offscreen_trash.label(),
+        SettingsClick::OffscreenTrash,
     );
     let a = &settings.audio;
     p.spawn(text("Sound", 18.0, TEXT));
@@ -1072,6 +1125,19 @@ mod tests {
                 .unwrap();
         assert!(s.battle.damage_numbers && !s.battle.screen_shake);
         assert_eq!((s.audio.sfx_volume(), s.audio.music_volume()), (0.0, 0.0));
+    }
+
+    #[test]
+    fn offscreen_trash_defaults_to_arrows_and_glow_and_cycles() {
+        let s = from_json(br##"{"version":1,"battle":{}}"##).unwrap();
+        assert_eq!(s.battle.offscreen_trash, OffscreenTrash::ArrowsAndGlow);
+        let s = from_json(br##"{"version":1,"battle":{"offscreen_trash":"glow_only"}}"##).unwrap();
+        assert_eq!(s.battle.offscreen_trash, OffscreenTrash::GlowOnly);
+        let mut m = OffscreenTrash::default();
+        for _ in 0..3 {
+            m = m.next();
+        }
+        assert_eq!(m, OffscreenTrash::default());
     }
 
     #[test]

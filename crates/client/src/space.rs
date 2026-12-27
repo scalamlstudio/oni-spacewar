@@ -22,39 +22,41 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::camera::Hdr;
+use bevy::gltf::GltfMaterialName;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::platform::collections::HashMap;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::world_serialization::WorldInstanceReady;
 use bevy_ggrs::{LocalInputs, LocalPlayers};
 use sim::input::{
     INPUT_ASCEND, INPUT_BURST, INPUT_DASH, INPUT_DESCEND, INPUT_DOWN, INPUT_FIRE, INPUT_LEFT,
     INPUT_RIGHT, INPUT_UP,
 };
 use sim::space::{
-    self, FxVec3, SpaceEnemyKind, SpaceEvent, SpaceState, BURST_COOLDOWN, BURST_RADIUS, CAM_BACK,
-    CAM_UP, DASH_COOLDOWN, PITCH_LIMIT, SHIP_HULL, SPLASH_RADIUS, SUB_M,
+    self, FxVec3, SpaceEnemyKind, SpaceEvent, SpaceState, BURST_RADIUS, CAM_BACK, CAM_UP,
+    PITCH_LIMIT, SPLASH_RADIUS, SUB_M,
 };
 use sim::{MissionStatus, NetInput};
 
-use crate::fx::SpaceEvents;
+use crate::art::ContentImages;
+use crate::fx::{self, FxArt, SpaceEvents};
 use crate::input::KeyboardPlayer;
+use crate::models::{self, Look, Models};
 use crate::rollback::{GameConfig, SpaceWorld};
 
 /// Camera field of view (the prototype's 70°).
-const FOV: f32 = 70.0 * std::f32::consts::PI / 180.0;
+pub const FOV: f32 = 70.0 * std::f32::consts::PI / 180.0;
 /// Lock cone half-angle, for the ring (the sim tests cos² of the same 20°).
 const LOCK_CONE: f32 = 20.0 * std::f32::consts::PI / 180.0;
 /// Mouse look: aim steps (65 536 per turn) per pixel (prototype 0.0025 rad).
 const LOOK_STEPS_PER_PX: f32 = 0.0025 * 65_536.0 / TAU;
 /// HUD plane distance in front of the camera (gizmo HUD, as the prototype).
-const HUD_D: f32 = 1.0;
+pub const HUD_D: f32 = 1.0;
 
 const C_LOCK: Color = Color::srgb(0.2, 1.0, 1.0);
-const C_HUNTER: Color = Color::srgb(1.0, 0.2, 1.0);
-const C_WARDEN: Color = Color::srgb(1.0, 0.9, 0.2);
 
 /// Sim position to Bevy metres.
 pub fn to_vec3(v: FxVec3) -> Vec3 {
@@ -134,11 +136,20 @@ fn release_cursor(cursor: &mut CursorOptions) {
     }
 }
 
+/// `--autopilot`: bots fly [`autopilot`] instead of the scripted pilot.
+#[derive(Resource, Default)]
+pub struct Autopilot(pub bool);
+
 /// GGRS `ReadInputs` for SyncTest / p2p: the human on the first local
-/// handle, scripted pilots on the rest (or all of them with `--bot`).
+/// handle, scripted pilots on the rest (or all of them with `--bot`), or
+/// the autoplay pilot with `--autopilot` (it reads the current world, so
+/// its inputs are as deterministic as any player's).
+#[allow(clippy::too_many_arguments)]
 pub fn read_space_inputs(
     mut commands: Commands,
     local_players: Res<LocalPlayers>,
+    world: Res<SpaceWorld>,
+    pilot: Option<Res<Autopilot>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     keyboard: Res<KeyboardPlayer>,
@@ -151,7 +162,11 @@ pub fn read_space_inputs(
         let input = match (&keys, &mouse) {
             (Some(keys), Some(mouse)) if i == 0 && keyboard.0 => human_input(keys, mouse, &aim),
             _ => {
-                let input = space::scripted_inputs(*tick, handle + 1)[handle];
+                let input = if pilot.as_ref().is_some_and(|p| p.0) {
+                    autopilot(&world, handle, false)
+                } else {
+                    space::scripted_inputs(*tick, handle + 1)[handle]
+                };
                 if i == 0 {
                     aim.yaw = input.aim_yaw as f32;
                     aim.pitch = input.aim_pitch as f32;
@@ -263,7 +278,8 @@ pub fn autopilot(world: &SpaceState, handle: usize, passive: bool) -> NetInput {
 
 // ------------------------------------------------------------------ view
 
-/// Windowed 3D view: placeholder primitives, chase camera, gizmo HUD.
+/// Windowed 3D view: models by content ID (placeholder primitives until
+/// Art ships one), chase camera, gizmo HUD, readability (`space_hud`).
 pub struct SpaceViewPlugin {
     /// `--shots DIR` (SyncTest / p2p only): save frames for a capture, then
     /// quit.
@@ -278,19 +294,26 @@ impl Plugin for SpaceViewPlugin {
         app.init_resource::<SpaceEvents>()
             .init_resource::<Pool>()
             .init_resource::<LocalAim>()
+            .init_resource::<Models>()
+            .init_resource::<ContentImages>()
+            .add_plugins((
+                crate::space_hud::SpaceHudPlugin,
+                crate::audio::SpaceAudioPlugin,
+            ))
             .add_systems(Startup, make_kit)
             .add_systems(Update, update_aim)
             .add_systems(
                 Update,
                 (
                     build_scene,
+                    spawn_fx,
                     sync_ships,
                     sync_enemies,
                     sync_missiles,
                     sync_shots,
-                    spawn_fx,
                     animate_fx,
                     camera,
+                    animate_billboards,
                     hud,
                 )
                     .chain()
@@ -309,26 +332,41 @@ impl Plugin for SpaceViewPlugin {
     }
 }
 
+// ------------------------------------------------------------ FX tuning
+
+/// Art's strips as camera-facing billboards: longest side in metres.
+pub const FX_HIT_M: f32 = 4.0;
+pub const FX_HIT_SHIP_M: f32 = 6.0;
+pub const FX_DEATH_TRASH_M: f32 = 8.0;
+pub const FX_DEATH_HUNTER_M: f32 = 18.0;
+pub const FX_DEATH_WARDEN_M: f32 = 34.0;
+/// Most billboards alive at once; extra ones are skipped.
+pub const MAX_BILLBOARDS: usize = 96;
+/// Burst ring: how long it takes to reach `BURST_RADIUS` (s).
+pub const BURST_RING_SECS: f32 = 0.45;
+
+/// Player tints for the grayscale mech's `primary` material (§ 6) and the
+/// placeholder cone.
+const TINTS: [LinearRgba; 4] = [
+    LinearRgba::rgb(0.3, 0.8, 1.0),
+    LinearRgba::rgb(1.0, 0.75, 0.2),
+    LinearRgba::rgb(0.4, 1.0, 0.4),
+    LinearRgba::rgb(1.0, 0.4, 0.9),
+];
+
 #[derive(Resource)]
 struct Kit {
-    ship_mesh: Handle<Mesh>,
     ship_mats: Vec<Handle<StandardMaterial>>,
     down_mat: Handle<StandardMaterial>,
-    trash_mesh: Handle<Mesh>,
-    swarmer_mat: Handle<StandardMaterial>,
-    spitter_mat: Handle<StandardMaterial>,
-    hunter_mesh: Handle<Mesh>,
-    hunter_mat: Handle<StandardMaterial>,
-    warden_mesh: Handle<Mesh>,
-    warden_mat: Handle<StandardMaterial>,
-    missile_mesh: Handle<Mesh>,
-    missile_mat: Handle<StandardMaterial>,
-    shot_mesh: Handle<Mesh>,
-    shot_mat: Handle<StandardMaterial>,
     boom_mesh: Handle<Mesh>,
     splash_mat: Handle<StandardMaterial>,
     boom_mat: Handle<StandardMaterial>,
     burst_mat: Handle<StandardMaterial>,
+    /// Thin unit ring (radius 1) in the XZ plane, for burst rings.
+    burst_ring_mesh: Handle<Mesh>,
+    burst_ring_mat: Handle<StandardMaterial>,
+    /// Unit quad facing +Z, for billboards.
+    quad: Handle<Mesh>,
     tear_mesh: Handle<Mesh>,
     tear_mat: Handle<StandardMaterial>,
     ring_mesh: Handle<Mesh>,
@@ -339,9 +377,9 @@ struct Kit {
 
 /// Everything the battle scene spawned; despawned on teardown.
 #[derive(Component)]
-struct SpaceScene;
+pub struct SpaceScene;
 #[derive(Component)]
-struct MainCam;
+pub struct MainCam;
 #[derive(Component)]
 struct HudText;
 #[derive(Component)]
@@ -349,22 +387,51 @@ struct Banner;
 #[derive(Component)]
 struct ShipView(usize);
 
+/// A shipped ship model's tintable parts (its `primary` material's mesh
+/// entities), found once the glTF scene has spawned.
+#[derive(Component)]
+struct ShipParts {
+    parts: Vec<Entity>,
+    live: Handle<StandardMaterial>,
+    down: Handle<StandardMaterial>,
+}
+
 /// Client-side entity bookkeeping (not sim state).
 #[derive(Resource, Default)]
 struct Pool {
     built: bool,
-    enemies: HashMap<u32, Entity>,
+    enemies: HashMap<u32, (Entity, SpaceEnemyKind)>,
     missiles: Vec<Entity>,
     shots: Vec<Entity>,
 }
 
-/// A short-lived growing sphere (splash, kill, burst).
+/// A short-lived growing mesh (splash sphere, burst ring, ship-down boom).
 #[derive(Component)]
 struct Fx {
     t: f32,
     max: f32,
     size: f32,
+    /// Grows linearly (rings) rather than with a fast start (spheres).
+    linear: bool,
 }
+
+/// One of Art's strips playing on a camera-facing quad.
+#[derive(Component)]
+struct Billboard {
+    t: f32,
+    frame_secs: f32,
+    frames: u32,
+    material: Handle<StandardMaterial>,
+}
+
+/// Strip images the 3D battle plays (preloaded with the scene).
+const STRIPS: [&FxArt; 5] = [
+    &fx::HIT_ENEMY,
+    &fx::HIT_SHIP,
+    &fx::DEATH_SWARMER,
+    &fx::DEATH_SPITTER,
+    &fx::DEATH_WARDEN,
+];
 
 fn make_kit(
     mut commands: Commands,
@@ -387,37 +454,12 @@ fn make_kit(
             ..default()
         })
     };
-    // Player tints (placeholder; Art's mech arrives in M3).
-    let tints = [
-        LinearRgba::rgb(0.3, 0.8, 1.0),
-        LinearRgba::rgb(1.0, 0.75, 0.2),
-        LinearRgba::rgb(0.4, 1.0, 0.4),
-        LinearRgba::rgb(1.0, 0.4, 0.9),
-    ];
     let kit = Kit {
-        ship_mesh: meshes.add(Cone {
-            radius: 1.2,
-            height: 3.2,
-        }),
-        ship_mats: tints.iter().map(|&c| emissive(&mut mats, c, 1.5)).collect(),
+        ship_mats: TINTS.iter().map(|&c| emissive(&mut mats, c, 1.5)).collect(),
         down_mat: mats.add(StandardMaterial {
             base_color: Color::srgb(0.25, 0.25, 0.28),
             ..default()
         }),
-        trash_mesh: meshes.add(Cone {
-            radius: 0.9,
-            height: 2.6,
-        }),
-        swarmer_mat: emissive(&mut mats, LinearRgba::rgb(0.9, 0.12, 0.1), 2.0),
-        spitter_mat: emissive(&mut mats, LinearRgba::rgb(0.9, 0.35, 0.6), 2.0),
-        hunter_mesh: meshes.add(Sphere::new(3.0).mesh().ico(1).unwrap()),
-        hunter_mat: emissive(&mut mats, LinearRgba::rgb(1.0, 0.1, 1.0), 6.0),
-        warden_mesh: meshes.add(Torus::new(4.0, 8.0)),
-        warden_mat: emissive(&mut mats, LinearRgba::rgb(1.0, 0.8, 0.1), 4.0),
-        missile_mesh: meshes.add(Capsule3d::new(0.25, 1.4)),
-        missile_mat: emissive(&mut mats, LinearRgba::rgb(0.2, 0.9, 1.0), 10.0),
-        shot_mesh: meshes.add(Sphere::new(0.5).mesh().ico(1).unwrap()),
-        shot_mat: emissive(&mut mats, LinearRgba::rgb(1.0, 0.3, 0.1), 12.0),
         boom_mesh: meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap()),
         splash_mat: additive(
             &mut mats,
@@ -431,9 +473,16 @@ fn make_kit(
         ),
         burst_mat: additive(
             &mut mats,
-            Color::srgba(0.4, 0.8, 1.0, 0.12),
-            LinearRgba::rgb(0.2, 0.5, 1.0),
+            Color::srgba(0.4, 0.8, 1.0, 0.08),
+            LinearRgba::rgb(0.15, 0.35, 0.8),
         ),
+        burst_ring_mesh: meshes.add(Torus::new(0.97, 1.0)),
+        burst_ring_mat: additive(
+            &mut mats,
+            Color::srgba(0.5, 0.9, 1.0, 0.6),
+            LinearRgba::rgb(1.2, 2.6, 4.0),
+        ),
+        quad: meshes.add(Rectangle::new(1.0, 1.0)),
         tear_mesh: meshes.add(Capsule3d::new(5.0, 160.0)),
         tear_mat: emissive(&mut mats, LinearRgba::rgb(0.7, 0.3, 1.0), 12.0),
         ring_mesh: meshes.add(Torus::new(55.0, 58.0)),
@@ -447,6 +496,41 @@ fn make_kit(
     commands.insert_resource(kit);
 }
 
+/// Asset stores the model registry needs.
+#[derive(bevy::ecs::system::SystemParam)]
+struct ModelStores<'w> {
+    models: ResMut<'w, Models>,
+    art: ResMut<'w, ContentImages>,
+    server: Option<Res<'w, AssetServer>>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    mats: ResMut<'w, Assets<StandardMaterial>>,
+    graphs: ResMut<'w, Assets<AnimationGraph>>,
+    images: ResMut<'w, Assets<Image>>,
+}
+
+impl ModelStores<'_> {
+    fn look(&mut self, id: &'static str) -> Look {
+        self.models.look(
+            id,
+            &mut self.art,
+            self.server.as_deref(),
+            &mut self.meshes,
+            &mut self.mats,
+            &mut self.graphs,
+        )
+    }
+}
+
+/// The bundle that draws `look` (primitive) or spawns its glTF scene.
+fn spawn_look(commands: &mut Commands, look: &Look, tf: Transform) -> Entity {
+    match look {
+        Look::Primitive { mesh, material, .. } => commands
+            .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), tf))
+            .id(),
+        Look::Model { scene, .. } => commands.spawn((WorldAssetRoot(scene.clone()), tf)).id(),
+    }
+}
+
 /// Spawns the battle scene the first frame a [`SpaceWorld`] exists, and
 /// switches the 2D camera off for it.
 #[allow(clippy::too_many_arguments)]
@@ -458,6 +542,7 @@ fn build_scene(
     mut gizmo_store: ResMut<GizmoConfigStore>,
     mut cams2d: Query<&mut Camera, With<Camera2d>>,
     mut events: ResMut<SpaceEvents>,
+    mut stores: ModelStores,
 ) {
     if pool.built {
         return;
@@ -466,6 +551,11 @@ fn build_scene(
     events.reset();
     for mut cam in &mut cams2d {
         cam.is_active = false;
+    }
+    // Decode the strips now, so the first kill doesn't hitch.
+    for strip in STRIPS {
+        let ModelStores { art, images, .. } = &mut stores;
+        art.get(images, strip.id);
     }
     commands.insert_resource(ClearColor(Color::srgb(0.01, 0.01, 0.025)));
     commands.insert_resource(GlobalAmbientLight {
@@ -476,6 +566,7 @@ fn build_scene(
     let (gc, _) = gizmo_store.config_mut::<DefaultGizmoConfigGroup>();
     gc.depth_bias = -1.0; // gizmos are HUD: always on top
     gc.line.width = 2.0;
+    crate::space_hud::spawn_hud(&mut commands, &mut gizmo_store);
     commands.spawn((
         SpaceScene,
         MainCam,
@@ -503,14 +594,29 @@ fn build_scene(
         },
         Transform::from_xyz(1.0, 2.0, 1.5).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+    // Resolve every model ID now (shipped model or placeholder), so the
+    // first spawn of each doesn't stall.
+    for id in models::ids::ALL {
+        stores.look(id);
+    }
+    let ship_look = stores.look(models::ids::SHIP);
     for (i, _) in world.ships.iter().enumerate() {
-        commands.spawn((
-            SpaceScene,
-            ShipView(i),
-            Mesh3d(kit.ship_mesh.clone()),
-            MeshMaterial3d(kit.ship_mats[i % kit.ship_mats.len()].clone()),
-            Transform::default(),
-        ));
+        let ent = spawn_look(&mut commands, &ship_look, Transform::default());
+        let mut e = commands.entity(ent);
+        e.insert((SpaceScene, ShipView(i)));
+        match &ship_look {
+            Look::Primitive { .. } => {
+                e.insert(MeshMaterial3d(
+                    kit.ship_mats[i % kit.ship_mats.len()].clone(),
+                ));
+            }
+            Look::Model { idle, .. } => {
+                if let Some((graph, node)) = idle {
+                    e.insert(IdleClip(graph.clone(), *node));
+                }
+                e.observe(ship_model_ready);
+            }
+        }
     }
     // Void fissures: a glowing tear with rings and a light, at the sim's points.
     for &f in &world.fissures {
@@ -566,14 +672,15 @@ fn build_scene(
         HudText,
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(15.0),
+            font_size: FontSize::Px(13.0),
             ..default()
         },
-        TextColor(Color::srgb(0.85, 0.95, 1.0)),
+        TextColor(Color::srgba(0.85, 0.95, 1.0, 0.6)),
+        TextLayout::justify(Justify::Right),
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(10.0),
-            top: Val::Px(8.0),
+            right: Val::Px(10.0),
+            bottom: Val::Px(8.0),
             ..default()
         },
     ));
@@ -599,13 +706,77 @@ fn build_scene(
         ));
 }
 
+/// The ship model's idle clip, played once its scene has spawned.
+#[derive(Component)]
+struct IdleClip(Handle<AnimationGraph>, AnimationNodeIndex);
+
+/// A ship's glTF scene has spawned: loop its idle clip and give its
+/// `primary` material the player's tint (§ 6: grayscale mechs are tinted
+/// per player by the client). Nothing else about the model is touched.
+#[allow(clippy::too_many_arguments)]
+fn ship_model_ready(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    views: Query<(&ShipView, Option<&IdleClip>)>,
+    mut players: Query<&mut AnimationPlayer>,
+    names: Query<(&GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    let root = ready.entity;
+    let Ok((view, idle)) = views.get(root) else {
+        return;
+    };
+    let mut parts = Vec::new();
+    let mut source = None;
+    for child in children.iter_descendants(root) {
+        if let (Some(IdleClip(graph, node)), Ok(mut player)) = (idle, players.get_mut(child)) {
+            player.play(*node).repeat();
+            commands
+                .entity(child)
+                .insert(AnimationGraphHandle(graph.clone()));
+        }
+        if let Ok((name, mat)) = names.get(child) {
+            if name.0 == "primary" {
+                parts.push(child);
+                source.get_or_insert(mat.0.clone());
+            }
+        }
+    }
+    let Some(base) = source.and_then(|h| mats.get(&h).cloned()) else {
+        warn!("ship model has no `primary` material to tint");
+        return;
+    };
+    let tint = TINTS[view.0 % TINTS.len()];
+    let tinted = |k: f32| {
+        let c = base.base_color.to_linear();
+        StandardMaterial {
+            base_color: Color::from(LinearRgba::rgb(
+                c.red * tint.red * k,
+                c.green * tint.green * k,
+                c.blue * tint.blue * k,
+            )),
+            ..base.clone()
+        }
+    };
+    let live = mats.add(tinted(1.0));
+    let down = mats.add(tinted(0.25));
+    for &p in &parts {
+        commands.entity(p).insert(MeshMaterial3d(live.clone()));
+    }
+    commands
+        .entity(root)
+        .insert(ShipParts { parts, live, down });
+}
+
 /// The world is gone (the demo flow left Battle): despawn the scene, hand
 /// the screen back to the 2D camera and free the cursor.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn teardown_scene(
     mut commands: Commands,
     mut pool: ResMut<Pool>,
     scene: Query<Entity, With<SpaceScene>>,
-    fx: Query<Entity, With<Fx>>,
+    fx: Query<Entity, Or<(With<Fx>, With<Billboard>)>>,
     mut cams2d: Query<&mut Camera, With<Camera2d>>,
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
@@ -617,7 +788,7 @@ fn teardown_scene(
     for e in scene
         .iter()
         .chain(fx.iter())
-        .chain(pool.enemies.drain().map(|(_, e)| e))
+        .chain(pool.enemies.drain().map(|(_, (e, _))| e))
         .chain(pool.missiles.drain(..))
         .chain(pool.shots.drain(..))
     {
@@ -632,7 +803,7 @@ fn teardown_scene(
 }
 
 /// The first local handle (the ship the camera follows).
-fn local_handle(local: Option<&LocalPlayers>) -> usize {
+pub fn local_handle(local: Option<&LocalPlayers>) -> usize {
     local.and_then(|l| l.0.first().copied()).unwrap_or(0)
 }
 
@@ -647,51 +818,64 @@ fn ship_rotation(world: &SpaceState, i: usize, local: usize, aim: &LocalAim) -> 
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn sync_ships(
+    mut commands: Commands,
     world: Res<SpaceWorld>,
     kit: Res<Kit>,
     local: Option<Res<LocalPlayers>>,
     aim: Res<LocalAim>,
+    mut stores: ModelStores,
     mut ships: Query<(
         &ShipView,
         &mut Transform,
-        &mut MeshMaterial3d<StandardMaterial>,
+        Option<&mut MeshMaterial3d<StandardMaterial>>,
+        Option<&ShipParts>,
     )>,
 ) {
     let me = local_handle(local.as_deref());
-    for (view, mut tf, mut mat) in &mut ships {
+    let facing = stores.look(models::ids::SHIP).facing();
+    for (view, mut tf, mat, parts) in &mut ships {
         let Some(s) = world.ships.get(view.0) else {
             continue;
         };
         tf.translation = to_vec3(s.pos);
-        // The cone's tip is +Y; point it along the aim (-Z).
-        tf.rotation = ship_rotation(&world, view.0, me, &aim) * Quat::from_rotation_x(-FRAC_PI_2);
-        let want = if s.down() {
-            &kit.down_mat
-        } else {
-            &kit.ship_mats[view.0 % kit.ship_mats.len()]
-        };
-        if mat.0 != *want {
-            mat.0 = want.clone();
+        tf.rotation = ship_rotation(&world, view.0, me, &aim) * facing;
+        if let Some(mut mat) = mat {
+            let want = if s.down() {
+                &kit.down_mat
+            } else {
+                &kit.ship_mats[view.0 % kit.ship_mats.len()]
+            };
+            if mat.0 != *want {
+                mat.0 = want.clone();
+            }
+        }
+        if let Some(p) = parts {
+            let want = if s.down() { &p.down } else { &p.live };
+            for &e in &p.parts {
+                commands.entity(e).insert(MeshMaterial3d(want.clone()));
+            }
         }
     }
 }
 
+/// Rotation from the sim's forward (-Z) to the velocity's direction.
 fn along_velocity(v: FxVec3) -> Quat {
     let v = to_vec3(v);
     if v.length_squared() > 1e-6 {
-        Quat::from_rotation_arc(Vec3::Y, v.normalize())
+        Quat::from_rotation_arc(Vec3::NEG_Z, v.normalize())
     } else {
         Quat::IDENTITY
     }
 }
 
-fn enemy_look(kit: &Kit, kind: SpaceEnemyKind) -> (&Handle<Mesh>, &Handle<StandardMaterial>) {
+fn enemy_model(kind: SpaceEnemyKind) -> &'static str {
     match kind {
-        SpaceEnemyKind::Swarmer => (&kit.trash_mesh, &kit.swarmer_mat),
-        SpaceEnemyKind::Spitter => (&kit.trash_mesh, &kit.spitter_mat),
-        SpaceEnemyKind::Hunter => (&kit.hunter_mesh, &kit.hunter_mat),
-        SpaceEnemyKind::Warden => (&kit.warden_mesh, &kit.warden_mat),
+        SpaceEnemyKind::Swarmer => models::ids::SWARMER,
+        SpaceEnemyKind::Spitter => models::ids::SPITTER,
+        SpaceEnemyKind::Hunter => models::ids::HUNTER,
+        SpaceEnemyKind::Warden => models::ids::WARDEN,
     }
 }
 
@@ -699,37 +883,35 @@ fn sync_enemies(
     mut commands: Commands,
     time: Res<Time>,
     world: Res<SpaceWorld>,
-    kit: Res<Kit>,
+    mut stores: ModelStores,
     mut pool: ResMut<Pool>,
     mut tfs: Query<&mut Transform>,
 ) {
     let pool = &mut *pool;
     let spin = time.elapsed_secs();
     for e in &world.enemies {
+        let look = stores.look(enemy_model(e.kind));
         let rot = if e.kind == SpaceEnemyKind::Warden {
             // The gold ring faces the ship and turns slowly.
             Quat::from_rotation_z(spin)
         } else {
-            along_velocity(e.vel)
+            along_velocity(e.vel) * look.facing()
         };
         let tf = Transform::from_translation(to_vec3(e.pos)).with_rotation(rot);
         match pool.enemies.get(&e.id) {
-            Some(&ent) => {
+            Some(&(ent, _)) => {
                 if let Ok(mut t) = tfs.get_mut(ent) {
                     *t = tf;
                 }
             }
             None => {
-                let (mesh, mat) = enemy_look(&kit, e.kind);
-                let ent = commands
-                    .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), tf))
-                    .id();
-                pool.enemies.insert(e.id, ent);
+                let ent = spawn_look(&mut commands, &look, tf);
+                pool.enemies.insert(e.id, (ent, e.kind));
             }
         }
     }
     // Gone from the sim (killed, or rolled back before its spawn).
-    pool.enemies.retain(|id, ent| {
+    pool.enemies.retain(|id, (ent, _)| {
         let alive = world.enemy_index(*id).is_some();
         if !alive {
             commands.entity(*ent).despawn();
@@ -743,21 +925,14 @@ fn sync_enemies(
 fn sync_pool(
     commands: &mut Commands,
     pool: &mut Vec<Entity>,
-    mesh: &Handle<Mesh>,
-    mat: &Handle<StandardMaterial>,
+    look: &Look,
     n: usize,
     q: &mut Query<(&mut Transform, &mut Visibility)>,
     place: impl Fn(usize) -> Transform,
 ) {
     while pool.len() < n {
-        let ent = commands
-            .spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(mat.clone()),
-                Transform::default(),
-                Visibility::Hidden,
-            ))
-            .id();
+        let ent = spawn_look(commands, look, Transform::default());
+        commands.entity(ent).insert(Visibility::Hidden);
         pool.push(ent);
     }
     for (i, &ent) in pool.iter().enumerate() {
@@ -776,20 +951,22 @@ fn sync_pool(
 fn sync_missiles(
     mut commands: Commands,
     world: Res<SpaceWorld>,
-    kit: Res<Kit>,
+    mut stores: ModelStores,
     mut pool: ResMut<Pool>,
     mut q: Query<(&mut Transform, &mut Visibility)>,
 ) {
+    let look = stores.look(models::ids::MISSILE);
+    let facing = look.facing();
     sync_pool(
         &mut commands,
         &mut pool.missiles,
-        &kit.missile_mesh,
-        &kit.missile_mat,
+        &look,
         world.missiles.len(),
         &mut q,
         |i| {
             let m = &world.missiles[i];
-            Transform::from_translation(to_vec3(m.pos)).with_rotation(along_velocity(m.vel))
+            Transform::from_translation(to_vec3(m.pos))
+                .with_rotation(along_velocity(m.vel) * facing)
         },
     );
 }
@@ -797,45 +974,153 @@ fn sync_missiles(
 fn sync_shots(
     mut commands: Commands,
     world: Res<SpaceWorld>,
-    kit: Res<Kit>,
+    mut stores: ModelStores,
     mut pool: ResMut<Pool>,
     mut q: Query<(&mut Transform, &mut Visibility)>,
 ) {
+    let look = stores.look(models::ids::ENEMY_SHOT);
     sync_pool(
         &mut commands,
         &mut pool.shots,
-        &kit.shot_mesh,
-        &kit.shot_mat,
+        &look,
         world.shots.len(),
         &mut q,
         |i| Transform::from_translation(to_vec3(world.shots[i].pos)),
     );
 }
 
-/// One-shot spheres from the deduped events (`fx::SpaceEvents`).
-fn spawn_fx(mut commands: Commands, kit: Res<Kit>, events: Res<SpaceEvents>) {
+/// Which of Art's strips an event plays, and how big (m), and where.
+fn strip_for(
+    ev: &SpaceEvent,
+    world: &SpaceState,
+    pool: &Pool,
+    me: usize,
+) -> Option<(&'static FxArt, f32, FxVec3)> {
+    let kind_of = |id: u32| {
+        world
+            .enemy_index(id)
+            .map(|i| world.enemies[i].kind)
+            .or_else(|| pool.enemies.get(&id).map(|e| e.1))
+    };
+    Some(match *ev {
+        SpaceEvent::Impact { pos, .. } => (&fx::HIT_ENEMY, FX_HIT_M, pos),
+        SpaceEvent::Killed { id, pos, .. } => match kind_of(id)? {
+            SpaceEnemyKind::Swarmer => (&fx::DEATH_SWARMER, FX_DEATH_TRASH_M, pos),
+            SpaceEnemyKind::Spitter => (&fx::DEATH_SPITTER, FX_DEATH_TRASH_M, pos),
+            SpaceEnemyKind::Hunter => (&fx::DEATH_SPITTER, FX_DEATH_HUNTER_M, pos),
+            SpaceEnemyKind::Warden => (&fx::DEATH_WARDEN, FX_DEATH_WARDEN_M, pos),
+        },
+        SpaceEvent::ShipHit { ship, .. } if ship as usize == me => {
+            (&fx::HIT_SHIP, FX_HIT_SHIP_M, world.ships.get(me)?.pos)
+        }
+        _ => return None,
+    })
+}
+
+/// One-shot FX from the deduped events (`fx::SpaceEvents`): Art's strips
+/// as billboards, splash spheres, burst rings.
+#[allow(clippy::too_many_arguments)]
+fn spawn_fx(
+    mut commands: Commands,
+    kit: Res<Kit>,
+    world: Res<SpaceWorld>,
+    pool: Res<Pool>,
+    local: Option<Res<LocalPlayers>>,
+    events: Res<SpaceEvents>,
+    mut stores: ModelStores,
+    billboards: Query<(), With<Billboard>>,
+) {
+    let me = local_handle(local.as_deref());
     let splash = SPLASH_RADIUS as f32 / SUB_M as f32;
     let burst = BURST_RADIUS as f32 / SUB_M as f32;
+    let mut live = billboards.iter().count();
     for ev in events.fresh() {
-        let (at, mat, max, size) = match *ev {
-            SpaceEvent::Impact { pos, .. } => (pos, &kit.splash_mat, 0.3, splash),
-            SpaceEvent::Killed { pos, .. } => (pos, &kit.boom_mat, 0.35, 2.4),
-            SpaceEvent::BurstFired { pos, .. } => (pos, &kit.burst_mat, 0.45, burst),
-            SpaceEvent::ShipDown { pos, .. } => (pos, &kit.boom_mat, 0.8, 12.0),
+        if let Some((strip, size, at)) = strip_for(ev, &world, &pool, me) {
+            let ModelStores {
+                art, images, mats, ..
+            } = &mut stores;
+            if let Some(image) = art.get(images, strip.id).filter(|_| live < MAX_BILLBOARDS) {
+                live += 1;
+                let material = mats.add(StandardMaterial {
+                    base_color_texture: Some(image),
+                    alpha_mode: AlphaMode::Blend,
+                    unlit: true,
+                    cull_mode: None,
+                    uv_transform: strip_uv(0, strip.frames),
+                    ..default()
+                });
+                commands.spawn((
+                    Billboard {
+                        t: 0.0,
+                        frame_secs: strip.frame_ms as f32 / 1000.0,
+                        frames: strip.frames,
+                        material: material.clone(),
+                    },
+                    Mesh3d(kit.quad.clone()),
+                    MeshMaterial3d(material),
+                    Transform::from_translation(to_vec3(at)).with_scale(Vec3::splat(size)),
+                ));
+            }
+        }
+        let (at, mesh, mat, max, size, linear) = match *ev {
+            SpaceEvent::Impact { pos, .. } => {
+                (pos, &kit.boom_mesh, &kit.splash_mat, 0.3, splash, false)
+            }
+            SpaceEvent::BurstFired { pos, .. } => {
+                // A ring racing out to the burst's reach, over a faint shell.
+                commands.spawn((
+                    Fx {
+                        t: 0.0,
+                        max: 0.45,
+                        size: burst,
+                        linear: false,
+                    },
+                    Mesh3d(kit.boom_mesh.clone()),
+                    MeshMaterial3d(kit.burst_mat.clone()),
+                    Transform::from_translation(to_vec3(pos)).with_scale(Vec3::splat(0.1)),
+                ));
+                (
+                    pos,
+                    &kit.burst_ring_mesh,
+                    &kit.burst_ring_mat,
+                    BURST_RING_SECS,
+                    burst,
+                    true,
+                )
+            }
+            SpaceEvent::ShipDown { pos, .. } => {
+                (pos, &kit.boom_mesh, &kit.boom_mat, 0.8, 12.0, false)
+            }
             _ => continue,
         };
         commands.spawn((
-            Fx { t: 0.0, max, size },
-            Mesh3d(kit.boom_mesh.clone()),
+            Fx {
+                t: 0.0,
+                max,
+                size,
+                linear,
+            },
+            Mesh3d(mesh.clone()),
             MeshMaterial3d(mat.clone()),
             Transform::from_translation(to_vec3(at)).with_scale(Vec3::splat(0.1)),
         ));
     }
 }
 
+/// UV window of frame `i` of an `n`-frame one-row strip.
+fn strip_uv(i: u32, n: u32) -> bevy::math::Affine2 {
+    let w = 1.0 / n.max(1) as f32;
+    bevy::math::Affine2::from_scale_angle_translation(
+        Vec2::new(w, 1.0),
+        0.0,
+        Vec2::new(i as f32 * w, 0.0),
+    )
+}
+
 fn animate_fx(
     mut commands: Commands,
     time: Res<Time>,
+    cam: Single<&Transform, (With<MainCam>, Without<Fx>)>,
     mut q: Query<(Entity, &mut Fx, &mut Transform)>,
 ) {
     for (e, mut fx, mut tf) in &mut q {
@@ -844,14 +1129,52 @@ fn animate_fx(
             commands.entity(e).despawn();
             continue;
         }
-        tf.scale = Vec3::splat(0.1 + fx.size * (fx.t / fx.max).sqrt());
+        let k = fx.t / fx.max;
+        if fx.linear {
+            // Rings lie in their XZ plane: turn them to face the camera.
+            tf.rotation = cam.rotation * Quat::from_rotation_x(FRAC_PI_2);
+            tf.scale = Vec3::splat(0.1 + fx.size * k);
+        } else {
+            tf.scale = Vec3::splat(0.1 + fx.size * k.sqrt());
+        }
+    }
+}
+
+/// Steps each billboard's strip frame, faces it to the camera, and fades
+/// the last frame out.
+fn animate_billboards(
+    mut commands: Commands,
+    time: Res<Time>,
+    cam: Single<&Transform, (With<MainCam>, Without<Billboard>)>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut q: Query<(Entity, &mut Billboard, &mut Transform)>,
+) {
+    for (e, mut b, mut tf) in &mut q {
+        b.t += time.delta_secs();
+        let total = b.frame_secs * b.frames as f32;
+        if b.t >= total {
+            commands.entity(e).despawn();
+            continue;
+        }
+        tf.rotation = cam.rotation;
+        let frame = ((b.t / b.frame_secs) as u32).min(b.frames - 1);
+        if let Some(mut m) = mats.get_mut(&b.material) {
+            m.uv_transform = strip_uv(frame, b.frames);
+            let last = frame + 1 == b.frames;
+            let fade = if last {
+                1.0 - (b.t - frame as f32 * b.frame_secs) / b.frame_secs
+            } else {
+                1.0
+            };
+            m.base_color = Color::srgba(1.0, 1.0, 1.0, fade);
+        }
     }
 }
 
 /// Chase camera at the sim's virtual eye offset (`CAM_BACK` / `CAM_UP`), so
 /// the drawn lock-cone ring matches the sim's cone. A down ship's camera
 /// pulls back and keeps watching.
-fn camera(
+pub fn camera(
     time: Res<Time>,
     world: Res<SpaceWorld>,
     local: Option<Res<LocalPlayers>>,
@@ -872,6 +1195,9 @@ fn camera(
     cam.rotation = rot;
 }
 
+/// Crosshair, lock-cone ring, lock diamonds, a small status line and the
+/// end banners (markers, pointers, glow and the hull / cooldown / goal HUD
+/// are `space_hud`'s).
 #[allow(clippy::too_many_arguments)]
 fn hud(
     mut g: Gizmos,
@@ -888,22 +1214,11 @@ fn hud(
     let Some(ship) = world.ships.get(me) else {
         return;
     };
+    let v = crate::space_hud::View::new(&cam, window.width() / window.height().max(1.0));
     let tan = (FOV * 0.5).tan();
-    let aspect = window.width() / window.height().max(1.0);
-    let inv = cam.to_matrix().inverse();
-    // Screen space in "height units": y in [-1, 1].
-    let world_at = |s: Vec2| {
-        cam.translation + cam.rotation * Vec3::new(s.x * HUD_D * tan, s.y * HUD_D * tan, -HUD_D)
-    };
-    let to_screen = |p: FxVec3| {
-        let v = inv.transform_point3(to_vec3(p));
-        let depth = -v.z;
-        let s = Vec2::new(v.x, v.y) / (depth.max(1e-3) * tan);
-        (depth > 0.5 && s.y.abs() <= 1.0 && s.x.abs() <= aspect).then_some(s)
-    };
     let ring = |g: &mut Gizmos, c: Vec2, r: f32, color: Color| {
         g.linestrip(
-            (0..=32).map(|i| world_at(c + Vec2::from_angle(i as f32 / 32.0 * TAU) * r)),
+            (0..=32).map(|i| v.world_at(c + Vec2::from_angle(i as f32 / 32.0 * TAU) * r)),
             color,
         );
     };
@@ -936,91 +1251,32 @@ fn hud(
     chased.sort_unstable();
     chased.dedup();
     for id in chased {
-        let Some(s) = world
-            .enemy_index(id)
-            .and_then(|i| to_screen(world.enemies[i].pos))
-        else {
+        let Some(e) = world.enemy_index(id).map(|i| &world.enemies[i]) else {
             continue;
         };
+        let (s, depth) = v.project(to_vec3(e.pos));
+        if !v.visible(s, depth) {
+            continue;
+        }
         let r = 0.012;
         g.linestrip(
-            [Vec2::Y, Vec2::X, -Vec2::Y, -Vec2::X, Vec2::Y].map(|d| world_at(s + d * r)),
+            [Vec2::Y, Vec2::X, -Vec2::Y, -Vec2::X, Vec2::Y].map(|d| v.world_at(s + d * r)),
             C_LOCK,
         );
     }
-    // Priority targets: corner brackets and an HP bar (placeholder for M3's
-    // markers and pointers).
-    let mut targets = Vec::new();
-    for e in world.priority_left() {
-        let (color, name) = match e.kind {
-            SpaceEnemyKind::Hunter => (C_HUNTER, "Hunter"),
-            _ => (C_WARDEN, "Warden"),
-        };
-        let frac = e.hp as f32 / e.max_hp.max(1) as f32;
-        let dist = e.pos.dist_squared(ship.pos).isqrt() / SUB_M as i64;
-        targets.push(format!("{name} {:.0}% {dist} m", 100.0 * frac));
-        let Some(s) = to_screen(e.pos) else {
-            continue;
-        };
-        let r = 0.045;
-        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-            let c = s + Vec2::new(sx, sy) * r;
-            g.line(
-                world_at(c),
-                world_at(c - Vec2::new(sx * r * 0.5, 0.0)),
-                color,
-            );
-            g.line(
-                world_at(c),
-                world_at(c - Vec2::new(0.0, sy * r * 0.5)),
-                color,
-            );
-        }
-        let left = s + Vec2::new(-r, r * 1.4);
-        g.line(
-            world_at(left),
-            world_at(left + Vec2::new(2.0 * r, 0.0)),
-            Color::srgba(0.3, 0.3, 0.3, 0.8),
-        );
-        g.line(
-            world_at(left),
-            world_at(left + Vec2::new(2.0 * r * frac, 0.0)),
-            color,
-        );
-    }
-    let secs = |t: u16| t as f32 / 60.0;
-    let ready = |cd: u16, full: u16| {
-        if cd == 0 {
-            "ready".to_string()
-        } else {
-            format!("{:.1}s", secs(cd).min(secs(full)))
-        }
-    };
     let out = ship.pos.length() > sim::space::BOUNDARY_RADIUS as i64;
-    let goal = world.mission.goal_line().unwrap_or_default();
-    let hull = if ship.down() {
-        "DOWN".to_string()
-    } else {
-        format!("{:.0}%", 100.0 * ship.hull as f32 / SHIP_HULL as f32)
-    };
     let look = if aim.human && !aim.grabbed {
         "\nclick to grab the mouse"
     } else {
         ""
     };
     text.0 = format!(
-        "{goal}{}{}\n\
-         P{} hull {hull}  kills {}  burst {}  dash {}\n\
-         enemies {}  shots {}  team kills {}  | {} | frame {}{}{look}",
-        if targets.is_empty() { "" } else { ":  " },
-        targets.join("   "),
+        "P{}  kills {}  team kills {}  enemies {}  shots {}  | {} | frame {}{}{look}",
         me + 1,
         ship.kills,
-        ready(ship.burst_cd, BURST_COOLDOWN),
-        ready(ship.dash_cd, DASH_COOLDOWN),
+        world.kills,
         world.enemies.len(),
         world.shots.len(),
-        world.kills,
         status.0,
         world.frame,
         if out {
