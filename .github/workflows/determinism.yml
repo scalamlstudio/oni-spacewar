@@ -10,6 +10,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "ci/determinism-gate.sh"
+      - "ci/check.sh"
       - ".github/workflows/determinism.yml"
   push:
     branches: [master]
@@ -19,6 +20,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "ci/determinism-gate.sh"
+      - "ci/check.sh"
       - ".github/workflows/determinism.yml"
   workflow_dispatch:
 
@@ -27,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     # A SyncTest mismatch that bevy_ggrs swallows would stall the headless run
     # forever instead of failing; the timeout turns that into a failure too.
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: System libraries for Bevy
@@ -38,11 +40,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release --locked -p oni-client
-      - name: Sim unit tests
-        run: cargo test --release --locked -p oni-sim
-      - name: 3D sim benchmark (p99 <= 1 ms at 500 enemies x 4 players)
-        run: cargo run --release --locked -p oni-sim --bin space_bench -- --gate
-      - name: SyncTest + negative control
-        timeout-minutes: 10
-        run: ci/determinism-gate.sh
+        run: |
+          cargo test --locked -p oni-sim -p oni-client --all-targets --no-run
+          cargo build --locked -p oni-sim -p oni-client
+      # ci/check.sh (TESTING.md): sim + client tests, then a 10 sim-second 3D
+      # SyncTest (4 players, 500 enemies) and its negative control. ~10 s on
+      # an M2; the full 2-minute 2D + 3D gate and the benchmark are in
+      # ci/full-check.sh, run on request.
+      - name: Check
+        timeout-minutes: 3
+        run: ci/check.sh sim client

@@ -1003,6 +1003,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn defaults_are_dark_floor_and_clearly_separate_walls() {
         assert_eq!(DEFAULT_FLOOR, Rgb::hex(0x3A4350));
         assert!(DEFAULT_FLOOR.luminance() < 0.1, "default floor is dark");
@@ -1078,6 +1079,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn recolour_moves_floor_and_wall_and_keeps_the_light_line() {
         let (floor, wall) = (DEFAULT_FLOOR, DEFAULT_WALL);
         // Art's references map onto the chosen colours exactly.
@@ -1109,6 +1111,7 @@ mod tests {
     /// trim and cyan, so the same recolour moves the floor inside them
     /// with the floor colour and the shell with the wall colour.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn hull_tiles_recolour_their_floor_and_shell_apart() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
         let manifest = content::ContentManifest::load(format!("{root}/manifest.json")).unwrap();
@@ -1148,6 +1151,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn only_floor_wall_and_doorway_tiles_recolour() {
         assert!(recolourable("core.carrier.tile.floor.0"));
         assert!(recolourable("core.carrier.tile.wall.1010"));

@@ -50,7 +50,7 @@ under [`crates/`](crates/), separate from the design docs — see
      `%APPDATA%\oni-spacewar\save.json` (Windows); `ONI_SAVE_DIR` overrides
  - `cargo run --release --bin oni-spacewar -- --autoplay --missions 2` — scripted demo run (QA)
  - `cargo run --release --bin oni-spacewar -- synctest --players 1` — rollback sandbox
- - `cargo test` — tests
+ - `ci/check.sh` — the default check (fmt, clippy, tests, short SyncTest; ≤ 30 s, see [`TESTING.md`](TESTING.md)); `ci/full-check.sh` — the opt-in full run
 
 ### Design
 

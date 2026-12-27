@@ -9,6 +9,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/galaxy.yml"
+      - "ci/check.sh"
   push:
     branches: [master]
     paths:
@@ -16,6 +17,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/galaxy.yml"
+      - "ci/check.sh"
   workflow_dispatch:
 
 jobs:
@@ -26,5 +28,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Galaxy tests
-        run: cargo test --locked -p oni-galaxy --release -- --nocapture
+      - name: Build
+        run: cargo test --locked -p oni-galaxy --all-targets --no-run
+      - name: Check
+        timeout-minutes: 2
+        run: ci/check.sh galaxy

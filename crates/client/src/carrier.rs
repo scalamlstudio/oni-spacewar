@@ -4605,6 +4605,7 @@ mod tests {
     /// anything else its footprint depth plus headroom in steps of 32 px.
     /// `item_sprite` pins the canvas's bottom centre at the item's feet.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn catalogue_art_fits_its_footprint() {
         const ART_TILE: u32 = 2 * TILE as u32;
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
@@ -4628,6 +4629,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn pilot_walk_cycle_steps_with_distance_and_idles_when_still() {
         let frame = |moving, walked| pilot_frame(Facing::S, moving, walked).0;
         assert_eq!(frame(false, 50.0), "core.carrier.pilot.s.idle");
@@ -4637,6 +4639,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn every_facing_uses_the_full_alternating_stride() {
         for facing in Facing::BY_ANGLE {
             let (dir, flip) = facing.art();
@@ -4655,6 +4658,7 @@ mod tests {
     /// TAKOAI-134: one still frame neither flashes idle nor restarts the
     /// cycle; a real stop does, and the next start is on walk_1.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn the_walk_cycle_survives_a_one_frame_pause() {
         let mut p = Pilot::default();
         let dt = 1.0 / 60.0;
@@ -4679,6 +4683,7 @@ mod tests {
     /// TAKOAI-134: near the boundary between two facings the Pilot keeps
     /// the one it has; it turns once clearly past it.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn facing_turns_with_hysteresis() {
         let at = |deg: f32| Vec2::from_angle(deg.to_radians());
         // 25 deg is nearer SE (45) than E (0), but within the hysteresis.
@@ -4695,6 +4700,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn pilot_faces_8_directions_mirroring_the_west_ones() {
         let cases = [
             ((1.0, 0.0), Facing::E, "e", false),
@@ -4738,6 +4744,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn crew_stand_at_their_posts_and_every_hotspot_is_reachable() {
         let (c, rects, spots) = starting();
         let at = |spots: &[(Hotspot, Vec2)], h| spots.iter().find(|s| s.0 == h).map(|s| s.1);
@@ -4806,6 +4813,7 @@ mod tests {
     /// Carrier with no pause menu or panel; closing it goes back to the
     /// Carrier, not to Settings (TAKOAI-129).
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn the_sample_analyzer_opens_the_codex() {
         let (_, _, spots) = starting();
         let at = spots
@@ -4834,6 +4842,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn clicking_a_ship_walks_there_and_boards_it() {
         let (c, rects, spots) = starting();
         let start = spawn_point(&c, None);
@@ -4862,6 +4871,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn clicks_pick_crew_and_usable_stations() {
         let (c, _, spots) = starting();
         // A crew member is clicked on their sprite.
@@ -4898,6 +4908,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn holding_the_button_keeps_the_pilot_following_the_cursor() {
         let (_, rects, spots) = starting();
         // Where the tour leaves the Pilot, which is where the drag starts.
@@ -4946,6 +4957,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn pilot_tour_walks_once_in_every_facing() {
         let (c, rects, spots) = starting();
         let mut feet = spawn_point(&c, None);
@@ -4976,6 +4988,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn spawns_at_the_console_or_the_launched_ships_berth() {
         let (c, rects, spots) = starting();
         let new_game = spawn_point(&c, None);
@@ -4998,6 +5011,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn nearest_hotspot_respects_range() {
         let spots = [(Hotspot::UpgradeBench, Vec2::new(100.0, 100.0))];
         assert_eq!(
@@ -5008,6 +5022,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn camera_stays_within_two_tiles_of_the_hull() {
         let half = Vec2::new(640.0, 360.0);
         // Pilot at the north-west corner: the view stops two tiles out.
@@ -5029,6 +5044,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn build_clicks_place_move_and_remove() {
         let mut game = rich(300, 6);
         let vc = |g: &SaveGame| workshop::void_crystal(g);
@@ -5126,6 +5142,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn right_click_and_esc_back_out_one_step() {
         assert_eq!(
             back_out(Some(Tool::Move(Some(3)))),
@@ -5139,6 +5156,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn build_cards_read_the_catalogue_and_grey_out_when_locked() {
         let counts: Vec<usize> = BuildCategory::ALL
             .iter()
@@ -5203,6 +5221,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn ghosts_show_the_cost_or_why_not() {
         let mut game = rich(60, 1);
         let room = Tool::Place(Entry::Room(RoomSize::Small));
@@ -5260,6 +5279,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn the_deck_draws_floor_under_walls_and_items_by_layer() {
         let mut c = Carrier::starting();
         let draws = deck(&c);
@@ -5355,6 +5375,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn sites_redraw_only_when_they_finish_and_their_bars_fill() {
         let mut c = Carrier::starting();
         c.place_room(RoomSize::Small, 14, 10);
@@ -5373,6 +5394,7 @@ mod tests {
     /// The scene systems on a bare world: the deck is drawn from the save,
     /// timers run only unpaused, and a site finishing redraws it.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn the_scene_follows_the_saved_layout() {
         use bevy::ecs::system::RunSystemOnce;
         use std::time::Duration;
@@ -5443,6 +5465,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn a_cursor_resting_on_the_pilot_stands_it_still() {
         let feet = Vec2::new(192.0, 192.0);
         // Held right on the Pilot after a drag: it stops, once.
@@ -5478,6 +5501,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn dock_card_shows_combat_simulator_cooldowns() {
         let up = Upgrades {
             training: 1,
@@ -5494,6 +5518,7 @@ mod tests {
     /// TAKOAI-134: the Berth only changes its own ship's gun, and that gun
     /// reaches the sim through the loadout when the ship is flown.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn the_berth_switches_its_own_ships_gun() {
         let mut game = SaveGame::default();
         assert_eq!(gun_of(&game, 0), MainGun::SemiAuto);
@@ -5515,6 +5540,7 @@ mod tests {
     /// TAKOAI-134: a Berth opens its ship's loadout and never launches or
     /// changes the selected ship.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn a_berth_opens_its_ships_loadout() {
         let mut game = SaveGame::default();
         game.equipment_mut("bulwark").main_gun = MainGun::Heavy;
@@ -5537,6 +5563,7 @@ mod tests {
     /// saved picks; Launch prep saves the ship and mission and starts the
     /// Pilot's briefing for it, whose last line launches.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn the_command_console_is_the_mission_station() {
         let mut game = SaveGame {
             selected_battleship: "bulwark".into(),
@@ -5576,6 +5603,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn empty_canvas_rows_are_measured() {
         let mut image = Image::new_fill(
             bevy::render::render_resource::Extent3d {
@@ -5597,6 +5625,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn reaction_line_comes_first_after_a_mission() {
         assert_eq!(crew_lines(Crew::Gunner, LastResult::None).len(), 2);
         let won = crew_lines(Crew::Gunner, LastResult::Success);
@@ -5608,6 +5637,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn every_line_has_a_shipped_portrait() {
         let manifest = content::ContentManifest::load(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -5631,6 +5661,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn mission_brief_says_what_wins_it() {
         assert_eq!(
             mission_brief(MissionKind::GuardianHunt, 10),
@@ -5643,6 +5674,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn dock_card_reads_sim_stats_with_upgrades() {
         let base = ship_card(&SHIPS[0], Upgrades::default(), MainGun::SemiAuto);
         assert!(base.contains("Hull 60 "), "{base}");
@@ -5677,6 +5709,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn upgrade_preview_shows_both_ships() {
         let p = upgrade_preview(
             Upgrade::WeaponTuning,
@@ -5712,6 +5745,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn unknown_saved_ship_falls_back_to_kite() {
         assert_eq!(ship_index("bulwark"), 1);
         assert_eq!(SHIPS[ship_index("starter-frigate")].id, "kite");

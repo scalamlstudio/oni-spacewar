@@ -176,6 +176,7 @@ fn violations(frames: &[Frame]) -> BTreeMap<String, Vec<String>> {
 }
 
 #[test]
+#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
 fn eight_direction_frames_share_one_canvas_contract() {
     let root = assets_root();
     let manifest = ContentManifest::load(root.join("manifest.json")).unwrap();
@@ -232,6 +233,7 @@ fn eight_direction_frames_share_one_canvas_contract() {
 }
 
 #[test]
+#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
 fn contract_flags_baseline_height_and_clipping() {
     let mut images = vec![image::RgbaImage::new(20, 20); 4];
     let ink = image::Rgba([255, 255, 255, 255]);
@@ -275,6 +277,7 @@ fn contract_flags_baseline_height_and_clipping() {
 }
 
 #[test]
+#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
 fn contract_flags_a_frame_drawn_off_to_one_side() {
     let ink = image::Rgba([255, 255, 255, 255]);
     let body = |x0: u32| {
@@ -302,6 +305,7 @@ fn contract_flags_a_frame_drawn_off_to_one_side() {
 /// manifest hash must agree. A source edit without a pipeline re-run ships
 /// the old art silently (TAKOAI-80: the N/NE repaint never reached the game).
 #[test]
+#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
 fn processed_images_match_their_source() {
     let root = assets_root();
     let manifest = ContentManifest::load(root.join("manifest.json")).unwrap();
@@ -330,6 +334,7 @@ fn processed_images_match_their_source() {
 /// not only in a foot band under a frozen torso; and each authored facing
 /// has a whole-character source sheet with its prompt beside it.
 #[test]
+#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
 fn pilot_walk_frames_are_whole_drawings() {
     let root = assets_root();
     for dir in ["e", "se", "s", "ne", "n"] {

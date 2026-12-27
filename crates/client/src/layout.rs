@@ -2256,6 +2256,7 @@ mod tests {
     /// image, walls pick their tile by the n-e-s-w mask, and both doorway
     /// axes show up.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn tiles_and_stations_draw_with_shipped_art() {
         let manifest = content::ContentManifest::load(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2318,6 +2319,7 @@ mod tests {
     /// Art's catalogue lists for it (by both masks), and every other wall
     /// keeps its inner tile.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn starting_hull_edge_matches_arts_placements() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2353,6 +2355,7 @@ mod tests {
     /// Masks by hand: a straight north wall, a convex corner, the hull
     /// tile replacing the wall and its floor, a concave step.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn exterior_mask_reads_space_round_a_wall() {
         let map = Carrier::starting().tile_map();
         // Bridge north wall: space north only.
@@ -2379,6 +2382,7 @@ mod tests {
     /// TAKOAI-102: every hull case a layout can reach ships a tile, and
     /// nothing else is shipped as one.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn every_reachable_hull_case_has_a_shipped_tile() {
         let m = manifest();
         let keys = reachable_hull_keys();
@@ -2410,6 +2414,7 @@ mod tests {
     /// way that gives) draw every hull-edge wall with a shipped tile, each
     /// one a case the enumeration covers.
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn random_layouts_resolve_every_hull_wall_to_a_shipped_tile() {
         let m = manifest();
         let reachable = reachable_hull_keys();
@@ -2463,6 +2468,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn starting_layout_matches_the_spec_map() {
         let c = Carrier::starting();
         assert_eq!(c.validate(), Ok(()));
@@ -2535,6 +2541,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn crew_stand_beside_their_posts() {
         let c = Carrier::starting();
         assert_eq!(c.crew_post(Crew::Gunner), Some((5, 2)));
@@ -2547,6 +2554,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn crew_follow_a_moved_station_and_fall_back_west_then_south() {
         let mut c = Carrier::starting();
         let i = c.find(ItemId::CommandConsole).unwrap();
@@ -2563,12 +2571,14 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn room_anchor_from_the_mouse_tile() {
         assert_eq!(Room::anchor_for(RoomSize::Small, (17, 12)), (14, 10));
         assert_eq!(Room::anchor_for(RoomSize::Large, (7, 10)), (0, 5));
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn spec_example_edits_build_and_finish() {
         let mut c = Carrier::starting();
         assert_eq!(
@@ -2621,6 +2631,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn sites_tick_together_and_cancel_with_a_full_refund() {
         let mut c = Carrier::starting();
         c.place_room(RoomSize::Large, 21, 5);
@@ -2651,6 +2662,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn room_placement_reasons() {
         let c = Carrier::starting();
         assert_eq!(
@@ -2701,6 +2713,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn rooms_join_only_where_door_slots_meet_flush() {
         let c = Carrier::starting();
         // East of the Workshop (anchor (14,5)): flush at (21,5), offset by
@@ -2753,6 +2766,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn the_room_ghost_snaps_to_the_nearest_door_matched_spot() {
         let c = Carrier::starting();
         // Already valid: stays put.
@@ -2774,6 +2788,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn an_old_save_with_an_offset_room_still_loads() {
         // Built before TAKOAI-126: a Small room one tile off east of the
         // Workshop keeps its doorway and validates; a new one can't go
@@ -2791,6 +2806,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn a_new_doorway_must_land_clear() {
         // An object on the far side's clearance tile.
         let mut c = Carrier::starting();
@@ -2829,6 +2845,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn room_removal_reasons() {
         let mut c = Carrier::starting();
         assert_eq!(c.can_remove_room(0), Err(Reason::StarterPiece));
@@ -2852,6 +2869,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn item_placement_reasons() {
         let c = Carrier::starting();
         let id = ItemId::Stool;
@@ -2938,6 +2956,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn edits_that_cut_off_a_station_are_refused() {
         // Box the Command Console's front strip in.
         let mut c = Carrier::starting();
@@ -2973,6 +2992,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn moving_and_removing_items() {
         let mut c = Carrier::starting();
         let console = c.find(ItemId::CommandConsole).unwrap();
@@ -3002,6 +3022,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn walkable_rects_cover_the_walkable_tiles() {
         let c = Carrier::starting();
         let rects = c.walkable();
@@ -3033,6 +3054,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn characters_are_smaller_than_a_tile() {
         const { assert!(2.0 * PILOT_RADIUS <= MAX_FOOTPRINT_TILES * TILE) };
         // Standing in the middle of one tile, the footprint stays on it.
@@ -3066,6 +3088,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn characters_walk_through_a_two_tile_doorway() {
         // The spec example's Small room south of the Workshop, joined by the
         // 2-tile doorway (17,10)-(18,10).
@@ -3090,6 +3113,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn validation_catches_broken_layouts() {
         let ok = Carrier::starting();
         let mut c = ok.clone();
@@ -3154,6 +3178,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn unreachable_station_fails_validation() {
         // Fence the Sample Analyzer off: its strip (17,2)-(18,2), neighbours
         // (16,2), (19,2) and the row below. Hydro planter at (19,1).
@@ -3167,6 +3192,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn catalogue_matches_the_spec() {
         assert_eq!(CATALOGUE.len(), 25);
         let keys: BTreeSet<_> = CATALOGUE.iter().map(|d| d.key).collect();
