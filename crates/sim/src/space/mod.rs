@@ -26,6 +26,7 @@
 pub mod density;
 pub mod fx3;
 pub mod grid;
+pub mod roles;
 pub mod trig3;
 
 use core::hash::{Hash, Hasher};
@@ -39,6 +40,7 @@ use crate::state::Fnv1a;
 pub use density::{DensityProfile, Director, DEFAULT_TIER, TIERS};
 pub use fx3::{dm, m, mps, FxVec3, SUB_M, TICKS};
 use grid::Grid;
+pub use roles::{affix_fits, Birth, Blast, ScorchPatch, SpaceElite};
 
 /// Most ships in one mission.
 pub const MAX_PLAYERS: usize = crate::state::MAX_PLAYERS;
@@ -132,8 +134,8 @@ pub const SPITTER_SHOT_SPEED: i32 = mps(45);
 pub const SPITTER_SHOT_DAMAGE: i32 = 20;
 /// Ticks between Spitter shots, rolled per shot (prototype 3–5 s).
 pub const SPITTER_COOLDOWN: (i32, i32) = (3 * TICKS, 5 * TICKS);
-/// Hunter (prototype priority target, placeholder until M5): fast, holds
-/// 60 m and orbits, fires bursts of leading shots.
+/// Hunter (the prototype's priority target, a goal role since M5): fast,
+/// holds 60 m and orbits, fires bursts of leading shots.
 pub const HUNTER_SPEED: i32 = mps(75);
 pub const HUNTER_TURN: i32 = fx3::rate256(25);
 pub const HUNTER_HOLD: i32 = m(60);
@@ -145,21 +147,22 @@ pub const HUNTER_SHOT_DAMAGE: i32 = 60;
 pub const HUNTER_BURST: u8 = 4;
 pub const HUNTER_BURST_GAP: u16 = 7;
 pub const HUNTER_COOLDOWN: u16 = 132;
-/// Warden (the prototype's gold ring, placeholder until M5): slow, holds the
-/// line between the fissure and the ship, fires a shotgun spread.
-pub const WARDEN_SPEED: i32 = mps(20);
-pub const WARDEN_TURN: i32 = fx3::rate256(10);
-pub const WARDEN_RADIUS: i32 = m(8);
-pub const WARDEN_HP: i32 = 4500;
-/// How far in front of the ship (toward the fissure) the Warden holds.
-pub const WARDEN_LINE: i32 = m(130);
-pub const WARDEN_RANGE: i32 = m(300);
-pub const WARDEN_SHOT_SPEED: i32 = mps(55);
-pub const WARDEN_SHOT_DAMAGE: i32 = 50;
-pub const WARDEN_PELLETS: usize = 24;
+/// Gold-ring Warden (the prototype's gold ring, a goal role since M5; the
+/// shield Warden is [`SpaceEnemyKind::Warden`]): slow, holds the line
+/// between the fissure and the ship, fires a shotgun spread.
+pub const GOLD_WARDEN_SPEED: i32 = mps(20);
+pub const GOLD_WARDEN_TURN: i32 = fx3::rate256(10);
+pub const GOLD_WARDEN_RADIUS: i32 = m(8);
+pub const GOLD_WARDEN_HP: i32 = 4500;
+/// How far in front of the ship (toward the fissure) it holds.
+pub const GOLD_WARDEN_LINE: i32 = m(130);
+pub const GOLD_WARDEN_RANGE: i32 = m(300);
+pub const GOLD_WARDEN_SHOT_SPEED: i32 = mps(55);
+pub const GOLD_WARDEN_SHOT_DAMAGE: i32 = 50;
+pub const GOLD_WARDEN_PELLETS: usize = 24;
 /// Pellet scatter: a random offset of this length (/1024) added to the aim.
-pub const WARDEN_SPREAD: i32 = 358;
-pub const WARDEN_COOLDOWN: u16 = 192;
+pub const GOLD_WARDEN_SPREAD: i32 = 358;
+pub const GOLD_WARDEN_COOLDOWN: u16 = 192;
 /// Enemy shots live this long and hit a ship within this distance.
 pub const SHOT_LIFE: u16 = (6 * TICKS) as u16;
 pub const SHOT_HIT_RADIUS: i32 = dm(16);
@@ -252,6 +255,8 @@ pub struct SpaceShip {
     pub prev_buttons: u16,
     pub kills: u32,
     pub missiles_fired: u32,
+    /// Ticks left slowed by a Chilling elite's hit.
+    pub chill: u16,
 }
 
 impl SpaceShip {
@@ -300,52 +305,102 @@ pub enum SpaceEnemyKind {
     /// Prototype shooter: holds its range and orbits, fires single shots;
     /// one-hit kill, rams like trash when it gets that close.
     Spitter,
-    /// Priority target (placeholder from the prototype until M5): fast,
-    /// orbits close, bursts of leading shots.
-    Hunter,
-    /// Priority target (the prototype's gold-ring Warden, placeholder until
-    /// M5): holds the line toward the fissure, shotgun spread.
+    /// Charger ([`roles`]): stops, shows its charge line, dashes along it.
+    Lancer,
+    /// Death-bomber: dies (or touches a ship) into a swelling blast sphere.
+    Bloater,
+    /// Summoner: hangs back by the fissure, its sac pulses, releases Swarmers.
+    Brood,
+    /// Buffer (the 2D Warden): keeps away, shields allies in its sphere.
     Warden,
+    /// Goal role (the prototype's Hunter): fast, orbits close, bursts of
+    /// leading shots.
+    Hunter,
+    /// Goal role (the prototype's gold-ring Warden): holds the line toward
+    /// the fissure, shotgun spread.
+    GoldWarden,
 }
 
 impl SpaceEnemyKind {
+    pub const ALL: [Self; 8] = [
+        Self::Swarmer,
+        Self::Spitter,
+        Self::Lancer,
+        Self::Bloater,
+        Self::Brood,
+        Self::Warden,
+        Self::Hunter,
+        Self::GoldWarden,
+    ];
+
+    /// Hit radius of a normal (non-elite) one.
     pub fn radius(self) -> i32 {
         match self {
             Self::Swarmer | Self::Spitter => SWARMER_RADIUS,
+            Self::Lancer => roles::LANCER_RADIUS,
+            Self::Bloater => roles::BLOATER_RADIUS,
+            Self::Brood => roles::BROOD_RADIUS,
+            Self::Warden => roles::WARDEN_RADIUS,
             Self::Hunter => HUNTER_RADIUS,
-            Self::Warden => WARDEN_RADIUS,
+            Self::GoldWarden => GOLD_WARDEN_RADIUS,
         }
     }
     pub fn max_hp(self) -> i32 {
         match self {
             Self::Swarmer | Self::Spitter => SWARMER_HP,
+            Self::Lancer => roles::LANCER_HP,
+            Self::Bloater => roles::BLOATER_HP,
+            Self::Brood => roles::BROOD_HP,
+            Self::Warden => roles::WARDEN_HP,
             Self::Hunter => HUNTER_HP,
-            Self::Warden => WARDEN_HP,
+            Self::GoldWarden => GOLD_WARDEN_HP,
         }
     }
-    /// Dies from any missile hit, splash or burst.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Swarmer => "Swarmer",
+            Self::Spitter => "Spitter",
+            Self::Lancer => "Lancer",
+            Self::Bloater => "Bloater",
+            Self::Brood => "Brood",
+            Self::Warden => "Warden",
+            Self::Hunter => "Hunter",
+            Self::GoldWarden => "Gold-ring Warden",
+        }
+    }
+    /// Trash: dies from any missile hit, splash or burst (unless it is an
+    /// elite or shielded, see [`SpaceEnemy::one_hit`]).
     pub fn one_hit(self) -> bool {
         matches!(self, Self::Swarmer | Self::Spitter)
     }
-    /// A priority target: counts toward the goal, is picked first among
-    /// equals by the batch, gets markers.
-    pub fn priority(self) -> bool {
-        matches!(self, Self::Hunter | Self::Warden)
+    /// A goal target: counts toward "Destroy the priority targets", isn't
+    /// counted against the trash cap, never an elite.
+    pub fn goal_target(self) -> bool {
+        matches!(self, Self::Hunter | Self::GoldWarden)
     }
     /// (speed, hold distance (0 = chase), turn rate /256 per tick).
     fn motion(self) -> (i32, i32, i32) {
         match self {
             Self::Swarmer => (SWARMER_SPEED, 0, SWARMER_TURN),
             Self::Spitter => (SPITTER_SPEED, SPITTER_HOLD, SPITTER_TURN),
+            Self::Lancer => (roles::LANCER_SPEED, 0, roles::LANCER_TURN),
+            Self::Bloater => (roles::BLOATER_SPEED, 0, roles::BLOATER_TURN),
+            Self::Brood => (roles::BROOD_SPEED, 0, roles::BROOD_TURN),
+            Self::Warden => (
+                roles::WARDEN_SPEED,
+                roles::WARDEN_KEEP_AWAY,
+                roles::WARDEN_TURN,
+            ),
             Self::Hunter => (HUNTER_SPEED, HUNTER_HOLD, HUNTER_TURN),
-            Self::Warden => (WARDEN_SPEED, 0, WARDEN_TURN),
+            Self::GoldWarden => (GOLD_WARDEN_SPEED, 0, GOLD_WARDEN_TURN),
         }
     }
-    /// Burst damage (prototype: Hunter 20 HP, Warden 30); trash dies.
+    /// Burst damage (prototype: Hunter 20 HP, gold-ring Warden 30); trash
+    /// and the roles but the Brood die.
     fn burst_damage(self) -> i32 {
         match self {
             Self::Hunter => 200,
-            Self::Warden => 300,
+            Self::GoldWarden => 300,
             _ => BURST_DAMAGE,
         }
     }
@@ -372,6 +427,80 @@ pub struct SpaceEnemy {
     pub shot_cd: u16,
     /// Shots left in the current burst (Hunter).
     pub burst_left: u8,
+    /// Hit radius (bigger for an elite).
+    pub radius: i32,
+    /// Role timer: Lancer until it can charge, Brood until its next pulse.
+    pub role_cd: u16,
+    /// Telegraph ticks left (Lancer charge line, Brood sac pulse); 0 = none.
+    pub windup: u16,
+    /// Lancer: dash ticks left.
+    pub dash: u16,
+    /// Lancer: the charge direction locked at the wind-up (Q16 unit).
+    pub aim: FxVec3,
+    /// Lancer: ships (bit per handle) already hit by this dash.
+    pub dash_hits: u8,
+    /// ID of the Warden / Warding elite shielding it this tick (0 = none).
+    pub shield_by: u32,
+    pub elite: Option<SpaceElite>,
+}
+
+impl SpaceEnemy {
+    /// A normal (`elite: None`) or elite enemy of `kind`, at rest at `pos`.
+    pub fn new(id: u32, kind: SpaceEnemyKind, pos: FxVec3, elite: Option<SpaceElite>) -> Self {
+        let (hp, radius) = match elite {
+            None => (kind.max_hp(), kind.radius()),
+            Some(_) => {
+                let base = if kind.one_hit() {
+                    roles::ELITE_TRASH_HP
+                } else {
+                    kind.max_hp()
+                };
+                (
+                    base * roles::ELITE_HP_MULT,
+                    kind.radius() * roles::ELITE_SIZE_PCT / 100,
+                )
+            }
+        };
+        let role_cd = match kind {
+            SpaceEnemyKind::Lancer => roles::LANCER_FIRST_CHARGE,
+            SpaceEnemyKind::Brood => roles::BROOD_FIRST_RELEASE,
+            _ => 0,
+        };
+        Self {
+            id,
+            kind,
+            pos,
+            vel: FxVec3::ZERO,
+            offset: FxVec3::ZERO,
+            hp,
+            max_hp: hp,
+            shot_cd: 0,
+            burst_left: 0,
+            radius,
+            role_cd,
+            windup: 0,
+            dash: 0,
+            aim: FxVec3::ZERO,
+            dash_hits: 0,
+            shield_by: 0,
+            elite,
+        }
+    }
+
+    /// Marked as a priority target (plan § 3: goal targets and elites):
+    /// markers, pointers, HP bars, first pick among equals for a batch.
+    pub fn priority(&self) -> bool {
+        self.kind.goal_target() || self.elite.is_some()
+    }
+
+    /// Dies from any hit: plain trash that no Warden is shielding.
+    pub fn one_hit(&self) -> bool {
+        self.kind.one_hit() && self.elite.is_none() && self.shield_by == 0
+    }
+
+    pub fn has(&self, a: crate::Affix) -> bool {
+        self.elite.is_some_and(|el| el.has(a))
+    }
 }
 
 /// An enemy shot, flying straight.
@@ -385,6 +514,8 @@ pub struct EnemyShot {
     pub vel: FxVec3,
     pub damage: i32,
     pub life: u16,
+    /// Fired by a Chilling elite: a hit slows the ship.
+    pub chill: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -448,6 +579,28 @@ pub enum SpaceEvent {
     MissionEnded {
         success: bool,
     },
+    /// Blast `id` (a Bloater's or Volatile elite's) burst at `pos`.
+    BlastBurst {
+        id: u32,
+        pos: FxVec3,
+        radius: i32,
+    },
+    /// Brood `id` released `count` Swarmers.
+    BroodReleased {
+        id: u32,
+        pos: FxVec3,
+        count: u8,
+    },
+    /// Blinking elite `id` landed on its mark.
+    Blinked {
+        id: u32,
+        pos: FxVec3,
+    },
+    /// Warding elite `id` pulsed its shield.
+    WardPulse {
+        id: u32,
+        pos: FxVec3,
+    },
 }
 
 impl SpaceEvent {
@@ -465,6 +618,10 @@ impl SpaceEvent {
             Self::ShotFired { enemy, .. } => (7, enemy, 0),
             Self::Recalled { id } => (8, id, 0),
             Self::MissionEnded { .. } => (9, 0, 0),
+            Self::BlastBurst { id, .. } => (10, id, 0),
+            Self::BroodReleased { id, .. } => (11, id, 0),
+            Self::Blinked { id, .. } => (12, id, 0),
+            Self::WardPulse { id, .. } => (13, id, 0),
         }
     }
 }
@@ -510,6 +667,13 @@ pub struct SpaceState {
     /// Ascending by `id`.
     pub shots: Vec<EnemyShot>,
     pub fissures: Vec<FxVec3>,
+    /// Bloater / Volatile blasts on their fuse, ascending by `id`.
+    pub blasts: Vec<Blast>,
+    /// Scorching elites' burning spheres, ascending by `id`.
+    pub patches: Vec<ScorchPatch>,
+    /// Enemies to add at the end of this step; always empty between steps.
+    pub births: Vec<Birth>,
+    /// Enemies, blasts and burning spheres share this ID counter.
     pub next_enemy_id: u32,
     pub next_shot_id: u32,
     pub kills: u32,
@@ -539,6 +703,7 @@ impl SpaceState {
                 prev_buttons: 0,
                 kills: 0,
                 missiles_fired: 0,
+                chill: 0,
             })
             .collect();
         let goal = match params.density.priority_targets {
@@ -554,6 +719,9 @@ impl SpaceState {
             missiles: Vec::new(),
             shots: Vec::new(),
             fissures: vec![FISSURE],
+            blasts: Vec::new(),
+            patches: Vec::new(),
+            births: Vec::new(),
             next_enemy_id: 1,
             next_shot_id: 1,
             kills: 0,
@@ -568,8 +736,7 @@ impl SpaceState {
             scratch: Scratch::default(),
         };
         // The goal's priority targets wait at the fissure from the start:
-        // Hunter, Warden, Hunter, ... (the prototype's pair, placeholders
-        // for M5's roles).
+        // Hunter, gold-ring Warden, Hunter, ... (the prototype's pair).
         for k in 0..params.density.priority_targets {
             let f = s.fissures[k as usize % s.fissures.len()];
             let (kind, pos) = if k % 2 == 0 {
@@ -578,9 +745,12 @@ impl SpaceState {
                     f + random_offset(&mut s.rng, (m(30), m(50))),
                 )
             } else {
-                (SpaceEnemyKind::Warden, f + FxVec3::from_m(0, 0, 60))
+                (SpaceEnemyKind::GoldWarden, f + FxVec3::from_m(0, 0, 60))
             };
-            s.spawn(kind, pos, FxVec3::ZERO);
+            s.spawn(kind, pos, FxVec3::ZERO, None);
+        }
+        if params.density.fleet {
+            s.place_fleet();
         }
         // The first pack is ready on the first tick.
         s.director.next_pack = s.roll_pack();
@@ -604,6 +774,8 @@ impl SpaceState {
             + self.missiles.len() * size_of::<Missile>()
             + self.shots.len() * size_of::<EnemyShot>()
             + self.fissures.len() * size_of::<FxVec3>()
+            + self.blasts.len() * size_of::<Blast>()
+            + self.patches.len() * size_of::<ScorchPatch>()
             + self.events.len() * size_of::<SpaceEvent>()
     }
 
@@ -612,11 +784,9 @@ impl SpaceState {
         self.enemies.binary_search_by_key(&id, |e| e.id).ok()
     }
 
-    /// Priority targets still alive.
+    /// Priority targets (goal targets and elites) still alive.
     pub fn priority_left(&self) -> impl Iterator<Item = &SpaceEnemy> {
-        self.enemies
-            .iter()
-            .filter(|e| e.kind.priority() && e.hp > 0)
+        self.enemies.iter().filter(|e| e.priority() && e.hp > 0)
     }
 
     /// Advance one tick. `inputs[h]` is player `h`'s input (missing = idle).
@@ -636,13 +806,16 @@ impl SpaceState {
         scratch.big.clear();
         scratch.big.extend(
             (0..self.enemies.len() as u32)
-                .filter(|&i| self.enemies[i as usize].kind.radius() > GRID_RADIUS),
+                .filter(|&i| self.enemies[i as usize].radius > GRID_RADIUS),
         );
+        self.shield_phase(&mut scratch);
         self.weapons_phase(inputs, &mut scratch);
         self.missiles_phase(&mut scratch);
+        self.hazards_phase(&mut scratch);
         self.enemies.retain(|e| e.hp > 0);
         self.missiles.retain(|m| m.life > 0);
         self.shots.retain(|s| s.life > 0);
+        self.births_phase();
         self.spawn_phase();
         for (ship, input) in self.ships.iter_mut().zip(inputs) {
             ship.prev_buttons = input.buttons;
@@ -675,7 +848,16 @@ impl SpaceState {
             );
             let mix = |c: fn(FxVec3) -> i32| c(right) * sx + c(up) * sy + c(fwd) * sz;
             let wish_dir = FxVec3::new(mix(|v| v.x), mix(|v| v.y), mix(|v| v.z));
-            let wish = wish_dir.scale_to(SHIP_SPEED);
+            // A Chilling elite's hit slows flight (not the dash).
+            let slow = |v: i32| {
+                if ship.chill > 0 {
+                    v * roles::CHILL_SPEED_PCT / 100
+                } else {
+                    v
+                }
+            };
+            let wish = wish_dir.scale_to(slow(SHIP_SPEED));
+            ship.chill = ship.chill.saturating_sub(1);
             ship.vel = ship.vel.approach(wish, SHIP_ACCEL);
             ship.dash_cd = ship.dash_cd.saturating_sub(1);
             ship.iframes = ship.iframes.saturating_sub(1);
@@ -759,51 +941,92 @@ impl SpaceState {
             }
             let to = ship_pos - e.pos;
             let dist = d2.isqrt() as i32;
-            let (speed, hold, turn) = e.kind.motion();
-            let desired = if e.kind == SpaceEnemyKind::Warden {
-                // Holds the line between the ship and the nearest fissure.
-                let fissure = self.nearest_fissure(ship_pos);
-                let goal = ship_pos + (fissure - ship_pos).scale_to(WARDEN_LINE) + e.offset;
-                let d = goal - e.pos;
-                if d.length() > m(1) as i64 {
-                    d.scale_to(speed)
-                } else {
-                    d.mul_div(speed, m(1))
-                }
-            } else if hold > 0 && dist < hold {
-                // Orbit (around +Y through the ship), backing off to `hold`.
-                let orbit = FxVec3::new(-to.z, 0, to.x).scale_to(speed * 6 / 10);
-                let orbit = if e.offset.x >= 0 { orbit } else { -orbit };
-                let back = (hold - dist).min(m(10)) / TICKS;
-                orbit - to.scale_to(back)
-            } else {
-                let spread = SWARMER_SPREAD_RANGE as i64;
-                let goal = if d2 > spread * spread {
-                    ship_pos + e.offset
-                } else {
-                    ship_pos
-                };
-                (goal - e.pos).scale_to(speed)
-            };
-            let en = &mut self.enemies[i];
-            en.vel = en.vel.approach(desired, turn);
-            en.pos += en.vel;
-            // Contact with the ship it chases.
-            let reach = (en.kind.radius() + SHIP_RADIUS) as i64;
-            if en.pos.dist_squared(ship_pos) < reach * reach {
+            let dashing = e.kind == SpaceEnemyKind::Lancer && self.lancer_step(i, to, dist);
+            if !dashing {
+                self.steer(i, ship_pos, to, dist, d2);
+            }
+            if e.kind == SpaceEnemyKind::Brood {
+                self.brood_step(i, ship_pos);
+            }
+            self.affix_step(i, ship_pos, dist);
+            // Contact with the ship it chases (a dash hits in `lancer_step`).
+            let en = self.enemies[i];
+            let reach = (en.radius + SHIP_RADIUS) as i64;
+            if !dashing && en.pos.dist_squared(ship_pos) < reach * reach {
                 let (id, pos) = (en.id, en.pos);
-                if en.kind.priority() {
-                    self.damage_ship(handle as usize, TOUCH_DAMAGE, id);
-                } else {
+                if en.kind == SpaceEnemyKind::Bloater {
+                    // Sets itself off: the blast swells where it touched.
+                    self.enemies[i].hp = 0;
+                    self.events.push(SpaceEvent::Killed { id, pos, by: None });
+                    self.on_death(i, None);
+                    continue;
+                } else if en.kind.one_hit() && en.elite.is_none() {
                     // Trash rams the ship and dies doing it.
-                    en.hp = 0;
+                    self.enemies[i].hp = 0;
                     self.damage_ship(handle as usize, CONTACT_DAMAGE, id);
                     self.events.push(SpaceEvent::Killed { id, pos, by: None });
                     continue;
+                } else {
+                    self.hit_ship(handle as usize, TOUCH_DAMAGE, id, i);
                 }
             }
             self.enemy_fire(i, ship_pos, ship_vel, dist);
         }
+    }
+
+    /// Role steering toward the ship at `ship_pos` (`to` = ship − enemy,
+    /// `dist` / `d2` its length): hold-and-orbit, chase with a swarm offset,
+    /// or a role's own hold point (gold-ring Warden, Brood).
+    fn steer(&mut self, i: usize, ship_pos: FxVec3, to: FxVec3, dist: i32, d2: i64) {
+        let e = self.enemies[i];
+        let (speed, hold, turn) = e.kind.motion();
+        let speed = if e.has(crate::Affix::Swift) {
+            speed * (100 + roles::SWIFT_SPEED_PCT) / 100
+        } else {
+            speed
+        };
+        let seek = |goal: FxVec3| {
+            let d = goal - e.pos;
+            if d.length() > m(1) as i64 {
+                d.scale_to(speed)
+            } else {
+                d.mul_div(speed, m(1))
+            }
+        };
+        let desired = if e.windup > 0 && e.kind == SpaceEnemyKind::Lancer {
+            // Brakes while it shows its charge line.
+            FxVec3::ZERO
+        } else if e.kind == SpaceEnemyKind::GoldWarden {
+            // Holds the line between the ship and the nearest fissure.
+            let fissure = self.nearest_fissure(ship_pos);
+            seek(ship_pos + (fissure - ship_pos).scale_to(GOLD_WARDEN_LINE) + e.offset)
+        } else if e.kind == SpaceEnemyKind::Brood {
+            // Hangs back by the nearest fissure, on the ship's side.
+            let fissure = self.nearest_fissure(e.pos);
+            seek(fissure + (ship_pos - fissure).scale_to(roles::BROOD_HOLD) + e.offset)
+        } else if hold > 0 && dist < hold {
+            // Orbit (around +Y through the ship), backing off to `hold`.
+            let orbit = FxVec3::new(-to.z, 0, to.x).scale_to(speed * 6 / 10);
+            let orbit = if e.offset.x >= 0 { orbit } else { -orbit };
+            let back = (hold - dist).min(m(10)) / TICKS;
+            orbit - to.scale_to(back)
+        } else {
+            let spread = SWARMER_SPREAD_RANGE as i64;
+            let goal = if d2 > spread * spread {
+                ship_pos + e.offset
+            } else {
+                ship_pos
+            };
+            (goal - e.pos).scale_to(speed)
+        };
+        let turn = if e.windup > 0 && e.kind == SpaceEnemyKind::Lancer {
+            fx3::rate256(60)
+        } else {
+            turn
+        };
+        let en = &mut self.enemies[i];
+        en.vel = en.vel.approach(desired, turn);
+        en.pos += en.vel;
     }
 
     /// Enemy `i`'s gun, aimed at a ship at `target` (moving at `target_vel`)
@@ -811,10 +1034,10 @@ impl SpaceState {
     fn enemy_fire(&mut self, i: usize, target: FxVec3, target_vel: FxVec3, dist: i32) {
         let e = self.enemies[i];
         let range = match e.kind {
-            SpaceEnemyKind::Swarmer => return,
             SpaceEnemyKind::Spitter => SPITTER_RANGE,
             SpaceEnemyKind::Hunter => HUNTER_RANGE,
-            SpaceEnemyKind::Warden => WARDEN_RANGE,
+            SpaceEnemyKind::GoldWarden => GOLD_WARDEN_RANGE,
+            _ => return,
         };
         if e.shot_cd > 0 {
             self.enemies[i].shot_cd -= 1;
@@ -856,20 +1079,21 @@ impl SpaceState {
                 };
                 (cd, left, 1)
             }
-            SpaceEnemyKind::Warden => {
+            SpaceEnemyKind::GoldWarden => {
                 let dir = aim.scale_to(1024);
-                for _ in 0..WARDEN_PELLETS {
-                    let d = dir + random_offset(&mut self.rng, (WARDEN_SPREAD, WARDEN_SPREAD));
+                for _ in 0..GOLD_WARDEN_PELLETS {
+                    let d = dir
+                        + random_offset(&mut self.rng, (GOLD_WARDEN_SPREAD, GOLD_WARDEN_SPREAD));
                     self.shoot(
                         e.id,
                         e.pos,
-                        d.scale_to(WARDEN_SHOT_SPEED),
-                        WARDEN_SHOT_DAMAGE,
+                        d.scale_to(GOLD_WARDEN_SHOT_SPEED),
+                        GOLD_WARDEN_SHOT_DAMAGE,
                     );
                 }
-                (WARDEN_COOLDOWN, 0, WARDEN_PELLETS as u8)
+                (GOLD_WARDEN_COOLDOWN, 0, GOLD_WARDEN_PELLETS as u8)
             }
-            SpaceEnemyKind::Swarmer => unreachable!(),
+            _ => unreachable!(),
         };
         let en = &mut self.enemies[i];
         en.shot_cd = cd;
@@ -891,6 +1115,9 @@ impl SpaceState {
             vel,
             damage,
             life: SHOT_LIFE,
+            chill: self
+                .enemy_index(from)
+                .is_some_and(|i| self.enemies[i].has(crate::Affix::Chilling)),
         });
     }
 
@@ -908,7 +1135,9 @@ impl SpaceState {
                     continue;
                 }
                 if fx3::seg_dist_squared(shot.pos, next, ship.pos) < reach {
-                    self.damage_ship(h, shot.damage, shot.id);
+                    if self.damage_ship(h, shot.damage, shot.id) && shot.chill {
+                        self.ships[h].chill = roles::CHILL_DURATION;
+                    }
                     life = 0;
                     break;
                 }
@@ -952,7 +1181,7 @@ impl SpaceState {
                     let i = scratch.query[q] as usize;
                     let e = self.enemies[i];
                     let d = e.pos - ship.pos;
-                    let reach = (BURST_RADIUS + e.kind.radius()) as i64;
+                    let reach = (BURST_RADIUS + e.radius) as i64;
                     if e.hp > 0 && d.length_squared() < reach * reach {
                         self.enemies[i].vel += d.scale_to(BURST_PUSH);
                         self.hurt(i, e.kind.burst_damage(), Some(ship.handle));
@@ -984,7 +1213,7 @@ impl SpaceState {
         let enemies = &self.enemies;
         scratch
             .query
-            .retain(|&i| enemies[i as usize].kind.radius() <= GRID_RADIUS);
+            .retain(|&i| enemies[i as usize].radius <= GRID_RADIUS);
         scratch.query.extend_from_slice(&scratch.big);
     }
 
@@ -1009,8 +1238,8 @@ impl SpaceState {
                 (lhs >= rhs).then(|| Candidate {
                     index: i as u32,
                     cos_key: (dot << 14) / d.length().max(1),
-                    priority: e.kind.priority(),
-                    one_hit: e.kind.one_hit(),
+                    priority: e.priority(),
+                    one_hit: e.one_hit(),
                     hp: e.hp,
                 })
             })
@@ -1060,7 +1289,7 @@ impl SpaceState {
             let mut life = mis.life - 1;
             if let Some(i) = target {
                 let e = self.enemies[i];
-                let reach = (e.kind.radius() + MISSILE_HIT_PAD) as i64;
+                let reach = (e.radius + MISSILE_HIT_PAD) as i64;
                 if fx3::seg_dist_squared(mis.pos, next, e.pos) < reach * reach {
                     scratch.impacts.push((e.pos, i as u32, mis.owner));
                     life = 0;
@@ -1085,7 +1314,7 @@ impl SpaceState {
             for q in 0..scratch.query.len() {
                 let i = scratch.query[q] as usize;
                 let e = self.enemies[i];
-                let reach = (SPLASH_RADIUS + e.kind.radius()) as i64;
+                let reach = (SPLASH_RADIUS + e.radius) as i64;
                 if i as u32 != target && e.hp > 0 && e.pos.dist_squared(at) < reach * reach {
                     self.hurt(i, SPLASH_DAMAGE, Some(owner));
                 }
@@ -1099,19 +1328,28 @@ impl SpaceState {
         if e.hp <= 0 {
             return false;
         }
-        e.hp -= if e.kind.one_hit() { e.hp } else { damage };
+        // A Warden's / Warding shield halves the damage (rounded up) and
+        // keeps trash from dying to any hit.
+        e.hp -= if e.one_hit() {
+            e.hp
+        } else if e.shield_by != 0 {
+            (damage + 1) / 2
+        } else {
+            damage
+        };
         if e.hp > 0 {
             return false;
         }
-        let (id, pos, priority) = (e.id, e.pos, e.kind.priority());
+        let (id, pos, goal) = (e.id, e.pos, e.kind.goal_target());
         self.kills += 1;
-        if priority {
+        if goal {
             self.mission.destroyed = self.mission.destroyed.saturating_add(1);
         }
         if let Some(h) = by {
             self.ships[h as usize].kills += 1;
         }
         self.events.push(SpaceEvent::Killed { id, pos, by });
+        self.on_death(i, by);
         true
     }
 
@@ -1129,9 +1367,10 @@ impl SpaceState {
             .unwrap()
     }
 
-    /// Add an enemy of `kind` at `pos`, heading `vel`, with the next ID.
-    fn spawn(&mut self, kind: SpaceEnemyKind, pos: FxVec3, vel: FxVec3) {
-        let offset = if kind == SpaceEnemyKind::Warden {
+    /// Add an enemy of `kind` at `pos`, heading `vel`, with the next ID
+    /// (an elite when `elite` is set).
+    fn spawn(&mut self, kind: SpaceEnemyKind, pos: FxVec3, vel: FxVec3, elite: Option<SpaceElite>) {
+        let offset = if kind == SpaceEnemyKind::GoldWarden {
             FxVec3::ZERO
         } else {
             random_offset(&mut self.rng, SWARMER_OFFSET)
@@ -1141,15 +1380,10 @@ impl SpaceState {
         let id = self.next_enemy_id;
         self.next_enemy_id += 1;
         self.enemies.push(SpaceEnemy {
-            id,
-            kind,
-            pos,
             vel,
             offset,
-            hp: kind.max_hp(),
-            max_hp: kind.max_hp(),
             shot_cd,
-            burst_left: 0,
+            ..SpaceEnemy::new(id, kind, pos, elite)
         });
     }
 
@@ -1180,8 +1414,8 @@ impl SpaceState {
         if self.director.credit < cost {
             return;
         }
-        // Priority targets don't count against the trash cap.
-        let alive = self.enemies.iter().filter(|e| !e.kind.priority()).count();
+        // Goal targets don't count against the trash cap.
+        let alive = self.trash_alive();
         let room = (d.cap_at(self.frame) as usize).saturating_sub(alive);
         if room == 0 {
             // Full: the pack waits (credit stays at one pack) for room.
@@ -1198,23 +1432,57 @@ impl SpaceState {
             let ship = living[self.rng.range(0, living.len() as i32 - 1) as usize];
             Some(ship + random_offset(&mut self.rng, d.flank_range))
         };
-        for _ in 0..n {
+        let kinds = self.roll_pack_kinds(n);
+        // The pack's leader (its role, else its first Spitter, else its
+        // first enemy) is an elite `elite_pct`% of the time.
+        let leader = (d.elite_pct > 0 && self.rng.range(0, 99) < d.elite_pct as i32).then(|| {
+            kinds
+                .iter()
+                .position(|k| !k.one_hit())
+                .or_else(|| kinds.iter().position(|&k| k == SpaceEnemyKind::Spitter))
+                .unwrap_or(0)
+        });
+        for (k, kind) in kinds.into_iter().enumerate() {
             let pos = match flank {
                 None => self.fissure_point(),
                 Some(c) => c + random_offset(&mut self.rng, density::FLANK_PACK_SPREAD),
-            };
-            let kind = if self.rng.range(0, 99) < d.shooter_pct as i32 {
-                SpaceEnemyKind::Spitter
-            } else {
-                SpaceEnemyKind::Swarmer
             };
             let toward = living
                 .iter()
                 .copied()
                 .min_by_key(|p| p.dist_squared(pos))
                 .unwrap();
-            self.spawn(kind, pos, (toward - pos).scale_to(mps(20)));
+            let elite = (leader == Some(k)).then(|| self.roll_elite(kind, d.elite_affixes));
+            self.spawn(kind, pos, (toward - pos).scale_to(mps(20)), elite);
         }
+    }
+
+    /// A pack of `n`: one role enemy first `role_pct`% of the time (picked
+    /// evenly among the profile's `roles`), the rest Spitters
+    /// (`shooter_pct`%) and Swarmers.
+    fn roll_pack_kinds(&mut self, n: usize) -> Vec<SpaceEnemyKind> {
+        let d = self.params.density;
+        let mut kinds = Vec::with_capacity(n);
+        let unlocked: Vec<SpaceEnemyKind> = roles::PACK_ROLES
+            .iter()
+            .filter(|&&(bit, _)| d.roles & bit != 0)
+            .map(|&(_, k)| k)
+            .collect();
+        if n > 0
+            && d.role_pct > 0
+            && !unlocked.is_empty()
+            && self.rng.range(0, 99) < d.role_pct as i32
+        {
+            kinds.push(unlocked[self.rng.range(0, unlocked.len() as i32 - 1) as usize]);
+        }
+        while kinds.len() < n {
+            kinds.push(if self.rng.range(0, 99) < d.shooter_pct as i32 {
+                SpaceEnemyKind::Spitter
+            } else {
+                SpaceEnemyKind::Swarmer
+            });
+        }
+        kinds
     }
 
     /// Success once the goal is met; failure once every ship is down

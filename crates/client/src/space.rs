@@ -36,8 +36,8 @@ use sim::input::{
     INPUT_RIGHT, INPUT_UP,
 };
 use sim::space::{
-    self, FxVec3, SpaceEnemyKind, SpaceEvent, SpaceState, BURST_RADIUS, CAM_BACK, CAM_UP,
-    PITCH_LIMIT, SPLASH_RADIUS, SUB_M,
+    self, FxVec3, SpaceEnemy, SpaceEnemyKind, SpaceEvent, SpaceState, BURST_RADIUS, CAM_BACK,
+    CAM_UP, PITCH_LIMIT, SPLASH_RADIUS, SUB_M,
 };
 use sim::{MissionStatus, NetInput};
 
@@ -235,14 +235,14 @@ pub fn autopilot(world: &SpaceState, handle: usize, passive: bool) -> NetInput {
         return NetInput::default();
     };
     let me = to_vec3(ship.pos);
-    let nearest = |filter: fn(SpaceEnemyKind) -> bool| {
+    let nearest = |filter: fn(&SpaceEnemy) -> bool| {
         world
             .enemies
             .iter()
-            .filter(|e| filter(e.kind))
+            .filter(|e| filter(e))
             .min_by_key(|e| (e.pos.dist_squared(ship.pos), e.id))
     };
-    let target = nearest(SpaceEnemyKind::priority).or_else(|| nearest(|_| true));
+    let target = nearest(SpaceEnemy::priority).or_else(|| nearest(|_| true));
     let Some(target) = target else {
         return NetInput::default();
     };
@@ -314,6 +314,11 @@ pub struct SpaceViewPlugin {
 pub struct ViewOptions {
     /// `--shots-from S`: the capture starts at this sim second.
     pub shots_from: f32,
+    /// `--shots-every N`: one screenshot every N ticks (4 = 15 fps; 1 =
+    /// every tick, for a 60 fps MP4).
+    pub shots_every: u32,
+    /// `--shots-secs S`: how many sim seconds the capture lasts.
+    pub shots_secs: f32,
     /// `--chase M`: chase camera distance behind the ship (m); `CAM_UP`
     /// scales with it. The default is the sim's virtual eye (`CAM_BACK`),
     /// which the lock-cone ring is drawn for; another distance is for
@@ -357,6 +362,8 @@ impl Default for ViewOptions {
     fn default() -> Self {
         Self {
             shots_from: 5.0,
+            shots_every: 4,
+            shots_secs: 10.0,
             chase: CAM_BACK as f32 / SUB_M as f32,
             hit_spheres: false,
             cam_yaw: 0.0,
@@ -381,6 +388,7 @@ impl Plugin for SpaceViewPlugin {
             .insert_resource(self.view)
             .add_plugins((
                 crate::space_hud::SpaceHudPlugin,
+                crate::space_roles::SpaceRolesPlugin,
                 crate::audio::SpaceAudioPlugin,
             ))
             .add_systems(Startup, make_kit)
@@ -433,6 +441,8 @@ pub const FX_HIT_M: f32 = 4.0;
 pub const FX_HIT_SHIP_M: f32 = 6.0;
 pub const FX_DEATH_TRASH_M: f32 = 8.0;
 pub const FX_DEATH_HUNTER_M: f32 = 18.0;
+/// Lancer / Bloater / Brood / Warden death key poses.
+pub const FX_DEATH_ROLE_M: f32 = 12.0;
 pub const FX_DEATH_WARDEN_M: f32 = 34.0;
 /// Most billboards alive at once; extra ones are skipped.
 pub const MAX_BILLBOARDS: usize = 96;
@@ -546,12 +556,16 @@ struct Billboard {
 }
 
 /// Strip images the 3D battle plays (preloaded with the scene).
-const STRIPS: [&FxArt; 5] = [
+const STRIPS: [&FxArt; 9] = [
     &fx::HIT_ENEMY,
     &fx::HIT_SHIP,
     &fx::DEATH_SWARMER,
     &fx::DEATH_SPITTER,
+    &fx::DEATH_LANCER,
+    &fx::DEATH_BLOATER,
+    &fx::DEATH_BROOD,
     &fx::DEATH_WARDEN,
+    &fx::BLOATER_EXPLOSION,
 ];
 
 fn make_kit(
@@ -1314,14 +1328,28 @@ fn along_velocity(v: FxVec3) -> Quat {
     }
 }
 
-fn enemy_model(kind: SpaceEnemyKind) -> &'static str {
+pub fn enemy_model(kind: SpaceEnemyKind) -> &'static str {
     match kind {
         SpaceEnemyKind::Swarmer => models::ids::SWARMER,
         SpaceEnemyKind::Spitter => models::ids::SPITTER,
-        SpaceEnemyKind::Hunter => models::ids::HUNTER,
+        SpaceEnemyKind::Lancer => models::ids::LANCER,
+        SpaceEnemyKind::Bloater => models::ids::BLOATER,
+        SpaceEnemyKind::Brood => models::ids::BROOD,
         SpaceEnemyKind::Warden => models::ids::WARDEN,
+        SpaceEnemyKind::Hunter => models::ids::HUNTER,
+        SpaceEnemyKind::GoldWarden => models::ids::GOLD_WARDEN,
     }
 }
+
+/// An elite is drawn this much bigger than its kind (the sim's
+/// `ELITE_SIZE_PCT`, from its hit radius): the gameplay size, not a fix
+/// to a model.
+fn enemy_scale(e: &SpaceEnemy) -> f32 {
+    e.radius as f32 / e.kind.radius().max(1) as f32
+}
+
+/// The elite aura's radius around an elite's hit sphere (m per m).
+const AURA_SCALE: f32 = 1.6;
 
 fn sync_enemies(
     mut commands: Commands,
@@ -1335,13 +1363,21 @@ fn sync_enemies(
     let spin = time.elapsed_secs();
     for e in &world.enemies {
         let look = stores.look(enemy_model(e.kind));
-        let rot = if e.kind == SpaceEnemyKind::Warden {
+        let rot = match e.kind {
             // The gold ring faces the ship and turns slowly.
-            Quat::from_rotation_z(spin)
-        } else {
-            along_velocity(e.vel) * look.facing()
+            SpaceEnemyKind::GoldWarden => Quat::from_rotation_z(spin),
+            // The Warden's cube tumbles slowly, the Brood bobs upright.
+            SpaceEnemyKind::Warden => Quat::from_euler(EulerRot::YXZ, spin * 0.7, spin * 0.4, 0.0),
+            SpaceEnemyKind::Brood => Quat::from_rotation_y(spin * 0.3),
+            // A Lancer winding up already faces its charge line.
+            SpaceEnemyKind::Lancer if e.windup > 0 || e.dash > 0 => {
+                along_velocity(e.aim) * look.facing()
+            }
+            _ => along_velocity(e.vel) * look.facing(),
         };
-        let tf = Transform::from_translation(to_vec3(e.pos)).with_rotation(rot);
+        let tf = Transform::from_translation(to_vec3(e.pos))
+            .with_rotation(rot)
+            .with_scale(Vec3::splat(enemy_scale(e)));
         match pool.enemies.get(&e.id) {
             Some(&(ent, _)) => {
                 if let Ok(mut t) = tfs.get_mut(ent) {
@@ -1350,6 +1386,15 @@ fn sync_enemies(
             }
             None => {
                 let ent = spawn_look(&mut commands, &look, tf);
+                if e.elite.is_some() {
+                    // The aura is a child sized to the elite's hit sphere
+                    // (in the model's unscaled frame).
+                    let aura = stores.look(models::ids::ELITE_AURA);
+                    let r = e.kind.radius() as f32 / SUB_M as f32 * AURA_SCALE;
+                    let child =
+                        spawn_look(&mut commands, &aura, Transform::from_scale(Vec3::splat(r)));
+                    commands.entity(ent).add_child(child);
+                }
                 pool.enemies.insert(e.id, (ent, e.kind));
             }
         }
@@ -1451,9 +1496,18 @@ fn strip_for(
         SpaceEvent::Killed { id, pos, .. } => match kind_of(id)? {
             SpaceEnemyKind::Swarmer => (&fx::DEATH_SWARMER, FX_DEATH_TRASH_M, pos),
             SpaceEnemyKind::Spitter => (&fx::DEATH_SPITTER, FX_DEATH_TRASH_M, pos),
+            SpaceEnemyKind::Lancer => (&fx::DEATH_LANCER, FX_DEATH_ROLE_M, pos),
+            SpaceEnemyKind::Bloater => (&fx::DEATH_BLOATER, FX_DEATH_ROLE_M, pos),
+            SpaceEnemyKind::Brood => (&fx::DEATH_BROOD, FX_DEATH_ROLE_M, pos),
+            SpaceEnemyKind::Warden => (&fx::DEATH_WARDEN, FX_DEATH_ROLE_M, pos),
             SpaceEnemyKind::Hunter => (&fx::DEATH_SPITTER, FX_DEATH_HUNTER_M, pos),
-            SpaceEnemyKind::Warden => (&fx::DEATH_WARDEN, FX_DEATH_WARDEN_M, pos),
+            SpaceEnemyKind::GoldWarden => (&fx::DEATH_WARDEN, FX_DEATH_WARDEN_M, pos),
         },
+        SpaceEvent::BlastBurst { pos, radius, .. } => (
+            &fx::BLOATER_EXPLOSION,
+            radius as f32 / SUB_M as f32 * 2.0,
+            pos,
+        ),
         SpaceEvent::ShipHit { ship, .. } if ship as usize == me => {
             (&fx::HIT_SHIP, FX_HIT_SHIP_M, world.ships.get(me)?.pos)
         }
@@ -1796,8 +1850,9 @@ fn hit_spheres(view: Res<ViewOptions>, world: Res<SpaceWorld>, mut gizmos: Gizmo
 }
 
 /// `--shots DIR` (SyncTest / p2p): from `--shots-from` (default sim
-/// second 5), one screenshot every 4 frames (15 fps) for 10 s, then quit
-/// (SyncTest pins the clock to one 60 Hz tick per update for it).
+/// second 5), one screenshot every `--shots-every` frames (default 4: 15
+/// fps) for `--shots-secs` (default 10 s), then quit (SyncTest pins the
+/// clock to one 60 Hz tick per update for it).
 fn capture(
     mut commands: Commands,
     shots: Res<Shots>,
@@ -1807,12 +1862,13 @@ fn capture(
     mut last: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    const COUNT: u32 = 150;
+    let every = view.shots_every.max(1);
+    let count = (view.shots_secs.max(0.0) * 60.0) as u32 / every;
     let start = (view.shots_from.max(0.0) * 60.0) as u32;
-    if world.frame < start || world.frame < *last + 4 {
+    if world.frame < start || (*taken > 0 && world.frame < *last + every) {
         return;
     }
-    if *taken >= COUNT {
+    if *taken >= count {
         exit.write(AppExit::Success);
         return;
     }

@@ -14,6 +14,7 @@
 //! spawn credit builds at `spawn_rate`, and once it covers the next pack
 //! (rolled in `pack_size`) the pack comes out of one place at once.
 
+use super::roles::{ALL_ROLES, ROLE_BLOATER, ROLE_LANCER, ROLE_WARDEN};
 use super::{m, FLANK_RANGE, FRONT_SHARE, SPAWN_BUDGET, TICKS};
 
 /// The most trash alive at once, after multiplayer scaling (plan § 4: the
@@ -58,9 +59,20 @@ pub struct DensityProfile {
     pub flank_range: (i32, i32),
     /// Percent of trash that are Spitters.
     pub shooter_pct: u8,
-    /// Percent of trash that are elites. Elites arrive in M5; until then
-    /// this is carried (and rolled back) but spawns nothing.
+    /// Percent of packs led by an elite (M5: the pack's role enemy, else a
+    /// Spitter, else a Swarmer becomes it, like the 2D elite packs).
     pub elite_pct: u8,
+    /// Affixes each elite rolls (design: 1, 2 at higher Threat).
+    pub elite_affixes: u8,
+    /// Percent of packs that bring one role enemy (Lancer / Bloater /
+    /// Warden / Brood, picked evenly among `roles`).
+    pub role_pct: u8,
+    /// Which roles packs can bring (`roles::ROLE_*` bits); the roster grows
+    /// with the tier like the 2D unlock order.
+    pub roles: u8,
+    /// Place the roster fleet at the start (one of each role, one elite per
+    /// affix, `roles::place_fleet`): the SyncTest gate and captures.
+    pub fleet: bool,
     /// The goal: destroy this many priority targets. 0 = no goal.
     pub priority_targets: u8,
 }
@@ -79,6 +91,10 @@ pub const TIER_PROFILES: [DensityProfile; TIERS as usize] = [
         flank_range: FLANK_RANGE,
         shooter_pct: 10,
         elite_pct: 0,
+        elite_affixes: 1,
+        role_pct: 15,
+        roles: ROLE_LANCER | ROLE_BLOATER,
+        fleet: false,
         priority_targets: 1,
     },
     // 2: early.
@@ -93,6 +109,10 @@ pub const TIER_PROFILES: [DensityProfile; TIERS as usize] = [
         flank_range: FLANK_RANGE,
         shooter_pct: 15,
         elite_pct: 2,
+        elite_affixes: 1,
+        role_pct: 25,
+        roles: ROLE_LANCER | ROLE_BLOATER | ROLE_WARDEN,
+        fleet: false,
         priority_targets: 1,
     },
     // 3: early-mid.
@@ -107,6 +127,10 @@ pub const TIER_PROFILES: [DensityProfile; TIERS as usize] = [
         flank_range: FLANK_RANGE,
         shooter_pct: 20,
         elite_pct: 5,
+        elite_affixes: 1,
+        role_pct: 35,
+        roles: ALL_ROLES,
+        fleet: false,
         priority_targets: 1,
     },
     // 4: mid-late, the prototype default.
@@ -121,6 +145,10 @@ pub const TIER_PROFILES: [DensityProfile; TIERS as usize] = [
         flank_range: FLANK_RANGE,
         shooter_pct: 23,
         elite_pct: 10,
+        elite_affixes: 1,
+        role_pct: 50,
+        roles: ALL_ROLES,
+        fleet: false,
         priority_targets: 2,
     },
     // 5: late, the prototype max.
@@ -135,6 +163,10 @@ pub const TIER_PROFILES: [DensityProfile; TIERS as usize] = [
         flank_range: FLANK_RANGE,
         shooter_pct: 23,
         elite_pct: 10,
+        elite_affixes: 2,
+        role_pct: 50,
+        roles: ALL_ROLES,
+        fleet: false,
         priority_targets: 2,
     },
 ];
@@ -147,10 +179,12 @@ impl DensityProfile {
 
     /// A fixed count with no ramp, refilled as fast as the spawner allows
     /// (`SPAWN_BUDGET` a tick): M1–M3's spawner, for `--enemies N`, the
-    /// determinism gate and tests. Tier 4's mix and goal.
+    /// determinism gate and tests. Tier 4's mix and goal, plus the roster
+    /// fleet, so the gate's short SyncTest runs every role and affix.
     pub fn fixed(alive: u32) -> Self {
         Self {
             tier: 0,
+            fleet: true,
             max_alive: alive,
             ramp_start_pct: 100,
             ramp_ticks: 0,

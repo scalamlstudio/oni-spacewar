@@ -27,12 +27,34 @@ pub mod ids {
     pub const SHIP: &str = "core.battle.model.mech";
     pub const SWARMER: &str = "core.battle.model.swarmer";
     pub const SPITTER: &str = "core.battle.model.spitter";
-    pub const HUNTER: &str = "core.battle.model.hunter";
+    pub const LANCER: &str = "core.battle.model.lancer";
+    pub const BLOATER: &str = "core.battle.model.bloater";
+    pub const BROOD: &str = "core.battle.model.brood";
+    /// The shield Warden (the 2D roster's buffer).
     pub const WARDEN: &str = "core.battle.model.warden";
+    pub const HUNTER: &str = "core.battle.model.hunter";
+    /// The prototype's gold-ring Warden (a goal role since M5).
+    pub const GOLD_WARDEN: &str = "core.battle.model.gold_warden";
+    /// Drawn around every elite, scaled to its hit sphere (Art's elite
+    /// aura treatment, TAKOAI-176).
+    pub const ELITE_AURA: &str = "core.battle.model.elite_aura";
     pub const MISSILE: &str = "core.battle.model.missile";
     pub const ENEMY_SHOT: &str = "core.battle.model.enemy_shot";
 
-    pub const ALL: [&str; 7] = [SHIP, SWARMER, SPITTER, HUNTER, WARDEN, MISSILE, ENEMY_SHOT];
+    pub const ALL: [&str; 12] = [
+        SHIP,
+        SWARMER,
+        SPITTER,
+        LANCER,
+        BLOATER,
+        BROOD,
+        WARDEN,
+        HUNTER,
+        GOLD_WARDEN,
+        ELITE_AURA,
+        MISSILE,
+        ENEMY_SHOT,
+    ];
 }
 
 /// glTF +Z front (§ 6) to the sim's -Z forward.
@@ -77,6 +99,8 @@ pub enum Shape {
         radius: f32,
         length: f32,
     },
+    /// A cube with this half size.
+    Cube(f32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,8 +144,29 @@ pub fn placeholder(id: &str) -> Placeholder {
             (0.9, 0.35, 0.6),
             2.0,
         ),
+        // The roles: one distinct shape and colour each, sized to the hit
+        // sphere (plan § 6).
+        ids::LANCER => p(
+            Shape::Cone {
+                radius: 0.8,
+                height: 4.2,
+            },
+            (1.0, 0.55, 0.05),
+            3.0,
+        ),
+        ids::BLOATER => p(Shape::Sphere(2.1), (0.45, 1.0, 0.15), 2.5),
+        ids::BROOD => p(
+            Shape::Capsule {
+                radius: 1.7,
+                length: 2.0,
+            },
+            (0.55, 0.15, 1.0),
+            2.5,
+        ),
+        ids::WARDEN => p(Shape::Cube(1.5), (0.1, 0.9, 1.0), 3.0),
+        ids::ELITE_AURA => p(Shape::Sphere(1.0), (1.0, 0.35, 0.05), 3.0),
         ids::HUNTER => p(Shape::Sphere(3.0), (1.0, 0.1, 1.0), 6.0),
-        ids::WARDEN => p(
+        ids::GOLD_WARDEN => p(
             Shape::Torus {
                 inner: 4.0,
                 outer: 8.0,
@@ -149,6 +194,7 @@ impl Placeholder {
             Shape::Sphere(r) => Sphere::new(r).mesh().ico(1).unwrap(),
             Shape::Torus { inner, outer } => Torus::new(inner, outer).into(),
             Shape::Capsule { radius, length } => Capsule3d::new(radius, length).into(),
+            Shape::Cube(h) => Cuboid::from_length(h * 2.0).into(),
         }
     }
 
@@ -156,6 +202,19 @@ impl Placeholder {
         StandardMaterial {
             base_color: Color::from(self.color),
             emissive: self.color * self.glow,
+            ..default()
+        }
+    }
+
+    /// The elite aura's placeholder: a faint additive shell (unlit, so it
+    /// reads as a glow around the model, not a solid ball).
+    pub fn aura_material(&self) -> StandardMaterial {
+        StandardMaterial {
+            base_color: Color::from(self.color).with_alpha(0.22),
+            emissive: self.color * self.glow * 0.4,
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            cull_mode: None,
             ..default()
         }
     }
@@ -249,9 +308,14 @@ impl Models {
             }
             None => {
                 let p = placeholder(id);
+                let material = if id == ids::ELITE_AURA {
+                    p.aura_material()
+                } else {
+                    p.material()
+                };
                 Look::Primitive {
                     mesh: meshes.add(p.mesh()),
-                    material: mats.add(p.material()),
+                    material: mats.add(material),
                     facing: p.facing(),
                 }
             }
@@ -282,7 +346,32 @@ mod tests {
     fn every_model_id_is_stable_and_has_a_placeholder() {
         for id in ids::ALL {
             assert!(id.starts_with("core.battle.model."), "{id}");
-            assert_ne!(placeholder(id).shape, Shape::Sphere(1.0), "{id}");
+            assert_ne!(
+                placeholder(id),
+                placeholder("core.battle.model.unknown"),
+                "{id}"
+            );
+        }
+    }
+
+    /// Every role reads apart before Art's models: no two share a shape
+    /// and colour.
+    #[test]
+    fn role_placeholders_are_distinct() {
+        let roles = [
+            ids::SWARMER,
+            ids::SPITTER,
+            ids::LANCER,
+            ids::BLOATER,
+            ids::BROOD,
+            ids::WARDEN,
+            ids::HUNTER,
+            ids::GOLD_WARDEN,
+        ];
+        for (i, a) in roles.iter().enumerate() {
+            for b in &roles[i + 1..] {
+                assert_ne!(placeholder(a), placeholder(b), "{a} vs {b}");
+            }
         }
     }
 

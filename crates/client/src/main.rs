@@ -36,6 +36,7 @@ mod settings;
 mod sky;
 mod space;
 mod space_hud;
+mod space_roles;
 mod stats;
 mod tips;
 mod workshop;
@@ -95,8 +96,8 @@ usage:
                    [--ice URL]...   STUN/TURN servers (default: public Google STUN;
                                     `--ice none` = host candidates only, LAN)
                    TURN auth from env: ONI_ICE_USERNAME, ONI_ICE_CREDENTIAL
-  oni-spacewar synctest|p2p --battle 3d [--tier 1-5 | --enemies 300] [--no-goal]
-                [--shots DIR [--shots-from S]] [--autopilot [--reckless]] [--chase M]
+  oni-spacewar synctest|p2p --battle 3d [--tier 1-5 | --enemies 300] [--no-goal] [--fleet]
+                [--shots DIR [--shots-from S] [--shots-every N] [--shots-secs S]] [--autopilot [--reckless]] [--chase M]
                 [--hit-spheres] [--cam-yaw DEG] [--frame-all] [--clean] [--clip-tour] [--fps]
                 the 3D mission under rollback at density tier N (default 4,
                 scaled for --players) or a fixed count with no ramp;
@@ -174,6 +175,10 @@ struct Args {
     /// mission only ends when every ship is down (soaks and tier SyncTests
     /// that must not end early).
     no_goal: bool,
+    /// `--fleet` (3D): also place the roster fleet at the start (one of
+    /// each role, one elite per affix; `DensityProfile::fleet`), for
+    /// captures. `--enemies N` always has it.
+    fleet: bool,
     /// `--passive-last`: the autoplay's last 3D mission holds fire.
     passive_last: bool,
 }
@@ -232,6 +237,7 @@ fn parse_args() -> Args {
         enemies: None,
         tier: None,
         no_goal: false,
+        fleet: false,
         passive_last: false,
     };
 
@@ -257,6 +263,8 @@ fn parse_args() -> Args {
                 a.reckless = true;
             }
             "--shots-from" => a.view.shots_from = val(&flag, it),
+            "--shots-every" => a.view.shots_every = val(&flag, it),
+            "--shots-secs" => a.view.shots_secs = val(&flag, it),
             "--chase" => a.view.chase = val(&flag, it),
             "--hit-spheres" => a.view.hit_spheres = true,
             "--cam-yaw" => a.view.cam_yaw = val(&flag, it),
@@ -275,6 +283,7 @@ fn parse_args() -> Args {
             "--enemies" => a.enemies = Some(val(&flag, it)),
             "--tier" => a.tier = Some(val(&flag, it)),
             "--no-goal" => a.no_goal = true,
+            "--fleet" => a.fleet = true,
             "--battle" => {
                 a.battle3d = match val::<String>(&flag, it).as_str() {
                     "2d" => false,
@@ -506,6 +515,9 @@ fn main() {
         let mut params = params;
         if args.no_goal {
             params.density.priority_targets = 0;
+        }
+        if args.fleet {
+            params.density.fleet = true;
         }
         app.insert_resource(SpaceWorld(sim::space::SpaceState::new(params)))
             .init_resource::<space::LocalAim>()
