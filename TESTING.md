@@ -69,6 +69,17 @@ ci/p2p-soak.sh`, ~21 s) is the quick scale check when an issue asks for one.
 To test a battle, launch it directly (`--battle 3d`); don't play through the
 carrier to reach it.
 
+Real frame rate and video (TAKOAI-171). `--shots` steps the clock one tick
+per screenshot, so its frames say nothing about the real frame rate. When an
+issue asks for FPS, run a release build in real time, e.g.
+`oni-spacewar synctest --battle 3d --autopilot --no-goal --tier 5 --players 1
+--minutes 1.5 --check-distance 0 --fps` (`--check-distance 0`: no SyncTest
+resimulation, the cost of a local game; `--fps` puts a counter on screen),
+and read the run report's frame-time line. Record motion as a 10 s **MP4 at
+60 fps** of the game window's rectangle only (e.g. ffmpeg's `avfoundation`
+input cropped to the window, `-framerate 60`), not a GIF; GIFs are for
+still-like shots.
+
 ## Knobs
 
 - `SYNC_MINUTES` (ci/check.sh): default-run SyncTest length, default 0.1667.
