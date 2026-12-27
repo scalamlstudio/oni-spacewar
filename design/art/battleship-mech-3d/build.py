@@ -14,7 +14,7 @@ def material(name, value, emission=False):
     p.inputs['Roughness'].default_value = .75
     if emission:
         p.inputs['Emission Color'].default_value = (value, value, value, 1)
-        p.inputs['Emission Strength'].default_value = .8
+        p.inputs['Emission Strength'].default_value = 4.0
     return m
 primary = material('primary', .52); secondary = material('secondary', .12)
 accent = material('accent', .28); glow = material('glow', .9, True)
@@ -71,6 +71,8 @@ for s in (-1,1):
     m=ear.modifiers.new('Rig','ARMATURE'); m.object=rig; meshes.append(ear)
     ear.parent=rig
     part('Back pack '+lab,(s*.53,.49,2.02),(.52,.48,.72),accent,bevel=.13)
+    # Rear-facing thruster cores remain visible to the chase camera.
+    part('Rear thruster '+lab,(s*.53,.755,2.02),(.30,.075,.40),glow,bevel=.05)
     part('Hip '+lab,(s*.55,0,.93),(.58,.75,.47),secondary,group='leg.'+lab,bevel=.13)
     part('Shin '+lab,(s*.55,-.02,.55),(.64,.77,.66),primary,group='leg.'+lab,bevel=.14)
     part('Knee '+lab,(s*.55,-.43,.68),(.53,.16,.27),accent,group='leg.'+lab,bevel=.07)
