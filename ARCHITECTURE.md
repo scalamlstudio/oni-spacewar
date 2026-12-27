@@ -43,7 +43,7 @@ crates/
     src/bin/space_bench.rs  headless 3D sim benchmark (p50/p99/max step, save + hash cost); `--gate` fails over 1 ms p99
   proto_flight/       THROWAWAY binary (TAKOAI-146), not part of the game; see § Prototypes
     src/sky.rs          galaxy skybox: builds the cubemap at the player's position in a galaxy; G = position, J = galaxy, B = background stars
-    src/fissure.rs      3D void fissure (TAKOAI-154): ribbon sheets, mood params, haze/debris, orbit camera
+    src/fissure.rs      3D void fissure (TAKOAI-154/160): ribbon sheets under one scaled tear node, expanding rings, mood params, haze/debris, orbit camera
     shaders/            fissure.wgsl (ragged rim, seam, portal cubemap), fissure_lens.wgsl (screen-space bending)
     fissure.params      example params file for Art (`--fissure-params`, T reloads)
   galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies (TAKOAI-150/155), NO Bevy; see § Procedural galaxy
@@ -1539,3 +1539,35 @@ comparisons. `--fissure-shots DIR` saves orbit stills (front, three-quarter,
 side, edge-on, end-on, back, 2 km) and three stills from inside the enemy
 stream at 300 enemies, then exits. Shaders load by path from the repo root (the
 asset root), like the mech.
+
+Scale and rings (TAKOAI-160). The sheets are authored at their old world size
+(`TEAR_LEN` 300 m; measured sheet bounds 192 × 297 × 95 m). Every central
+layer (sheets, halo sheets, lens shell, haze, far glow, debris and sparks) is a
+child of one `TearNode` with uniform scale `TEAR_SCALE = 3 · ROBOT_H /
+TEAR_LEN`. That keeps the proportions and the shaders unchanged: the noise is
+in UV space and the lens offset is in screen space. `ROBOT_H` = 1.32 m is the
+player mech's height (`mech.glb` mesh bounds y 0.04..2.68, times `MECH_SCALE`
+0.5), so the tear is about 3.9 m tip to tip. The seam light stays on the
+unscaled root, with intensity × `TEAR_SCALE`² and range × `TEAR_SCALE`. The
+expanding rings are also children of the root and are not scaled. A small pool of
+slots (`ceil(ring_life / ring_interval) + 1`) is pre-aged so the effect starts
+in its steady state. A new ring is born every `ring_interval` into the oldest
+slot, with a uniformly random plane. `ring_shape` gives the ring's diameter (ease-out from
+`RING_START_D` = the tear's length to `RING_MAX_D` = 100 m, a third of the
+old 300 m tear, per Wei's playtest),
+its stroke width (linear taper `ring_width` → `ring_end_width`) and its
+opacity (a short smoothstep fade-in, then (1 − t)^1.3 to zero at full size).
+Each ring is two unlit additive tori, a thin accent core and a wider,
+dimmer rim-coloured edge. Their positions are rewritten every frame, since a
+scaled transform would scale the stroke with the diameter. Rings use the
+fissure's own seeded RNG and the frame `Time` like the rest of this
+prototype's rendering. The `ring_*` keys are in the params file. The `yellow`
+and `pink` moods load Art's `design/art/space-sky/fissure-{yellow,pink}-v1.params`
+as delivered (`include_str!`). `--fissure-motion DIR` sets a fixed 1/15 s time
+step and saves `close/` frames (13 m, with the mech beside the tear at the same
+depth, 8 s real time) and `wide/` frames (190 m, 32 s saved as a 4×
+timelapse covering a whole ring life), with a caption instead of the HUD.
+Ring defaults after the playtest: `ring_life` 30 s, `ring_interval` 8 s
+(the first pass was 3 s / 0.8 s to 300 m, about 30× faster in mean growth
+speed). Pass each folder to `--make-gif`. The enemy spawn offsets around the
+fissure (main.rs) are gameplay prototyping and keep their old radii.
