@@ -44,7 +44,7 @@ use sim::{MissionStatus, NetInput};
 use crate::art::ContentImages;
 use crate::fx::{self, FxArt, SpaceEvents};
 use crate::input::KeyboardPlayer;
-use crate::models::{self, Look, Models};
+use crate::models::{self, Look, Models, ShipMechs};
 use crate::rollback::{GameConfig, SpaceWorld};
 
 /// Camera field of view (vertical; 55°, TAKOAI-174 — the prototype had 70°).
@@ -695,8 +695,9 @@ fn build_scene(
     mut cams2d: Query<&mut Camera, With<Camera2d>>,
     mut events: ResMut<SpaceEvents>,
     mut stores: ModelStores,
-    view: Res<ViewOptions>,
+    (view, mechs): (Res<ViewOptions>, Option<Res<ShipMechs>>),
 ) {
+    let mechs = mechs.map(|m| m.clone()).unwrap_or_default();
     if pool.built {
         return;
     }
@@ -795,8 +796,9 @@ fn build_scene(
     for id in models::ids::ALL {
         stores.look(id);
     }
-    let ship_look = stores.look(models::ids::SHIP);
     for (i, _) in world.ships.iter().enumerate() {
+        // Each player's mech from the launch config (view only).
+        let ship_look = stores.look(mechs.get(i).model_id());
         let ent = spawn_look(&mut commands, &ship_look, Transform::default());
         let mut e = commands.entity(ent);
         e.insert((SpaceScene, ShipView(i)));
@@ -1295,7 +1297,7 @@ fn sync_ships(
     world: Res<SpaceWorld>,
     kit: Res<Kit>,
     local: Option<Res<LocalPlayers>>,
-    aim: Res<LocalAim>,
+    (aim, mechs): (Res<LocalAim>, Option<Res<ShipMechs>>),
     mut stores: ModelStores,
     mut ships: Query<(
         &ShipView,
@@ -1305,11 +1307,12 @@ fn sync_ships(
     )>,
 ) {
     let me = local_handle(local.as_deref());
-    let facing = stores.look(models::ids::SHIP).facing();
+    let mechs = mechs.map(|m| m.clone()).unwrap_or_default();
     for (view, mut tf, mat, parts) in &mut ships {
         let Some(s) = world.ships.get(view.0) else {
             continue;
         };
+        let facing = stores.look(mechs.get(view.0).model_id()).facing();
         tf.translation = to_vec3(s.pos);
         tf.rotation = ship_rotation(&world, view.0, me, &aim) * facing;
         if let Some(mut mat) = mat {

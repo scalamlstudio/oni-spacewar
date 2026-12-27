@@ -21,10 +21,13 @@ use crate::art::ContentImages;
 
 /// Every model ID the 3D battle asks for.
 pub mod ids {
-    /// The battleship. No model ships under it: the TAKOAI-142 mech was
-    /// rejected (TAKOAI-171), so it is the placeholder cone with a nose
-    /// marker until Art's SD redesign is imported here.
+    /// The battleship's default mech (Art's
+    /// `design/art/battleship-mech-sd-3d/mech_default.glb`, TAKOAI-178).
     pub const SHIP: &str = "core.battle.model.mech";
+    /// The alternative mech with the slab shield
+    /// (`design/art/battleship-mech-sd-3d/mech_slab.glb`), picked per
+    /// player ([`super::Mech`]).
+    pub const SHIP_SLAB: &str = "core.battle.model.mech_slab";
     pub const SWARMER: &str = "core.battle.model.swarmer";
     pub const SPITTER: &str = "core.battle.model.spitter";
     pub const LANCER: &str = "core.battle.model.lancer";
@@ -41,8 +44,9 @@ pub mod ids {
     pub const MISSILE: &str = "core.battle.model.missile";
     pub const ENEMY_SHOT: &str = "core.battle.model.enemy_shot";
 
-    pub const ALL: [&str; 12] = [
+    pub const ALL: [&str; 13] = [
         SHIP,
+        SHIP_SLAB,
         SWARMER,
         SPITTER,
         LANCER,
@@ -65,6 +69,74 @@ pub const IDLE_CLIP: &str = "idle";
 /// `dash`, `fire`, `hit`, `down`). A model's clips with these names go
 /// into its animation graph; missing ones are simply not played.
 pub const CLIP_NAMES: [&str; 6] = ["idle", "fly", "dash", "fire", "hit", "down"];
+
+/// Which mech a player's battleship is drawn as (Settings › Battle ›
+/// Mech, `--mech`). Cosmetic: it travels in the launch config
+/// (`mission::ShipLoadout::mech`) so every peer draws every ship the same,
+/// and never reaches the sim.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Mech {
+    #[default]
+    Default,
+    Slab,
+}
+
+impl Mech {
+    /// The model ID this mech is drawn with.
+    pub fn model_id(self) -> &'static str {
+        match self {
+            Self::Default => ids::SHIP,
+            Self::Slab => ids::SHIP_SLAB,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Slab => "Slab shield",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Default => Self::Slab,
+            Self::Slab => Self::Default,
+        }
+    }
+    /// `--mech` values: `default`, `slab`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "default" => Some(Self::Default),
+            "slab" => Some(Self::Slab),
+            _ => None,
+        }
+    }
+}
+
+/// Each ship's mech by player handle, set at launch (view only). A handle
+/// past the end draws the last entry, or [`Mech::Default`] when empty.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShipMechs(pub Vec<Mech>);
+
+impl ShipMechs {
+    pub fn get(&self, handle: usize) -> Mech {
+        self.0
+            .get(handle)
+            .or(self.0.last())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// `--mech default|slab[,...]`: one for every ship, or a list by
+    /// player handle (every peer passes the same list).
+    pub fn parse(s: &str) -> Option<Self> {
+        s.split(',')
+            .map(|m| Mech::parse(m.trim()))
+            .collect::<Option<Vec<_>>>()
+            .map(Self)
+    }
+}
 
 /// A shipped model's animation graph and the node of each clip it has.
 #[derive(Clone, Debug)]
@@ -120,7 +192,7 @@ pub fn placeholder(id: &str) -> Placeholder {
         glow,
     };
     match id {
-        ids::SHIP => p(
+        ids::SHIP | ids::SHIP_SLAB => p(
             Shape::Cone {
                 radius: 1.2,
                 height: 3.2,
@@ -341,6 +413,54 @@ pub fn clip_index(glb: &[u8], name: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use content::ContentManifest;
+
+    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
+
+    /// Both mechs ship as Art's files, byte for byte, with every ship clip.
+    #[test]
+    fn the_mechs_ship_as_is() {
+        let manifest = ContentManifest::load(format!("{ROOT}/manifest.json")).unwrap();
+        for (id, art) in [
+            (ids::SHIP, "mech_default.glb"),
+            (ids::SHIP_SLAB, "mech_slab.glb"),
+        ] {
+            let asset = manifest.asset(id).unwrap();
+            assert_eq!(asset.kind, "model/gltf-binary", "{id}");
+            let shipped = std::fs::read(manifest.processed_path(ROOT, id).unwrap()).unwrap();
+            let art = std::fs::read(format!(
+                "{}/../../design/art/battleship-mech-sd-3d/{art}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap();
+            assert!(shipped == art, "{id} differs from design/art");
+            assert_eq!(content::sha256_hex(&shipped), asset.hash, "{id}");
+            for name in CLIP_NAMES {
+                assert!(
+                    clip_index(&shipped, name).is_some(),
+                    "{id}: no `{name}` clip"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mech_choice_maps_to_its_model_and_parses() {
+        assert_eq!(Mech::default().model_id(), ids::SHIP);
+        assert_eq!(Mech::Slab.model_id(), ids::SHIP_SLAB);
+        for m in [Mech::Default, Mech::Slab] {
+            assert_eq!(m.next().next(), m);
+        }
+        let all = ShipMechs::parse("slab").unwrap();
+        assert_eq!((all.get(0), all.get(3)), (Mech::Slab, Mech::Slab));
+        let list = ShipMechs::parse("default,slab").unwrap();
+        assert_eq!(
+            (list.get(0), list.get(1), list.get(2)),
+            (Mech::Default, Mech::Slab, Mech::Slab)
+        );
+        assert_eq!(ShipMechs::default().get(2), Mech::Default);
+        assert!(ShipMechs::parse("wings").is_none());
+    }
 
     #[test]
     fn every_model_id_is_stable_and_has_a_placeholder() {
@@ -388,10 +508,11 @@ mod tests {
             let look = models.look(id, &mut art, None, &mut meshes, &mut mats, &mut graphs);
             assert!(matches!(look, Look::Primitive { .. }), "{id}");
         }
-        // No battle model ships at the moment (the rejected mech was taken
-        // out, TAKOAI-171), so every ID is its placeholder.
+        // Without an asset server even the mechs are primitives; with one,
+        // only the two shipped mechs are models (TAKOAI-178).
         for id in ids::ALL {
-            assert!(art.model(id).is_none(), "{id}");
+            let shipped = id == ids::SHIP || id == ids::SHIP_SLAB;
+            assert_eq!(art.model(id).is_some(), shipped, "{id}");
         }
     }
 
