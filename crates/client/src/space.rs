@@ -136,9 +136,14 @@ fn release_cursor(cursor: &mut CursorOptions) {
     }
 }
 
-/// `--autopilot`: bots fly [`autopilot`] instead of the scripted pilot.
+/// `--autopilot`: bots fly [`autopilot`] instead of the scripted pilot;
+/// `reckless` (`--reckless`): the first local ship flies
+/// [`reckless_autopilot`] instead.
 #[derive(Resource, Default)]
-pub struct Autopilot(pub bool);
+pub struct Autopilot {
+    pub on: bool,
+    pub reckless: bool,
+}
 
 /// GGRS `ReadInputs` for SyncTest / p2p: the human on the first local
 /// handle, scripted pilots on the rest (or all of them with `--bot`), or
@@ -162,7 +167,9 @@ pub fn read_space_inputs(
         let input = match (&keys, &mouse) {
             (Some(keys), Some(mouse)) if i == 0 && keyboard.0 => human_input(keys, mouse, &aim),
             _ => {
-                let input = if pilot.as_ref().is_some_and(|p| p.0) {
+                let input = if pilot.as_ref().is_some_and(|p| p.on && p.reckless && i == 0) {
+                    reckless_autopilot(&world, handle)
+                } else if pilot.as_ref().is_some_and(|p| p.on) {
                     autopilot(&world, handle, false)
                 } else {
                     space::scripted_inputs(*tick, handle + 1)[handle]
@@ -276,6 +283,20 @@ pub fn autopilot(world: &SpaceState, handle: usize, passive: bool) -> NetInput {
     aim_input(buttons, yaw, pitch)
 }
 
+/// Capture pilot (`--reckless`): [`autopilot`]'s aim, strafe and dashes,
+/// but it always presses in, never bursts and fires only one batch every
+/// 4 s, so it takes hits and goes down within seconds; shows every ship
+/// clip in one run.
+pub fn reckless_autopilot(world: &SpaceState, handle: usize) -> NetInput {
+    let mut input = autopilot(world, handle, false);
+    let keep = INPUT_DASH | INPUT_ASCEND | INPUT_LEFT | INPUT_RIGHT;
+    input.buttons = (input.buttons & keep) | INPUT_UP;
+    if world.frame % 240 < 20 {
+        input.buttons |= INPUT_FIRE;
+    }
+    input
+}
+
 // ------------------------------------------------------------------ view
 
 /// Windowed 3D view: models by content ID (placeholder primitives until
@@ -284,6 +305,33 @@ pub struct SpaceViewPlugin {
     /// `--shots DIR` (SyncTest / p2p only): save frames for a capture, then
     /// quit.
     pub shots: Option<std::path::PathBuf>,
+    /// Capture and debug knobs (SyncTest / p2p flags; defaults elsewhere).
+    pub view: ViewOptions,
+}
+
+/// View-only knobs for captures and debugging. None of them touches the sim.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct ViewOptions {
+    /// `--shots-from S`: the capture starts at this sim second.
+    pub shots_from: f32,
+    /// `--chase M`: chase camera distance behind the ship (m); `CAM_UP`
+    /// scales with it. The default is the sim's virtual eye (`CAM_BACK`),
+    /// which the lock-cone ring is drawn for; another distance is for
+    /// close-up captures only. Negative: that far in front of the ship,
+    /// looking back at it.
+    pub chase: f32,
+    /// `--hit-spheres`: draw each ship's sim hit sphere (`SHIP_RADIUS`).
+    pub hit_spheres: bool,
+}
+
+impl Default for ViewOptions {
+    fn default() -> Self {
+        Self {
+            shots_from: 5.0,
+            chase: CAM_BACK as f32 / SUB_M as f32,
+            hit_spheres: false,
+        }
+    }
 }
 
 #[derive(Resource, Clone)]
@@ -296,6 +344,7 @@ impl Plugin for SpaceViewPlugin {
             .init_resource::<LocalAim>()
             .init_resource::<Models>()
             .init_resource::<ContentImages>()
+            .insert_resource(self.view)
             .add_plugins((
                 crate::space_hud::SpaceHudPlugin,
                 crate::audio::SpaceAudioPlugin,
@@ -308,6 +357,7 @@ impl Plugin for SpaceViewPlugin {
                     build_scene,
                     spawn_fx,
                     sync_ships,
+                    animate_ships,
                     sync_enemies,
                     sync_missiles,
                     sync_shots,
@@ -315,6 +365,7 @@ impl Plugin for SpaceViewPlugin {
                     camera,
                     animate_billboards,
                     hud,
+                    hit_spheres,
                 )
                     .chain()
                     .after(update_aim)
@@ -610,9 +661,9 @@ fn build_scene(
                     kit.ship_mats[i % kit.ship_mats.len()].clone(),
                 ));
             }
-            Look::Model { idle, .. } => {
-                if let Some((graph, node)) = idle {
-                    e.insert(IdleClip(graph.clone(), *node));
+            Look::Model { clips, .. } => {
+                if let Some(clips) = clips {
+                    e.insert(ShipClips(clips.clone()));
                 }
                 e.observe(ship_model_ready);
             }
@@ -706,35 +757,183 @@ fn build_scene(
         ));
 }
 
-/// The ship model's idle clip, played once its scene has spawned.
+/// The ship model's clips, played once its scene has spawned.
 #[derive(Component)]
-struct IdleClip(Handle<AnimationGraph>, AnimationNodeIndex);
+struct ShipClips(models::Clips);
 
-/// A ship's glTF scene has spawned: loop its idle clip and give its
-/// `primary` material the player's tint (§ 6: grayscale mechs are tinted
-/// per player by the client). Nothing else about the model is touched.
+/// Crossfade between two ship clips (s).
+pub const CLIP_FADE_SECS: f32 = 0.15;
+
+/// A ship clip (plan § 6). The order is the one-shots' priority: a
+/// higher one interrupts a lower one, never the reverse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ShipClip {
+    Idle,
+    Fly,
+    Fire,
+    Dash,
+    Hit,
+    Down,
+}
+
+impl ShipClip {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Fly => "fly",
+            Self::Fire => "fire",
+            Self::Dash => "dash",
+            Self::Hit => "hit",
+            Self::Down => "down",
+        }
+    }
+
+    /// `idle` and `fly` loop; the rest play once (`down` holds its last pose).
+    pub fn looping(self) -> bool {
+        matches!(self, Self::Idle | Self::Fly)
+    }
+
+    /// The one-shot a sim event starts for `ship` (its handle), if any
+    /// (`down` comes from the hull, not an event).
+    pub fn for_event(ev: &SpaceEvent, ship: u8) -> Option<Self> {
+        match *ev {
+            SpaceEvent::BatchLaunched { ship: s, .. } | SpaceEvent::BurstFired { ship: s, .. }
+                if s == ship =>
+            {
+                Some(Self::Fire)
+            }
+            SpaceEvent::Dashed { ship: s } if s == ship => Some(Self::Dash),
+            SpaceEvent::ShipHit { ship: s, .. } if s == ship => Some(Self::Hit),
+            _ => None,
+        }
+    }
+}
+
+/// A ship moving faster than this (sub-units per tick) plays `fly`.
+pub const FLY_SPEED: i64 = (space::SHIP_SPEED / 4) as i64;
+
+/// The clip a ship should switch to, or `None` to keep `current`.
+/// `done`: `current` is a one-shot that has finished. `trigger`: the
+/// highest one-shot this frame's events started. At hull 0 the ship plays
+/// `down` and holds it; a trigger replaces a looping clip, a finished
+/// one-shot or a one-shot it doesn't rank below; otherwise, once nothing
+/// plays, `fly` while moving and `idle` while still.
+pub fn next_ship_clip(
+    current: ShipClip,
+    done: bool,
+    trigger: Option<ShipClip>,
+    down: bool,
+    moving: bool,
+) -> Option<ShipClip> {
+    if down {
+        return (current != ShipClip::Down).then_some(ShipClip::Down);
+    }
+    let busy = !current.looping() && !done;
+    if let Some(t) = trigger {
+        if !busy || t >= current {
+            return Some(t);
+        }
+    }
+    if busy {
+        return None;
+    }
+    let want = if moving {
+        ShipClip::Fly
+    } else {
+        ShipClip::Idle
+    };
+    (want != current).then_some(want)
+}
+
+/// A spawned ship model's clip state (client only).
+#[derive(Component)]
+struct ShipAnim {
+    /// The entity with the scene's `AnimationPlayer`.
+    player: Entity,
+    clips: models::Clips,
+    current: ShipClip,
+}
+
+/// Plays each ship model's clip from its sim state and this frame's
+/// events ([`next_ship_clip`]), crossfading [`CLIP_FADE_SECS`].
+fn animate_ships(
+    world: Res<SpaceWorld>,
+    events: Res<SpaceEvents>,
+    mut ships: Query<(&ShipView, &mut ShipAnim)>,
+    mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
+) {
+    for (view, mut anim) in &mut ships {
+        let Some(s) = world.ships.get(view.0) else {
+            continue;
+        };
+        let Ok((mut player, mut transitions)) = players.get_mut(anim.player) else {
+            continue;
+        };
+        let trigger = events
+            .fresh()
+            .filter_map(|ev| ShipClip::for_event(ev, s.handle))
+            .max();
+        let done = anim
+            .clips
+            .node(anim.current.name())
+            .and_then(|n| player.animation(n))
+            .is_none_or(|a| a.is_finished());
+        let moving = s.vel.length_squared() > FLY_SPEED * FLY_SPEED;
+        let Some(next) = next_ship_clip(anim.current, done, trigger, s.down(), moving) else {
+            continue;
+        };
+        anim.current = next;
+        let Some(node) = anim
+            .clips
+            .node(next.name())
+            .or_else(|| anim.clips.node(models::IDLE_CLIP))
+        else {
+            continue;
+        };
+        let fade = std::time::Duration::from_secs_f32(CLIP_FADE_SECS);
+        let active = transitions.play(&mut player, node, fade);
+        if next.looping() {
+            active.repeat();
+        }
+    }
+}
+
+/// A ship's glTF scene has spawned: start its clips ([`animate_ships`]
+/// drives them) and give its `primary` material the player's tint (§ 6:
+/// grayscale mechs are tinted per player by the client). Nothing else
+/// about the model is touched.
 #[allow(clippy::too_many_arguments)]
 fn ship_model_ready(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     children: Query<&Children>,
-    views: Query<(&ShipView, Option<&IdleClip>)>,
+    views: Query<(&ShipView, Option<&ShipClips>)>,
     mut players: Query<&mut AnimationPlayer>,
     names: Query<(&GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
     mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
     let root = ready.entity;
-    let Ok((view, idle)) = views.get(root) else {
+    let Ok((view, clips)) = views.get(root) else {
         return;
     };
     let mut parts = Vec::new();
     let mut source = None;
     for child in children.iter_descendants(root) {
-        if let (Some(IdleClip(graph, node)), Ok(mut player)) = (idle, players.get_mut(child)) {
-            player.play(*node).repeat();
+        if let (Some(ShipClips(clips)), Ok(mut player)) = (clips, players.get_mut(child)) {
+            let mut transitions = AnimationTransitions::new();
+            if let Some(node) = clips.node(models::IDLE_CLIP) {
+                transitions
+                    .play(&mut player, node, std::time::Duration::ZERO)
+                    .repeat();
+            }
             commands
                 .entity(child)
-                .insert(AnimationGraphHandle(graph.clone()));
+                .insert((AnimationGraphHandle(clips.graph.clone()), transitions));
+            commands.entity(root).insert(ShipAnim {
+                player: child,
+                clips: clips.clone(),
+                current: ShipClip::Idle,
+            });
         }
         if let Ok((name, mat)) = names.get(child) {
             if name.0 == "primary" {
@@ -1179,6 +1378,7 @@ pub fn camera(
     world: Res<SpaceWorld>,
     local: Option<Res<LocalPlayers>>,
     aim: Res<LocalAim>,
+    view: Res<ViewOptions>,
     mut cam: Single<&mut Transform, With<MainCam>>,
 ) {
     let me = local_handle(local.as_deref());
@@ -1187,12 +1387,24 @@ pub fn camera(
     };
     let rot = ship_rotation(&world, me, me, &aim);
     let m = SUB_M as f32;
-    let back = if ship.down() { 3.0 } else { 1.0 };
+    let down = if ship.down() { 3.0 } else { 1.0 };
+    let back = down * view.chase * m / CAM_BACK as f32;
     let target = to_vec3(ship.pos)
-        + rot * Vec3::new(0.0, back * CAM_UP as f32 / m, back * CAM_BACK as f32 / m);
+        + rot
+            * Vec3::new(
+                0.0,
+                back.abs() * CAM_UP as f32 / m,
+                back * CAM_BACK as f32 / m,
+            );
     let k = 1.0 - (-20.0 * time.delta_secs()).exp();
     cam.translation = cam.translation.lerp(target, k);
-    cam.rotation = rot;
+    // `--chase` < 0: in front of the ship, looking back at it (captures of
+    // the model's front, where its `glow` parts are).
+    cam.rotation = if view.chase < 0.0 {
+        rot * Quat::from_rotation_y(std::f32::consts::PI)
+    } else {
+        rot
+    };
 }
 
 /// Crosshair, lock-cone ring, lock diamonds, a small status line and the
@@ -1298,19 +1510,38 @@ fn hud(
     }
 }
 
-/// `--shots DIR` (SyncTest / p2p): from sim frame 300, one screenshot every
-/// 4 frames (15 fps) for 10 s, then quit.
+/// `--hit-spheres`: each ship's sim hit sphere as a wire sphere, to check
+/// that the model sits on it (plan § 6: pivot = hit-sphere centre).
+fn hit_spheres(view: Res<ViewOptions>, world: Res<SpaceWorld>, mut gizmos: Gizmos) {
+    if !view.hit_spheres {
+        return;
+    }
+    let r = space::SHIP_RADIUS as f32 / SUB_M as f32;
+    for s in &world.ships {
+        let at = to_vec3(s.pos);
+        gizmos.sphere(
+            Isometry3d::from_translation(at),
+            r,
+            Color::srgb(1.0, 0.2, 0.2),
+        );
+        gizmos.cross(Isometry3d::from_translation(at), 0.3, Color::WHITE);
+    }
+}
+
+/// `--shots DIR` (SyncTest / p2p): from `--shots-from` (default sim
+/// second 5), one screenshot every 4 frames (15 fps) for 10 s, then quit.
 fn capture(
     mut commands: Commands,
     shots: Res<Shots>,
+    view: Res<ViewOptions>,
     world: Res<SpaceWorld>,
     mut taken: Local<u32>,
     mut last: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    const START: u32 = 300;
     const COUNT: u32 = 150;
-    if world.frame < START || world.frame < *last + 4 {
+    let start = (view.shots_from.max(0.0) * 60.0) as u32;
+    if world.frame < start || world.frame < *last + 4 {
         return;
     }
     if *taken >= COUNT {
@@ -1377,6 +1608,89 @@ mod tests {
             world.ships[0].hull,
             r.kills
         );
+    }
+
+    #[test]
+    fn ship_clips_follow_ship_state() {
+        use ShipClip::*;
+        // Looping clips follow movement.
+        assert_eq!(next_ship_clip(Idle, false, None, false, true), Some(Fly));
+        assert_eq!(next_ship_clip(Fly, false, None, false, false), Some(Idle));
+        assert_eq!(next_ship_clip(Fly, false, None, false, true), None);
+        // A one-shot replaces a loop and plays to its end.
+        assert_eq!(
+            next_ship_clip(Fly, false, Some(Dash), false, true),
+            Some(Dash)
+        );
+        assert_eq!(next_ship_clip(Dash, false, None, false, true), None);
+        assert_eq!(next_ship_clip(Dash, true, None, false, true), Some(Fly));
+        assert_eq!(next_ship_clip(Fire, true, None, false, false), Some(Idle));
+        // A higher (or the same) one-shot interrupts; a lower one waits.
+        assert_eq!(
+            next_ship_clip(Fire, false, Some(Hit), false, true),
+            Some(Hit)
+        );
+        assert_eq!(
+            next_ship_clip(Fire, false, Some(Fire), false, true),
+            Some(Fire)
+        );
+        assert_eq!(next_ship_clip(Hit, false, Some(Fire), false, true), None);
+        assert_eq!(
+            next_ship_clip(Hit, true, Some(Fire), false, true),
+            Some(Fire)
+        );
+        // Hull 0: `down`, held, whatever else happens.
+        assert_eq!(
+            next_ship_clip(Fire, false, Some(Hit), true, true),
+            Some(Down)
+        );
+        assert_eq!(next_ship_clip(Down, true, Some(Hit), true, false), None);
+        // Events map to the right ship only.
+        let dash = SpaceEvent::Dashed { ship: 1 };
+        assert_eq!(ShipClip::for_event(&dash, 1), Some(Dash));
+        assert_eq!(ShipClip::for_event(&dash, 0), None);
+        let batch = SpaceEvent::BatchLaunched {
+            ship: 0,
+            missiles: 24,
+        };
+        assert_eq!(ShipClip::for_event(&batch, 0), Some(Fire));
+        let hit = SpaceEvent::ShipHit {
+            ship: 0,
+            damage: 40,
+            source: 7,
+        };
+        assert_eq!(ShipClip::for_event(&hit, 0), Some(Hit));
+        for c in [Idle, Fly, Fire, Dash, Hit, Down] {
+            assert!(models::CLIP_NAMES.contains(&c.name()), "{c:?}");
+        }
+    }
+
+    /// The `--reckless` capture pilot (synctest's 1-player mission) fires,
+    /// dashes, gets hit and goes down early enough for a 10 s capture.
+    #[test]
+    fn the_reckless_pilot_fires_dashes_and_goes_down() {
+        let mut world = SpaceState::new(space::SpaceParams::mission(1, 42));
+        let (mut fired, mut dashed, mut hit) = (false, false, false);
+        while !world.ships[0].down() && world.frame < 3 * 3600 {
+            let input = reckless_autopilot(&world, 0);
+            world.step(&[input]);
+            for ev in &world.events {
+                match ShipClip::for_event(ev, 0) {
+                    Some(ShipClip::Fire) => fired = true,
+                    Some(ShipClip::Dash) => dashed = true,
+                    Some(ShipClip::Hit) => hit = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            world.ships[0].down(),
+            "still flying at {}: {:?}",
+            world.frame,
+            world.mission
+        );
+        assert!(fired && dashed && hit);
+        println!("down at frame {}", world.frame);
     }
 
     #[test]

@@ -35,9 +35,25 @@ pub mod ids {
 
 /// glTF +Z front (§ 6) to the sim's -Z forward.
 pub const MODEL_FACING: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
-/// The clip a shipped model loops while nothing else drives it (M9 maps
-/// sim state to `fly` / `dash` / ...; the mech ships `idle` and `walk`).
+/// The clip a shipped model loops while nothing else drives it.
 pub const IDLE_CLIP: &str = "idle";
+/// Every clip name the client plays (§ 6: the ship's `idle`, `fly`,
+/// `dash`, `fire`, `hit`, `down`). A model's clips with these names go
+/// into its animation graph; missing ones are simply not played.
+pub const CLIP_NAMES: [&str; 6] = ["idle", "fly", "dash", "fire", "hit", "down"];
+
+/// A shipped model's animation graph and the node of each clip it has.
+#[derive(Clone, Debug)]
+pub struct Clips {
+    pub graph: Handle<AnimationGraph>,
+    pub nodes: Vec<(&'static str, AnimationNodeIndex)>,
+}
+
+impl Clips {
+    pub fn node(&self, name: &str) -> Option<AnimationNodeIndex> {
+        self.nodes.iter().find(|(n, _)| *n == name).map(|&(_, i)| i)
+    }
+}
 
 /// A placeholder primitive (the prototype's shapes), sized to the sim's
 /// hit radius like the model it stands in for.
@@ -157,10 +173,10 @@ impl Placeholder {
 /// How an ID is drawn.
 #[derive(Clone)]
 pub enum Look {
-    /// A shipped model: its glTF scene, and its idle clip if it has one.
+    /// A shipped model: its glTF scene, and the [`CLIP_NAMES`] clips it has.
     Model {
         scene: Handle<WorldAsset>,
-        idle: Option<(Handle<AnimationGraph>, AnimationNodeIndex)>,
+        clips: Option<Clips>,
     },
     Primitive {
         mesh: Handle<Mesh>,
@@ -201,14 +217,22 @@ impl Models {
         let look = match shipped {
             Some((server, (path, bytes))) => {
                 info!("model {id}: {path}");
-                let idle = clip_index(&bytes, IDLE_CLIP).map(|i| {
-                    let clip = server.load(GltfAssetLabel::Animation(i).from_asset(path.clone()));
-                    let (graph, node) = AnimationGraph::from_clip(clip);
-                    (graphs.add(graph), node)
+                let found: Vec<(&'static str, usize)> = CLIP_NAMES
+                    .iter()
+                    .filter_map(|&name| clip_index(&bytes, name).map(|i| (name, i)))
+                    .collect();
+                let clips = (!found.is_empty()).then(|| {
+                    let (graph, nodes) = AnimationGraph::from_clips(found.iter().map(|&(_, i)| {
+                        server.load(GltfAssetLabel::Animation(i).from_asset(path.clone()))
+                    }));
+                    Clips {
+                        graph: graphs.add(graph),
+                        nodes: found.iter().map(|&(n, _)| n).zip(nodes).collect(),
+                    }
                 });
                 Look::Model {
                     scene: server.load(GltfAssetLabel::Scene(0).from_asset(path)),
-                    idle,
+                    clips,
                 }
             }
             None => {
@@ -253,7 +277,7 @@ mod tests {
         }
     }
 
-    /// The mech ships as Art's file, byte for byte, with its idle clip.
+    /// The mech ships as Art's file, byte for byte, with every ship clip.
     #[test]
     fn the_mech_ships_as_is() {
         let manifest = ContentManifest::load(format!("{ROOT}/manifest.json")).unwrap();
@@ -267,9 +291,10 @@ mod tests {
         .unwrap();
         assert!(shipped == art, "mech.glb differs from design/art");
         assert_eq!(content::sha256_hex(&shipped), asset.hash);
-        assert_eq!(clip_index(&shipped, IDLE_CLIP), Some(0));
-        assert_eq!(clip_index(&shipped, "walk"), Some(1));
-        assert_eq!(clip_index(&shipped, "fly"), None);
+        for name in CLIP_NAMES {
+            assert!(clip_index(&shipped, name).is_some(), "no `{name}` clip");
+        }
+        assert!(clip_index(&shipped, IDLE_CLIP).is_some());
     }
 
     #[test]
