@@ -43,6 +43,9 @@ crates/
     src/bin/space_bench.rs  headless 3D sim benchmark (p50/p99/max step, save + hash cost); `--gate` fails over 1 ms p99
   proto_flight/       THROWAWAY binary (TAKOAI-146), not part of the game; see § Prototypes
     src/sky.rs          galaxy skybox: builds the cubemap at the player's galactic position, G = jump
+    src/fissure.rs      3D void fissure (TAKOAI-154): ribbon sheets, mood params, haze/debris, orbit camera
+    shaders/            fissure.wgsl (ragged rim, seam, portal cubemap), fissure_lens.wgsl (screen-space bending)
+    fissure.params      example params file for Art (`--fissure-params`, T reloads)
   galaxy/             package `oni-galaxy`, lib `galaxy` — procedural galaxy (TAKOAI-150), NO Bevy; see § Procedural galaxy
     src/model.rs        star kinds (spectral mix, magnitudes, temperatures), GalaxyParams (tuning), density model, dust
     src/catalog.rs      per-sector star generation, StarId / Star / Lore, clusters, box and sky queries
@@ -1417,3 +1420,26 @@ autopilot and capture flags). Its sky is the procedural galaxy skybox
 `--galaxy-seed N`, `--galaxy-pos X,Y,Z` choose the start, `--sky-shots DIR`
 saves one screenshot per reference position and exits. It loads `design/art/battleship-mech-3d/mech.glb`
 straight from the repo for the player (`--capsule` to skip it).
+
+The void fissure (TAKOAI-154, `src/fissure.rs`) is a real 3D object, not a
+billboard. Four twisted, cupped ribbon sheets with jagged spines are built as a
+procedural mesh. `shaders/fissure.wgsl` (a custom `Material`, unlit) cuts a
+crawling ragged lip, paints the pearly rim and the coloured seam, and fills the
+sheet with a second small "void" cubemap looked up by view direction. That
+lookup is the portal: from any angle the inside shows another sky, with no
+stencil pass. `shaders/fissure_lens.wgsl` bends space. It reads Bevy's
+`view_transmission_texture`, so it renders in the transmissive pass with depth
+writes off. It redraws the scene behind a lumpy shell around the tear and
+behind wider "halo" copies of each sheet, with a screen-space offset that falls
+to zero at its borders. Additive glow billboards, a far glow that fades in past
+`far_start`, and sparks and rocks drifting into the tear make up the haze and
+debris. Every colour and intensity is a `FissureParams` field. Three moods
+(`pearl` default, `violet`, `natural`) start from
+`design/art/space-sky/palette-rules-v1.md`. `--fissure-params FILE` overrides
+keys (`crates/proto_flight/fissure.params` is a complete example,
+`--fissure-dump MOOD` prints one), T reloads the file, M cycles moods, F hides
+the fissure, O orbits the camera around it and `--no-fissure` drops it for FPS
+comparisons. `--fissure-shots DIR` saves orbit stills (front, three-quarter,
+side, edge-on, end-on, back, 2 km) and three stills from inside the enemy
+stream at 300 enemies, then exits. Shaders load by path from the repo root (the
+asset root), like the mech.
