@@ -25,6 +25,7 @@ mod input;
 mod layout;
 mod loading;
 mod mission;
+mod models;
 mod modules;
 mod net;
 mod pacing;
@@ -34,6 +35,7 @@ mod save;
 mod settings;
 mod sky;
 mod space;
+mod space_hud;
 mod stats;
 mod tips;
 mod workshop;
@@ -65,6 +67,18 @@ use stats::{RunLimit, Stats, StatsPlugin};
 /// `render::BATTLE_ZOOM` (checked by a test).
 pub const DEFAULT_WINDOW: UVec2 = UVec2::new(1000, 580);
 
+/// Bevy's asset server reads the same `assets/` directory as
+/// [`art::ContentImages`] (the working directory's), not the crate's, so a
+/// model's manifest path loads whatever `cargo run` sets
+/// `CARGO_MANIFEST_DIR` to.
+fn asset_plugin() -> AssetPlugin {
+    let root = std::env::current_dir().unwrap_or_default().join("assets");
+    AssetPlugin {
+        file_path: root.to_string_lossy().into_owned(),
+        ..default()
+    }
+}
+
 const USAGE: &str = "\
 usage:
   oni-spacewar [--autoplay [--ship kite|bulwark] [--missions N] [--continue] [--abandon]
@@ -81,8 +95,9 @@ usage:
                    [--ice URL]...   STUN/TURN servers (default: public Google STUN;
                                     `--ice none` = host candidates only, LAN)
                    TURN auth from env: ONI_ICE_USERNAME, ONI_ICE_CREDENTIAL
-  oni-spacewar synctest|p2p --battle 3d [--enemies 300] [--shots DIR]
-                the 3D mission (M2) under rollback; --shots saves 10 s of frames
+  oni-spacewar synctest|p2p --battle 3d [--enemies 300] [--shots DIR] [--autopilot]
+                the 3D mission under rollback; --shots saves 10 s of frames;
+                --autopilot: local ships fly the autoplay pilot (implies --bot)
 common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-desync]
         [--kill-target N] [--mission elimination|guardian-hunt]
         [--battle 2d|3d] [--enemies N]   3D: enemies the spawner holds (1-500)";
@@ -92,6 +107,9 @@ struct Args {
     mode: String,
     headless: bool,
     bot: bool,
+    /// `--autopilot` (3D SyncTest / p2p): local ships fly `space::autopilot`
+    /// instead of the scripted pilot (captures that should last).
+    autopilot: bool,
     vsync: bool,
     /// Swapchain images the GPU may queue ahead (wgpu default 2).
     frame_latency: Option<u32>,
@@ -156,6 +174,7 @@ fn parse_args() -> Args {
         mode,
         headless: false,
         bot: false,
+        autopilot: false,
         vsync: true,
         frame_latency: None,
         minutes: 0.0,
@@ -195,6 +214,10 @@ fn parse_args() -> Args {
         match flag.as_str() {
             "--headless" => a.headless = true,
             "--bot" => a.bot = true,
+            "--autopilot" => {
+                a.bot = true;
+                a.autopilot = true;
+            }
             "--no-vsync" => a.vsync = false,
             "--frame-latency" => a.frame_latency = Some(val(&flag, it)),
             "--inject-desync" => a.inject_desync = true,
@@ -296,7 +319,7 @@ fn main() {
             )));
         }
     } else {
-        app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        app.add_plugins(DefaultPlugins.set(asset_plugin()).set(WindowPlugin {
             primary_window: Some(Window {
                 title: format!("Oni Spacewar — {}", args.mode),
                 resolution: WindowResolution::new(DEFAULT_WINDOW.x, DEFAULT_WINDOW.y),
@@ -307,8 +330,9 @@ fn main() {
                 },
                 desired_maximum_frame_latency: args.frame_latency.and_then(std::num::NonZero::new),
                 // macOS presents no frames for a fully covered window, so
-                // autoplay screenshots would be black: keep it on top.
-                window_level: if args.autoplay {
+                // autoplay and `--shots` screenshots would be black: keep
+                // it on top.
+                window_level: if args.autoplay || args.shots.is_some() {
                     WindowLevel::AlwaysOnTop
                 } else {
                     WindowLevel::Normal
@@ -334,6 +358,7 @@ fn main() {
             });
             if let Some(dir) = &args.shots {
                 std::fs::create_dir_all(dir).expect("create --shots dir");
+                app.add_systems(Update, bring_window_to_front);
             }
         } else {
             app.add_plugins((render::RenderPlugin, fx::FxPlugin, audio::BattleAudioPlugin));
@@ -400,6 +425,7 @@ fn main() {
             },
         )))
         .init_resource::<space::LocalAim>()
+        .insert_resource(space::Autopilot(args.autopilot))
         .add_plugins(SpaceRollbackPlugin)
         .add_systems(ReadInputs, space::read_space_inputs);
     } else {

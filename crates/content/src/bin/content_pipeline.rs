@@ -57,6 +57,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // 3D models (design/BATTLE_3D_PLAN.md § 6): copied and hashed, not
+    // zstd-bundled until patching needs it (`compressed` stays empty). The
+    // client loads the processed `.glb` with Bevy's glTF loader.
+    for file in discover(&assets_root.join("source/core"), "glb")? {
+        let bytes = fs::read(assets_root.join(&file.source))?;
+        write_bytes(&assets_root.join(&file.processed), &bytes)?;
+        assets.push(ContentAsset {
+            id: file.id,
+            kind: "model/gltf-binary".into(),
+            source: file.source,
+            processed: file.processed,
+            compressed: String::new(),
+            hash: sha256_hex(&bytes),
+            gameplay_affecting: false,
+        });
+    }
+
     assets.sort_by(|a, b| a.id.cmp(&b.id));
     let manifest = ContentManifest {
         schema_version: 1,

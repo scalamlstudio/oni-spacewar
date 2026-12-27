@@ -139,6 +139,11 @@ pub struct KillTarget(pub Option<u32>);
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Battle3d(pub bool);
 
+/// Whether missions fly the 3D battle: the flag or the setting.
+pub fn battle_3d_on(flag: &Battle3d, settings: Option<&settings::SettingsFile>) -> bool {
+    flag.0 || settings.is_some_and(|s| s.settings.battle.battle_3d)
+}
+
 impl KillTarget {
     /// The kill target of the next mission launched from `save`.
     pub fn for_mission(self, save: &crate::save::SaveGame) -> u32 {
@@ -703,7 +708,7 @@ fn enter_battle(
     }
     let game = save.game.clone().unwrap_or_default();
     let config = mission::config_from_save(&game, kill_target.0);
-    let three_d = battle3d.0 || settings.is_some_and(|s| s.settings.battle.battle_3d);
+    let three_d = battle_3d_on(&battle3d, settings.as_deref());
     let help = if three_d {
         // The same MissionConfig; the 3D view builds its scene on its own.
         commands.insert_resource(SpaceWorld(mission::launch_space(&config)));
@@ -1551,7 +1556,12 @@ fn autoplay_flow(
     pilot: Query<(&Transform, &Pilot)>,
     mut launch: MessageWriter<MissionRequest>,
     mut exit: MessageWriter<AppExit>,
-    (world, space): (Option<Res<SimWorld>>, Option<Res<SpaceWorld>>),
+    (world, space, battle3d, settings): (
+        Option<Res<SimWorld>>,
+        Option<Res<SpaceWorld>>,
+        Res<Battle3d>,
+        Option<Res<settings::SettingsFile>>,
+    ),
     mut pending_result: ResMut<LastMissionResult>,
     mut since: Local<f32>,
     mut last: Local<Option<GameScreen>>,
@@ -2112,7 +2122,12 @@ fn autoplay_flow(
                 autoplay.shoot(&mut commands, &format!("{:02}-mission-select", 13 + n * 10));
             }
             if after(1.0) {
-                *overlay = carrier::launch_prep(berth, autoplay.mission, save.game.as_mut());
+                *overlay = carrier::launch_prep(
+                    berth,
+                    autoplay.mission,
+                    save.game.as_mut(),
+                    battle_3d_on(&battle3d, settings.as_deref()),
+                );
             }
             if after(1.4) {
                 autoplay.shoot(&mut commands, &format!("{:02}-briefing", 14 + n * 10));

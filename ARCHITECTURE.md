@@ -87,9 +87,11 @@ crates/
     src/codex.rs        the Codex (from the Sample Analyzer station, or Settings): content browser built from `core.codex` (assets/source/core/codex.json) — category tabs, scrolling thumbnail grid, detail panel; stats read from the catalogue / sim tuning; `discovered` hook
     src/mission.rs      typed client mission config/result handoff into `sim::SimState`; reward rules (survives_failure)
     src/rollback.rs     SimWorld resource, rollback/checksum registration, GgrsSchedule (+ hands each step's events to fx::BattleEvents); SpaceWorld + SpaceRollbackPlugin for the 3D battle (events to fx::SpaceEvents)
-    src/space.rs        3D battle client (`--battle 3d`, M1–M2): mouse-look / keyboard / bot → NetInput with absolute aim, the autoplay pilot, placeholder 3D view built while a SpaceWorld exists (primitives per role, shots, fissure, chase camera at the sim's virtual eye, gizmo crosshair + lock-cone ring + lock diamonds + priority brackets, goal HUD, end banners, FX from fx::SpaceEvents, `--shots` capture)
+    src/space.rs        3D battle client (`--battle 3d`, M1–M3): mouse-look / keyboard / bot / `--autopilot` → NetInput with absolute aim, the autoplay pilot, the 3D view built while a SpaceWorld exists (models by content ID via `models`, Art's mech as the ship with its idle clip and per-player `primary` tint, shots, fissure, chase camera at the sim's virtual eye, gizmo crosshair + lock-cone ring + lock diamonds, end banners, FX from fx::SpaceEvents: Art's strips as camera-facing billboards, splash spheres, burst rings; `--shots` capture)
+    src/space_hud.rs    3D battle readability + HUD (M3, plan § 3): per-type priority markers (Hunter brackets, Warden double chevron), distance-sized off-screen pointers (trash capped to the nearest N by `(distance, id)`), always-on HP bars on screen and on pointers, fissure pointer, edge glow (24 sectors, 1/d² + wind-up boost; Settings picks glow vs arrows), goal line + hull / missile / burst / dash bars, damage numbers; every size and cap a named const
+    src/models.rs       3D models by stable content ID (`core.battle.model.<name>`, plan § 6): shipped `.glb` loaded with Bevy's glTF loader as-is, else a placeholder primitive from the registry
     src/fx.rs           battle hit / kill feedback from sim events: EventLog<E> (dedupe by frame + key; BattleEvents for 2D, SpaceEvents for 3D), hit flash, Art's spark / burst / impact strips and the role death / Bloater explosion key poses, damage numbers, screen shake, render-only hit-stop, full-screen flash (Guardian phase change / death)
-    src/audio.rs        placeholder CC0 battle sound: effects from sim events, looping battle music, volumes from settings
+    src/audio.rs        placeholder CC0 battle sound: effects from sim events (2D `SimEvent`s and, via SpaceAudioPlugin, 3D `SpaceEvent`s), looping battle music for either battle, volumes from settings
     src/input.rs        mouse + keyboard / bot → NetInput (ReadInputs)
     src/net.rs          matchbox ↔ ggrs socket adapter + latency/loss emulator (from the spike)
     src/stats.rs        rollback / frame-time / desync measurement + report (from the spike)
@@ -209,6 +211,16 @@ The target shipped formats are:
   Vorbis sound the same way (`audio/sfx/hit.ogg` -> `core.audio.sfx.hit`,
   kind `audio/ogg`; sources and licences in `audio/CREDITS.md`) plus the
   HUD text, and writes the zstd bundles and manifest. Images ship as PNG for now.
+  3D models (`.glb`, kind `model/gltf-binary`; `battle/model/mech.glb` ->
+  `core.battle.model.mech`) are copied and hashed but not zstd-bundled
+  (`compressed` is empty) until patching needs it (design/BATTLE_3D_PLAN.md
+  § 6). The client loads them with Bevy's glTF loader from the manifest's
+  processed path; the asset server's root is set to the working
+  directory's `assets/`, the same one `ContentImages` reads. Art's files
+  are imported byte for byte (`cp` from `design/art/...`, checked by
+  `models::tests::the_mech_ships_as_is`); the only transform the client
+  applies is the § 6 contract's half turn from glTF +Z front to the sim's
+  -Z forward, plus the per-player tint of the `primary` material.
 
 Run the current pipeline after editing pack source files:
 
@@ -1207,6 +1219,19 @@ Carrier loop.
   the local undelayed aim (plan § 1.7); mouse look pauses with the pause
   menu. The run report adds a `3d mission` line (status, goal, kills, ships
   down).
+- **Readability, HUD, models (M3).** `space_hud` draws the plan § 3 layer
+  from the sim's state, never writing it: markers and pointers are gizmos on
+  a plane just in front of the camera (screen "height units"), so they keep
+  their size at any distance. Edge glow is drawn as layered wide gizmo lines
+  per sector (`GlowGizmos`), not a UI material: a cheap stand-in until a
+  shader is worth it. Settings › Battle › 3D off-screen trash picks
+  nearest arrows + glow (default), glow only, or nearest arrows only. Models
+  come from `models::Models` by ID; every unshipped ID falls back to the
+  prototype's primitive, so Art's models drop in with no code change. 3D
+  sound: `audio::SpaceAudioPlugin` maps `SpaceEvent`s to the existing
+  effects (no mixing or positional audio yet). With the 3D battle on, the
+  Command Console's mission line and the Pilot's briefing say "Destroy the
+  priority targets" (every 3D mission has that goal until M6).
 - **Benchmark.** `cargo run --release -p oni-sim --bin space_bench` prints
   p50 / p99 / max step time at 100 / 300 / 500 enemies × 1 / 4 players with
   scripted pilots holding fire into the front, the M2 mission's Spitters and
