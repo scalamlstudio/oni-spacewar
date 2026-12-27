@@ -9,9 +9,13 @@
 #   - the original determinism gate: 2D and 3D SyncTest at 2 sim-minutes,
 #     4 players, both negative controls
 #   - the galaxy tests in release with their histograms printed
+#   - the 3D P2P soak (design/BATTLE_3D_PLAN.md M4): 4 peers, 5 real
+#     minutes at density tier 5 with 50 ms +-5 lag and 2% loss, 0 desyncs.
+#     Needs matchbox_server (PATH or ~/.cargo/bin). SOAK=0 skips it;
+#     SOAK_MINUTES changes its length.
 #
-# Captures, GIFs and the P2P soak (ci/p2p-soak.sh) are never part of either
-# run; they happen only when an issue asks for them.
+# Captures and GIFs are never part of either run; they happen only when an
+# issue asks for them.
 set -euo pipefail
 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/Users/chenwei/.cache/oni-spacewar-target}
@@ -30,4 +34,10 @@ echo "== full determinism gate (2D + 3D, 2 sim-minutes)"
 BIN="$CARGO_TARGET_DIR/release/oni-spacewar" LOGS="$CARGO_TARGET_DIR/determinism" ci/determinism-gate.sh
 echo "== galaxy tests (release, histograms)"
 cargo test --locked -p oni-galaxy --release -- --nocapture
+if [[ ${SOAK:-1} != 0 ]]; then
+  echo "== 3D P2P soak: 4 peers, tier 5, ${SOAK_MINUTES:-5} min"
+  [[ -x $HOME/.cargo/bin/matchbox_server ]] && export MATCHBOX=${MATCHBOX:-$HOME/.cargo/bin/matchbox_server}
+  BIN="$CARGO_TARGET_DIR/release/oni-spacewar" LOGS="$CARGO_TARGET_DIR/p2p-soak" PEERS=4 \
+    MINUTES=${SOAK_MINUTES:-5} EXTRA="--battle 3d --tier 5 --no-goal" ci/p2p-soak.sh
+fi
 echo "full check OK"

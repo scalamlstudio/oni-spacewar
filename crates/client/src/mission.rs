@@ -44,6 +44,14 @@ pub struct MissionConfig {
     /// `KILL_TARGET_FIXED` is set), `AUTOPLAY_KILL_TARGET` under
     /// `--autoplay`, or `--kill-target N`; never above `KILL_TARGET_MAX`.
     pub kill_target: u32,
+    /// The 3D battle's density tier 1-5 (design/BATTLE_3D_PLAN.md § 4):
+    /// `--tier N`, else Settings › Battle › 3D density tier, set at launch.
+    #[serde(default = "default_tier")]
+    pub density_tier: u8,
+}
+
+fn default_tier() -> u8 {
+    sim::space::DEFAULT_TIER
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +187,7 @@ pub fn config_from_save(save: &SaveGame, kill_target: Option<u32>) -> MissionCon
         }],
         seed,
         kill_target,
+        density_tier: sim::space::DEFAULT_TIER,
     }
 }
 
@@ -252,14 +261,16 @@ pub fn result_from_sim(sim: &SimState, outcome: MissionOutcome) -> MissionResult
 }
 
 /// The 3D battle ("Elimination 3D", design/BATTLE_3D_PLAN.md M2) from the
-/// same config: one ship per loadout, the seed, the default first mission
-/// (`SpaceParams::mission`: goal "destroy the priority targets"). Loadouts
+/// same config: one ship per loadout, the seed, the config's density tier
+/// (`SpaceParams::tier`, scaled for the ships; goal "destroy the priority
+/// targets"). Loadouts
 /// don't change the 3D ships yet (shared prototype kit until M7, plan § 8
 /// Q1); the kill target is unused.
 pub fn launch_space(config: &MissionConfig) -> SpaceState {
-    SpaceState::new(SpaceParams::mission(
+    SpaceState::new(SpaceParams::tier(
         config.ship_loadouts.len().clamp(1, sim::MAX_PLAYERS),
         config.seed,
+        config.density_tier,
     ))
 }
 
@@ -358,6 +369,7 @@ mod tests {
                 modules: sim::Modules::default(),
             }],
             seed: 1,
+            density_tier: sim::space::DEFAULT_TIER,
             kill_target: sim::tuning::KILL_TARGET_MAX,
         }
     }

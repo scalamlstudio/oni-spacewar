@@ -139,6 +139,21 @@ pub struct KillTarget(pub Option<u32>);
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Battle3d(pub bool);
 
+/// `--tier N`: the 3D battle's density tier (design/BATTLE_3D_PLAN.md
+/// § 4); overrides Settings › Battle › 3D density tier. The Command
+/// Console's picker comes with the carrier redesign (TAKOAI-162).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DensityTier(pub Option<u8>);
+
+/// The density tier 3D missions launch at: the flag, else the setting,
+/// else `sim::space::DEFAULT_TIER`.
+pub fn density_tier(flag: Option<&DensityTier>, settings: Option<&settings::SettingsFile>) -> u8 {
+    flag.and_then(|f| f.0)
+        .or(settings.map(|s| s.settings.battle.tier_3d))
+        .unwrap_or(sim::space::DEFAULT_TIER)
+        .clamp(1, sim::space::TIERS)
+}
+
 /// Whether missions fly the 3D battle: the flag or the setting.
 pub fn battle_3d_on(flag: &Battle3d, settings: Option<&settings::SettingsFile>) -> bool {
     flag.0 || settings.is_some_and(|s| s.settings.battle.battle_3d)
@@ -696,7 +711,7 @@ fn enter_battle(
     mut commands: Commands,
     save: Res<SaveSlot>,
     kill_target: Res<KillTarget>,
-    battle3d: Res<Battle3d>,
+    (battle3d, tier): (Res<Battle3d>, Option<Res<DensityTier>>),
     settings: Option<Res<settings::SettingsFile>>,
     mut events: ResMut<crate::fx::BattleEvents>,
     mut space_events: Option<ResMut<crate::fx::SpaceEvents>>,
@@ -707,7 +722,8 @@ fn enter_battle(
         e.reset();
     }
     let game = save.game.clone().unwrap_or_default();
-    let config = mission::config_from_save(&game, kill_target.0);
+    let mut config = mission::config_from_save(&game, kill_target.0);
+    config.density_tier = density_tier(tier.as_deref(), settings.as_deref());
     let three_d = battle_3d_on(&battle3d, settings.as_deref());
     let help = if three_d {
         // The same MissionConfig; the 3D view builds its scene on its own.
@@ -2358,6 +2374,7 @@ mod tests {
                 modules,
             }],
             seed,
+            density_tier: sim::space::DEFAULT_TIER,
             kill_target: sim::tuning::KILL_TARGET_MAX,
         };
         let mut world = mission::launch_sim(&config);

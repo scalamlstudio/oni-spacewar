@@ -23,6 +23,7 @@
 //! (goal met, or every ship down) the world is frozen and only `frame`
 //! advances, like the 2D sim.
 
+pub mod density;
 pub mod fx3;
 pub mod grid;
 pub mod trig3;
@@ -35,6 +36,7 @@ use crate::input::{
 };
 use crate::rng::SimRng;
 use crate::state::Fnv1a;
+pub use density::{DensityProfile, Director, DEFAULT_TIER, TIERS};
 pub use fx3::{dm, m, mps, FxVec3, SUB_M, TICKS};
 use grid::Grid;
 
@@ -95,9 +97,11 @@ pub const BOUNDARY_HARD: i32 = m(3500);
 pub const BOUNDARY_PULL: i32 = mps(2);
 /// An enemy farther than this from every living ship goes back to a fissure.
 pub const RECYCLE_RANGE: i32 = m(1400);
-/// Share of spawns (percent) out of a fissure; the rest flank a ship.
+/// Default share of packs (percent) out of a fissure; the rest flank a
+/// ship. Each [`DensityProfile`] carries its own (`front_share`).
 pub const FRONT_SHARE: i32 = 85;
 pub const FISSURE_SPREAD: (i32, i32) = (m(10), m(90));
+/// Default distance of a flank pack from its ship (`flank_range`).
 pub const FLANK_RANGE: (i32, i32) = (m(250), m(350));
 /// Most enemies the spawner adds in one tick.
 pub const SPAWN_BUDGET: usize = 30;
@@ -118,15 +122,6 @@ pub const CONTACT_DAMAGE: i32 = 40;
 /// Hull lost per tick while touching a priority target (prototype 10 HP/s,
 /// here 12/s).
 pub const TOUCH_DAMAGE: i32 = 2;
-/// Default enemy count the spawner holds (M1: fixed; M4 adds the density
-/// curve). Priority targets don't count against it.
-pub const DEFAULT_ALIVE: u32 = 300;
-/// Share of spawns (percent) that are Spitters (prototype: ~23% shooters).
-pub const DEFAULT_SHOOTER_PCT: u8 = 23;
-/// Priority targets of the first 3D goal (plan § 8 Q4: N is 1–2 from the
-/// density tier, which arrives in M4; until then 2, the prototype's pair).
-pub const DEFAULT_PRIORITY_TARGETS: u8 = 2;
-
 /// Spitter (the prototype's shooter): one-hit, holds `SPITTER_HOLD` and
 /// orbits, fires slow single shots.
 pub const SPITTER_SPEED: i32 = mps(38);
@@ -176,27 +171,26 @@ pub const FIRST_SHOT: (i32, i32) = (TICKS, 4 * TICKS);
 pub struct SpaceParams {
     pub num_players: usize,
     pub seed: u64,
-    /// Trash the spawner keeps alive (fixed count until M4's density curve).
-    pub alive: u32,
-    /// Percent of spawns that are Spitters.
-    pub shooter_pct: u8,
-    /// The goal: destroy this many priority targets. 0 = no goal (a
-    /// sandbox that only ends when every ship is down).
-    pub priority_targets: u8,
+    /// How crowded the mission gets, already scaled for `num_players`
+    /// (plan § 4, [`density`]): trash cap and ramp, pulses, mix, goal.
+    pub density: DensityProfile,
 }
 
 impl SpaceParams {
-    /// The default first mission (plan M2): `DEFAULT_ALIVE` trash with
-    /// `DEFAULT_SHOOTER_PCT` Spitters, goal "destroy the priority targets
-    /// (`DEFAULT_PRIORITY_TARGETS`)".
-    pub fn mission(num_players: usize, seed: u64) -> Self {
+    /// A mission at density tier `tier` (1..=5) for `num_players` ships:
+    /// the tier's profile scaled for the players, goal "destroy the
+    /// priority targets (the tier's 1–2)".
+    pub fn tier(num_players: usize, seed: u64, tier: u8) -> Self {
         Self {
             num_players,
             seed,
-            alive: DEFAULT_ALIVE,
-            shooter_pct: DEFAULT_SHOOTER_PCT,
-            priority_targets: DEFAULT_PRIORITY_TARGETS,
+            density: DensityProfile::tier(tier).for_players(num_players),
         }
+    }
+
+    /// The default mission: [`DEFAULT_TIER`].
+    pub fn mission(num_players: usize, seed: u64) -> Self {
+        Self::tier(num_players, seed, DEFAULT_TIER)
     }
 }
 
@@ -520,6 +514,8 @@ pub struct SpaceState {
     pub next_shot_id: u32,
     pub kills: u32,
     pub mission: SpaceMission,
+    /// The density director (ramp + pulses).
+    pub director: Director,
     pub events: Vec<SpaceEvent>,
     pub scratch: Scratch,
 }
@@ -545,7 +541,7 @@ impl SpaceState {
                 missiles_fired: 0,
             })
             .collect();
-        let goal = match params.priority_targets {
+        let goal = match params.density.priority_targets {
             0 => SpaceGoal::None,
             total => SpaceGoal::DestroyPriority { total },
         };
@@ -567,13 +563,14 @@ impl SpaceState {
                 status: crate::MissionStatus::InProgress,
                 end_frame: 0,
             },
+            director: Director::default(),
             events: Vec::new(),
             scratch: Scratch::default(),
         };
         // The goal's priority targets wait at the fissure from the start:
         // Hunter, Warden, Hunter, ... (the prototype's pair, placeholders
         // for M5's roles).
-        for k in 0..params.priority_targets {
+        for k in 0..params.density.priority_targets {
             let f = s.fissures[k as usize % s.fissures.len()];
             let (kind, pos) = if k % 2 == 0 {
                 (
@@ -585,6 +582,9 @@ impl SpaceState {
             };
             s.spawn(kind, pos, FxVec3::ZERO);
         }
+        // The first pack is ready on the first tick.
+        s.director.next_pack = s.roll_pack();
+        s.director.credit = DensityProfile::pack_cost(s.director.next_pack);
         s
     }
 
@@ -1153,6 +1153,17 @@ impl SpaceState {
         });
     }
 
+    /// The next pack's size, rolled in the profile's `pack_size`.
+    fn roll_pack(&mut self) -> u8 {
+        let (lo, hi) = self.params.density.pack_size;
+        let (lo, hi) = (lo.min(hi), hi.max(lo));
+        self.rng.range(lo as i32, hi as i32) as u8
+    }
+
+    /// The density director (plan § 4): credit builds at `spawn_rate`;
+    /// once it covers the next pack, the pack comes out of one place (a
+    /// fissure, or a flank point near one ship) as far as the ramped cap
+    /// allows. Far trash is recycled in the enemy phase, not here.
     fn spawn_phase(&mut self) {
         let living: Vec<FxVec3> = self
             .ships
@@ -1163,19 +1174,36 @@ impl SpaceState {
         if living.is_empty() {
             return;
         }
-        // Priority targets don't count against the trash the spawner holds.
-        let mut alive = self.enemies.iter().filter(|e| !e.kind.priority()).count();
-        let mut budget = SPAWN_BUDGET;
-        while alive < self.params.alive as usize && budget > 0 {
-            budget -= 1;
-            alive += 1;
-            let pos = if self.rng.range(0, 99) < FRONT_SHARE {
-                self.fissure_point()
-            } else {
-                let ship = living[self.rng.range(0, living.len() as i32 - 1) as usize];
-                ship + random_offset(&mut self.rng, FLANK_RANGE)
+        let d = self.params.density;
+        let cost = DensityProfile::pack_cost(self.director.next_pack);
+        self.director.credit = (self.director.credit + d.spawn_rate).min(cost);
+        if self.director.credit < cost {
+            return;
+        }
+        // Priority targets don't count against the trash cap.
+        let alive = self.enemies.iter().filter(|e| !e.kind.priority()).count();
+        let room = (d.cap_at(self.frame) as usize).saturating_sub(alive);
+        if room == 0 {
+            // Full: the pack waits (credit stays at one pack) for room.
+            return;
+        }
+        let n = room.min(self.director.next_pack as usize).min(SPAWN_BUDGET);
+        self.director.credit = 0;
+        self.director.pulses += 1;
+        self.director.next_pack = self.roll_pack();
+        // A flank pack shares one centre near one ship.
+        let flank = if self.rng.range(0, 99) < d.front_share as i32 {
+            None
+        } else {
+            let ship = living[self.rng.range(0, living.len() as i32 - 1) as usize];
+            Some(ship + random_offset(&mut self.rng, d.flank_range))
+        };
+        for _ in 0..n {
+            let pos = match flank {
+                None => self.fissure_point(),
+                Some(c) => c + random_offset(&mut self.rng, density::FLANK_PACK_SPREAD),
             };
-            let kind = if self.rng.range(0, 99) < self.params.shooter_pct as i32 {
+            let kind = if self.rng.range(0, 99) < d.shooter_pct as i32 {
                 SpaceEnemyKind::Spitter
             } else {
                 SpaceEnemyKind::Swarmer

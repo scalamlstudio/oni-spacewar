@@ -7,6 +7,9 @@
 #      reported mismatch. A clean pass here means the checker is blind.
 #   3. The same two runs for the 3D battle (`--battle 3d`, sim::space,
 #      design/BATTLE_3D_PLAN.md M1), the SyncTest at 500 enemies.
+#   4. One more 3D SyncTest per density tier in TIERS_3D (M4: ramp, pulses,
+#      the tier's mix; `--no-goal` so the bots can't win early), same length
+#      and players.
 #
 # Relies on the client's run report ("synctest mismatches : N") and its exit
 # code (1 on the first mismatch). Build first: cargo build --release --locked.
@@ -17,6 +20,7 @@
 #   MINUTES=2         SyncTest length in sim-minutes (fractions allowed)
 #   NEG_MINUTES=1     negative-control length (it fails at frame ~132)
 #   ENEMIES_3D=500    3D SyncTest enemy count
+#   TIERS_3D="1 5"    3D density tiers to SyncTest as well (empty = none)
 set -uo pipefail
 
 BIN=${BIN:-target/release/oni-spacewar}
@@ -24,6 +28,7 @@ BATTLES=${BATTLES:-2d 3d}
 MINUTES=${MINUTES:-2}
 NEG_MINUTES=${NEG_MINUTES:-1}
 ENEMIES_3D=${ENEMIES_3D:-500}
+TIERS_3D=${TIERS_3D-1 5}
 FRAMES=$(awk "BEGIN { print int($MINUTES * 3600) }")
 LOGS=${LOGS:-target/determinism}
 mkdir -p "$LOGS"
@@ -32,8 +37,8 @@ fail=0
 mismatches() { sed -n 's/^synctest mismatches *: *\([0-9]*\).*/\1/p' "$1" | tail -n1; }
 frames_reached() { sed -n 's/^sim frames reached *: *\([0-9]*\).*/\1/p' "$1" | tail -n1; }
 
-# run_gate LABEL EXTRA_ARGS...
-run_gate() {
+# run_sync LABEL EXTRA_ARGS...: the SyncTest alone.
+run_sync() {
   local label=$1
   shift
   echo "== SyncTest${label}: ${MINUTES} sim-min, 4 players =="
@@ -48,6 +53,14 @@ run_gate() {
   else
     echo "SyncTest${label} OK: $f frames, 0 mismatches"
   fi
+}
+
+# run_gate LABEL EXTRA_ARGS...: the SyncTest and its negative control.
+run_gate() {
+  local label=$1
+  shift
+  local code m
+  run_sync "$label" "$@"
 
   echo "== Negative control${label}: --inject-desync must be detected =="
   "$BIN" synctest --headless --minutes "$NEG_MINUTES" --players 2 --inject-desync "$@" | tee "$LOGS/negative${label// /_}.log"
@@ -64,7 +77,12 @@ run_gate() {
 for battle in $BATTLES; do
   case $battle in
     2d) run_gate "" ;;
-    3d) run_gate " 3d" --battle 3d --enemies "$ENEMIES_3D" ;;
+    3d)
+      run_gate " 3d" --battle 3d --enemies "$ENEMIES_3D"
+      for tier in $TIERS_3D; do
+        run_sync " 3d tier $tier" --battle 3d --tier "$tier" --no-goal
+      done
+      ;;
     *) echo "::error::unknown battle '$battle' in BATTLES" ; fail=1 ;;
   esac
 done

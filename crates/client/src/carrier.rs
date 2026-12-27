@@ -2771,12 +2771,13 @@ fn module_label(m: Option<Module>) -> String {
 }
 
 /// The mission screen's line for a mission: what wins it. In the 3D
-/// battle every mission is the 3D goal (`sim::space::SpaceGoal`).
-pub fn mission_brief(mission: MissionKind, kill_target: u32, three_d: bool) -> String {
+/// battle (`tier_3d` = its density tier) every mission is the 3D goal
+/// (`sim::space::SpaceGoal`), with the tier's priority-target count.
+pub fn mission_brief(mission: MissionKind, kill_target: u32, tier_3d: Option<u8>) -> String {
     match mission {
-        _ if three_d => format!(
+        _ if tier_3d.is_some() => format!(
             "Destroy the priority targets ({})",
-            sim::space::DEFAULT_PRIORITY_TARGETS
+            sim::space::DensityProfile::tier(tier_3d.unwrap()).priority_targets
         ),
         MissionKind::Elimination => format!("{kill_target} kills clears it"),
         MissionKind::GuardianHunt => "Destroy the Fissure Guardian".to_string(),
@@ -3635,9 +3636,13 @@ fn sync_overlay(
     kill_target: Res<flow::KillTarget>,
     existing: Query<Entity, With<OverlayUi>>,
     battle3d: Res<flow::Battle3d>,
-    settings: Option<Res<crate::settings::SettingsFile>>,
+    (tier, settings): (
+        Option<Res<flow::DensityTier>>,
+        Option<Res<crate::settings::SettingsFile>>,
+    ),
 ) {
     let three_d = flow::battle_3d_on(&battle3d, settings.as_deref());
+    let tier_3d = three_d.then(|| flow::density_tier(tier.as_deref(), settings.as_deref()));
     if !overlay.is_changed() {
         return;
     }
@@ -3794,7 +3799,7 @@ fn sync_overlay(
                                     Text::new(mission_brief(
                                         *m,
                                         kill_target.for_mission(&game),
-                                        three_d,
+                                        tier_3d,
                                     )),
                                     font(14.0, Color::srgb(0.95, 0.85, 0.45)),
                                 ));
@@ -5714,17 +5719,21 @@ mod tests {
     #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
     fn mission_brief_says_what_wins_it() {
         assert_eq!(
-            mission_brief(MissionKind::GuardianHunt, 10, false),
+            mission_brief(MissionKind::GuardianHunt, 10, None),
             "Destroy the Fissure Guardian"
         );
         assert_eq!(
-            mission_brief(MissionKind::Elimination, 10, false),
+            mission_brief(MissionKind::Elimination, 10, None),
             "10 kills clears it"
         );
         // The 3D battle (plan M3): its own goal, not the kill count.
         assert_eq!(
-            mission_brief(MissionKind::Elimination, 10, true),
+            mission_brief(MissionKind::Elimination, 10, Some(4)),
             "Destroy the priority targets (2)"
+        );
+        assert_eq!(
+            mission_brief(MissionKind::Elimination, 10, Some(1)),
+            "Destroy the priority targets (1)"
         );
         let lines = pilot_briefing(MissionKind::Elimination, true);
         assert!(lines

@@ -83,7 +83,7 @@ const USAGE: &str = "\
 usage:
   oni-spacewar [--autoplay [--ship kite|bulwark] [--missions N] [--continue] [--abandon]
                 [--shots DIR [--clip]] [--mission elimination|guardian-hunt]]
-                [--kill-target N] [--battle 3d [--passive-last]]
+                [--kill-target N] [--battle 3d [--passive-last] [--tier 1-5]]
                 Eliminations end at 10 kills for now (KILL_TARGET_FIXED);
                 --kill-target N (1-50) overrides it. --battle 3d flies the 3D
                 battle; --passive-last: the autoplay's last 3D mission holds
@@ -95,12 +95,17 @@ usage:
                    [--ice URL]...   STUN/TURN servers (default: public Google STUN;
                                     `--ice none` = host candidates only, LAN)
                    TURN auth from env: ONI_ICE_USERNAME, ONI_ICE_CREDENTIAL
-  oni-spacewar synctest|p2p --battle 3d [--enemies 300] [--shots DIR] [--autopilot]
-                the 3D mission under rollback; --shots saves 10 s of frames;
+  oni-spacewar synctest|p2p --battle 3d [--tier 1-5 | --enemies 300] [--shots DIR
+                [--shots-from S]] [--autopilot] [--no-goal]
+                the 3D mission under rollback at density tier N (default 4,
+                scaled for --players) or a fixed count with no ramp;
+                --shots saves 10 s of frames from sim second S (default 5);
+                --no-goal: no priority targets, ends only when all ships are down;
                 --autopilot: local ships fly the autoplay pilot (implies --bot)
 common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-desync]
         [--kill-target N] [--mission elimination|guardian-hunt]
-        [--battle 2d|3d] [--enemies N]   3D: enemies the spawner holds (1-500)";
+        [--battle 2d|3d] [--tier N]      3D: density tier 1-5
+        [--enemies N]                    3D: fixed trash count instead (1-500)";
 
 #[derive(Clone, Debug)]
 struct Args {
@@ -143,8 +148,18 @@ struct Args {
     mission: sim::MissionKind,
     /// `--battle 3d`: the 3D battle (`sim::space`) instead of the 2D one.
     battle3d: bool,
-    /// `--enemies N`: 3D enemies the spawner keeps alive.
-    enemies: u32,
+    /// `--enemies N`: 3D: a fixed trash count with no ramp
+    /// (`DensityProfile::fixed`) instead of a density tier.
+    enemies: Option<u32>,
+    /// `--tier N`: 3D density tier 1-5 (design/BATTLE_3D_PLAN.md § 4);
+    /// overrides Settings › Battle › 3D density tier in the demo flow.
+    tier: Option<u8>,
+    /// `--shots-from S`: 3D capture starts at sim second S.
+    shots_from: u32,
+    /// `--no-goal` (3D SyncTest / p2p): no priority targets, so the
+    /// mission only ends when every ship is down (soaks and tier SyncTests
+    /// that must not end early).
+    no_goal: bool,
     /// `--passive-last`: the autoplay's last 3D mission holds fire.
     passive_last: bool,
 }
@@ -198,7 +213,10 @@ fn parse_args() -> Args {
         kill_target: None,
         mission: sim::MissionKind::Elimination,
         battle3d: false,
-        enemies: sim::space::DEFAULT_ALIVE,
+        enemies: None,
+        tier: None,
+        shots_from: 5,
+        no_goal: false,
         passive_last: false,
     };
 
@@ -226,7 +244,10 @@ fn parse_args() -> Args {
             "--check-distance" => a.check_distance = val(&flag, it),
             "--room" => a.room = val(&flag, it),
             "--players" => a.players = val(&flag, it),
-            "--enemies" => a.enemies = val(&flag, it),
+            "--enemies" => a.enemies = Some(val(&flag, it)),
+            "--tier" => a.tier = Some(val(&flag, it)),
+            "--shots-from" => a.shots_from = val(&flag, it),
+            "--no-goal" => a.no_goal = true,
             "--battle" => {
                 a.battle3d = match val::<String>(&flag, it).as_str() {
                     "2d" => false,
@@ -271,8 +292,16 @@ fn parse_args() -> Args {
             sim::tuning::KILL_TARGET_MAX
         ));
     }
-    if !(1..=500).contains(&a.enemies) {
+    if a.enemies.is_some_and(|n| !(1..=500).contains(&n)) {
         usage_exit("--enemies must be 1..=500\n");
+    }
+    if a.tier
+        .is_some_and(|t| !(1..=sim::space::TIERS).contains(&t))
+    {
+        usage_exit(&format!("--tier must be 1..={}\n", sim::space::TIERS));
+    }
+    if a.tier.is_some() && a.enemies.is_some() {
+        usage_exit("--tier and --enemies don't mix\n");
     }
     if a.room.is_empty() {
         a.room = format!("ws://127.0.0.1:3536/oni?next={}", a.players);
@@ -350,11 +379,15 @@ fn main() {
                 render::RenderPlugin,
                 fx::FxPlugin,
                 audio::BattleAudioPlugin,
-                space::SpaceViewPlugin { shots: None },
+                space::SpaceViewPlugin {
+                    shots: None,
+                    shots_from: 0,
+                },
             ));
         } else if args.battle3d {
             app.add_plugins(space::SpaceViewPlugin {
                 shots: args.shots.clone(),
+                shots_from: args.shots_from,
             });
             if let Some(dir) = &args.shots {
                 std::fs::create_dir_all(dir).expect("create --shots dir");
@@ -391,6 +424,7 @@ fn main() {
             ))
             .insert_resource(flow::KillTarget(args.kill_target()))
             .insert_resource(flow::Battle3d(args.battle3d))
+            .insert_resource(flow::DensityTier(args.tier))
             .insert_resource(KeyboardPlayer(!args.autoplay));
         if args.autoplay {
             if let Some(dir) = &args.shots {
@@ -418,16 +452,26 @@ fn main() {
     app.add_plugins(GgrsPlugin::<GameConfig>::default())
         .insert_resource(RollbackFrameRate(60));
     if args.battle3d {
-        app.insert_resource(SpaceWorld(sim::space::SpaceState::new(
-            sim::space::SpaceParams {
-                alive: args.enemies,
+        let params = match args.enemies {
+            Some(n) => sim::space::SpaceParams {
+                density: sim::space::DensityProfile::fixed(n),
                 ..sim::space::SpaceParams::mission(args.players, args.seed)
             },
-        )))
-        .init_resource::<space::LocalAim>()
-        .insert_resource(space::Autopilot(args.autopilot))
-        .add_plugins(SpaceRollbackPlugin)
-        .add_systems(ReadInputs, space::read_space_inputs);
+            None => sim::space::SpaceParams::tier(
+                args.players,
+                args.seed,
+                args.tier.unwrap_or(sim::space::DEFAULT_TIER),
+            ),
+        };
+        let mut params = params;
+        if args.no_goal {
+            params.density.priority_targets = 0;
+        }
+        app.insert_resource(SpaceWorld(sim::space::SpaceState::new(params)))
+            .init_resource::<space::LocalAim>()
+            .insert_resource(space::Autopilot(args.autopilot))
+            .add_plugins(SpaceRollbackPlugin)
+            .add_systems(ReadInputs, space::read_space_inputs);
     } else {
         app.insert_resource(SimWorld({
             let s = SimState::with_loadouts(args.seed, &test_loadouts(args.players))

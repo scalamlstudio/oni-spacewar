@@ -284,10 +284,12 @@ pub struct SpaceViewPlugin {
     /// `--shots DIR` (SyncTest / p2p only): save frames for a capture, then
     /// quit.
     pub shots: Option<std::path::PathBuf>,
+    /// `--shots-from S`: the capture starts at sim second S (default 5).
+    pub shots_from: u32,
 }
 
 #[derive(Resource, Clone)]
-struct Shots(std::path::PathBuf);
+struct Shots(std::path::PathBuf, u32);
 
 impl Plugin for SpaceViewPlugin {
     fn build(&self, app: &mut App) {
@@ -326,7 +328,7 @@ impl Plugin for SpaceViewPlugin {
             )
             .add_systems(Last, |mut events: ResMut<SpaceEvents>| events.clear_fresh());
         if let Some(dir) = &self.shots {
-            app.insert_resource(Shots(dir.clone()))
+            app.insert_resource(Shots(dir.clone(), self.shots_from))
                 .add_systems(Last, capture.run_if(resource_exists::<SpaceWorld>));
         }
     }
@@ -1298,8 +1300,8 @@ fn hud(
     }
 }
 
-/// `--shots DIR` (SyncTest / p2p): from sim frame 300, one screenshot every
-/// 4 frames (15 fps) for 10 s, then quit.
+/// `--shots DIR` (SyncTest / p2p): from sim second `--shots-from` (default
+/// 5), one screenshot every 4 frames (15 fps) for 10 s, then quit.
 fn capture(
     mut commands: Commands,
     shots: Res<Shots>,
@@ -1308,9 +1310,8 @@ fn capture(
     mut last: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    const START: u32 = 300;
     const COUNT: u32 = 150;
-    if world.frame < START || world.frame < *last + 4 {
+    if world.frame < shots.1 * 60 || world.frame < *last + 4 {
         return;
     }
     if *taken >= COUNT {
