@@ -1,0 +1,24 @@
+mood = natural
+// Exploratory TAKOAI-157 preset. Load with --fissure-params FILE; T reloads.
+// M resets to built-in moods; launch another preset to compare this tuning.
+rim_width = 0.17
+jag = 0.12
+flow_speed = 0.25
+iridescence = 0.35
+core_brightness = 0.3
+void_brightness = 0.35
+rim_brightness = 3.5
+seam_brightness = 2.0
+far_boost = 1.2
+far_start = 500
+far_full = 2000
+distortion = 0.018
+halo_width = 1.6
+wobble = 0.25
+far_glow = 1.0
+light_intensity = 600000000
+debris = 100
+sparks = 180
+pull = 18
+bloom = 0.06
+haze_strength = 0.13
