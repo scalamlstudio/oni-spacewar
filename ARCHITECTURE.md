@@ -34,8 +34,9 @@ crates/
     src/trig.rs         integer sin/cos from a committed Q16 table (from the spike)
     src/rng.rs          SimRng, seeded xorshift64* (part of SimState)
     src/input.rs        NetInput: u16 buttons (WASD, fire, skills 1/2/3/4; 3D: up/down, dash, burst) + cursor (2D) + absolute aim yaw/pitch (3D), exchanged per tick
-    src/space/          the 3D battle sim (design/BATTLE_3D_PLAN.md, M1–M4), beside the 2D one until cutover; see § 3D battle simulation
-      mod.rs              SpaceState (all rolled-back 3D state), step() phases, ships / Swarmer / Spitter / Hunter / Warden / missiles / enemy shots / burst / density director, SpaceMission + goal, pick_batch targeting, scripted_inputs
+    src/space/          the 3D battle sim (design/BATTLE_3D_PLAN.md, M1–M5), beside the 2D one until cutover; see § 3D battle simulation
+      mod.rs              SpaceState (all rolled-back 3D state), step() phases, ships / the roster (SpaceEnemyKind: Swarmer, Spitter, Lancer, Bloater, Brood, Warden, Hunter, GoldWarden) / missiles / enemy shots / burst / density director with role + elite packs, SpaceMission + goal, pick_batch targeting, scripted_inputs
+      roles.rs            M5 roles + elites: role / affix tuning, SpaceElite, Blast, ScorchPatch, Birth; Lancer charge, Brood release, Warden / Warding shields, affix steps, blasts + burning spheres, death effects, the roster fleet
       density.rs          M4 density curve: DensityProfile (cap, ramp, spawn rate, pack size, front share, flank range, shooter / elite share, priority targets), TIER_PROFILES 1–5, multiplayer scaling, Director state
       fx3.rs              FxVec3 (i32 sub-units, SUB_M = 1024 per metre), unit helpers (m, dm, mps, rate256), integer swept test
       trig3.rs            finer integer sin/cos: committed 4 096-entry Q16 quarter wave, 65 536 steps per turn
@@ -89,7 +90,8 @@ crates/
     src/mission.rs      typed client mission config/result handoff into `sim::SimState`; reward rules (survives_failure)
     src/rollback.rs     SimWorld resource, rollback/checksum registration, GgrsSchedule (+ hands each step's events to fx::BattleEvents); SpaceWorld + SpaceRollbackPlugin for the 3D battle (events to fx::SpaceEvents)
     src/space.rs        3D battle client (`--battle 3d`, M1–M3): mouse-look / keyboard / bot / `--autopilot` → NetInput with absolute aim, the autoplay pilot, the 3D view built while a SpaceWorld exists (models by content ID via `models`, the ship model (placeholder cone + nose marker while none ships) with its clips driven from ship state (`next_ship_clip`: down / hit / dash / fire one-shots, else fly / idle, crossfaded) and per-player `primary` tint, shots, fissure, chase camera at the sim's virtual eye (`--chase M` moves it for captures, negative = front view), gizmo crosshair + lock-cone ring + lock diamonds, end banners, FX from fx::SpaceEvents: Art's strips as camera-facing billboards, splash spheres, burst rings; `--shots` capture from `--shots-from S`, `--hit-spheres` debug overlay, `--reckless` capture pilot that goes down; view-only capture knobs (TAKOAI-169): `--cam-yaw DEG` orbits the chase camera about the ship, `--frame-all` frames every ship, `--clean` hides enemies / shots / FX / HUD, `--clip-tour` plays fly / dash / fire / hit / down at half speed with a held last pose and a clip label (`clip_tour_at`); `--fps` (TAKOAI-171) shows an FPS / frame-time counter for real-time captures)
-    src/space_hud.rs    3D battle readability + HUD (M3, plan § 3): per-type priority markers (Hunter brackets, Warden double chevron), distance-sized off-screen pointers (trash capped to the nearest N by `(distance, id)`), always-on HP bars on screen and on pointers, fissure pointer, edge glow (24 sectors, 1/d² + wind-up boost; Settings picks glow vs arrows), goal line + hull / missile / burst / dash bars, damage numbers; every size and cap a named const
+    src/space_roles.rs  3D role telegraphs + elite labels (M5): Lancer charge line, Bloater blast sphere, Brood pulse, Warden shield sphere + tethers, Warding shimmer, Blink mark, burning spheres, chill ring (world-space gizmos); elite name + affix labels
+    src/space_hud.rs    3D battle readability + HUD (M3, plan § 3): per-type priority markers (Hunter brackets, gold-ring Warden double chevron, elite crown), distance-sized off-screen pointers (trash capped to the nearest N by `(distance, id)`), always-on HP bars on screen and on pointers, fissure pointer, edge glow (24 sectors, 1/d² + wind-up boost; Settings picks glow vs arrows), goal line + hull / missile / burst / dash bars, damage numbers; every size and cap a named const
     src/models.rs       3D models by stable content ID (`core.battle.model.<name>`, plan § 6): shipped `.glb` loaded with Bevy's glTF loader as-is, else a placeholder primitive from the registry
     src/fx.rs           battle hit / kill feedback from sim events: EventLog<E> (dedupe by frame + key; BattleEvents for 2D, SpaceEvents for 3D), hit flash, Art's spark / burst / impact strips and the role death / Bloater explosion key poses, damage numbers, screen shake, render-only hit-stop, full-screen flash (Guardian phase change / death)
     src/audio.rs        placeholder CC0 battle sound: effects from sim events (2D `SimEvent`s and, via SpaceAudioPlugin, 3D `SpaceEvent`s), looping battle music for either battle, volumes from settings
@@ -1132,7 +1134,7 @@ follow:
   derived from velocity in the client and never stored. No `HashMap` in the
   sim, no floats, no wall clock (the benchmark binary times from outside).
 
-### 3D battle simulation (`sim::space`, M1–M4)
+### 3D battle simulation (`sim::space`, M1–M5)
 
 The 3D battle (design/BATTLE_3D_PLAN.md, approved 2026-12-27) is rebuilt in
 `sim::space` beside the 2D sim, which is **frozen** (bug fixes only, decision
@@ -1166,15 +1168,63 @@ curve: tiers 1–5, an in-mission ramp, pack pulses and multiplayer scaling.
   index) order: direct damage + splash) → drop the dead → density director
   → mission end. Once the mission has ended the world is frozen and only `frame`
   advances (the 2D rule).
-- **Roster (M2).** `Swarmer` (trash: rushes, rams, one hit), `Spitter` (the
-  prototype's shooter: holds 75 m and orbits, a 45 m/s shot every 3–5 s
-  inside 170 m, one hit), and two **placeholder priority targets** ported
-  from the prototype until M5 gives them real roles (plan § 8 Q6): `Hunter`
-  (fast, orbits at 60 m, bursts of 4 leading shots) and `Warden` (the gold
-  ring: holds the line 130 m from the ship toward the fissure, a 24-pellet
-  spread). Priority targets take damage instead of dying in one hit (Hunter
-  80 HP, Warden 450 HP in prototype units) and don't count against the
-  density cap.
+- **Roster (M2, M5).** `Swarmer` (trash: rushes, rams, one hit), `Spitter`
+  (the prototype's shooter: holds 75 m and orbits, a 45 m/s shot every 3–5 s
+  inside 170 m, one hit), the four 2D roles (M5, `roles`, below) and the two
+  **goal roles** from the prototype (plan § 8 Q6: two new roles, the 2D
+  Warden keeps its shield): `Hunter` (fast, orbits at 60 m, bursts of 4
+  leading shots) and `GoldWarden` (the gold ring: holds the line 130 m from
+  the ship toward the fissure, a 24-pellet spread). Goal roles take damage
+  instead of dying in one hit (Hunter 80 HP, gold-ring Warden 450 HP in
+  prototype units), don't count against the density cap and are never
+  elites (`SpaceEnemyKind::goal_target`).
+- **Roles (M5, `space::roles`).** The 2D roles re-done in 3D, numbers
+  converted (~0.13 m per 2D px, hull ×10), every one a named const:
+  **Lancer** (60 HP) closes in, and inside 120 m locks a direction
+  (`aim`) and brakes for `LANCER_WINDUP` (0.7 s, the charge line), then
+  dashes 160 m in 0.4 s, a swept test hitting each ship once per dash
+  (`dash_hits`), then recovers 2.5 s. **Bloater** (60 HP, slow) dies into a
+  `Blast`: a 12 m sphere on a 1 s fuse that then hurts every ship (140) and
+  enemy (300: trash and roles die) inside, so blasts chain; touching a ship
+  sets it off (no kill credit); blast kills are credited to whoever killed
+  the Bloater. **Brood** (120 HP) holds 60 m out from the nearest fissure on
+  the ship's side; every 6 s (first 3 s) its sac pulses 1 s (`windup`), then
+  it releases 3 Swarmers, as many as the trash cap has room for. **Warden**
+  (90 HP) holds-and-orbits at 90 m and shields every non-Warden ally inside
+  16 m. Shields are recomputed every step after the grid (`shield_phase`,
+  `shield_by` = the shielder's ID, lowest first): a shielded enemy takes
+  half damage rounded up and is no longer one-hit (a shielded Swarmer
+  survives a splash, not a direct hit). `SpaceEnemy::radius` is per enemy
+  (elites are bigger); roles are bigger than `GRID_RADIUS`, so they are
+  tested from `Scratch::big` like the goal roles.
+- **Elites (M5).** `DensityProfile::elite_pct` is the percent of **packs**
+  led by an elite (the 2D elite pack: the pack's role enemy, else its first
+  Spitter, else its first enemy), `role_pct` the percent of packs that
+  bring one role enemy (evenly among the tier's `roles`: tier 1 Lancer +
+  Bloater, tier 2 + Warden, tier 3+ all four; 15 / 25 / 35 / 50 / 50%).
+  An elite (`SpaceEnemy::elite: Option<SpaceElite>`) has ×4 HP (trash
+  kinds from 15, the prototype's 6 HP elite), 140% radius, a name seed
+  (`sim::elite_name`) and `elite_affixes` affixes (tier 5: 2, else 1)
+  rolled without replacement from those that fit (`affix_fits`: the 2D
+  rules, no affixes on goal roles). Swift +40% speed; Volatile a Bloater
+  blast on death; Warding every 5 s shields itself and allies within 20 m
+  for 2 s; Blinking marks a spot 3 m off the ship's surface (within 90 m)
+  and lands there 0.5 s later, every 5 s; Splitting leaves 2 normal copies
+  (as `births`, added after the dead are dropped, so indices stay valid
+  inside a step); Scorching drops a burning sphere (`ScorchPatch`, 3.4 m,
+  3 s) every 0.5 s, and a ship inside any takes 20 every 0.5 s; Chilling
+  hits (contact, dash, its shots' `chill` flag) slow the ship's flight to
+  60% for 1.5 s (`SpaceShip::chill`). Elites count against the trash cap.
+  **Priority-target rules:** `SpaceEnemy::priority()` = goal role or elite
+  decides markers, pointers, HP bars and the batch's first pick among
+  equals; only goal roles count toward the goal. New phases: `shield_phase`
+  after the grid, `hazards_phase` (blasts, burning spheres) after the
+  missiles, `births_phase` after the dead are dropped. Blasts and burning
+  spheres take IDs from the enemy counter. **Roster fleet**
+  (`DensityProfile::fleet`, on in `fixed(n)`, so in every `--enemies N`
+  run and the SyncTest gate, and `--fleet` for captures): one of each role
+  and one elite per affix 150 m ahead at the start, so a 10 s SyncTest
+  exercises every role and affix.
 - **Down / fail / goal (plan § 8 Q4, Q8).** `SpaceShip::down()` is hull ≤ 0,
   for the rest of the mission: no flight, no weapons, not chased or targeted.
   The mission fails when every ship is down. The goal is `SpaceGoal::
@@ -1190,8 +1240,8 @@ curve: tiers 1–5, an in-mission ramp, pack pulses and multiplayer scaling.
   of `SpaceParams` (so of the launch config and the rolled-back state, the
   same on every peer): `max_alive`, `ramp_start_pct` + `ramp_ticks`,
   `spawn_rate` (trash/s), `pack_size` range, `front_share`, `flank_range`,
-  `shooter_pct`, `elite_pct` (carried but unused until M5 adds elites) and
-  `priority_targets`. `TIER_PROFILES` is the plan's placeholder table, every
+  `shooter_pct`, `elite_pct`, `elite_affixes`, `role_pct`, `roles` (M5),
+  `fleet` and `priority_targets`. `TIER_PROFILES` is the plan's placeholder table, every
   number a named field:
 
   | tier | max alive | ramp | spawn rate | pack | Spitters | elites | priority |
@@ -1260,6 +1310,23 @@ curve: tiers 1–5, an in-mission ramp, pack pulses and multiplayer scaling.
   the local undelayed aim (plan § 1.7); mouse look pauses with the pause
   menu. The run report adds a `3d mission` line (status, goal, kills, ships
   down).
+- **Roles and elites in the client (M5).** Every kind has its model ID
+  (`core.battle.model.<swarmer|spitter|lancer|bloater|brood|warden|hunter|gold_warden>`,
+  the shield Warden is `warden`, the gold ring `gold_warden`) with a
+  distinct placeholder primitive (Lancer orange spear cone, Bloater green
+  sphere, Brood violet capsule, Warden teal tumbling cube) until Art's
+  TAKOAI-176 models are imported as-is. An elite is drawn at its sim radius
+  (140%) with a child `core.battle.model.elite_aura` (placeholder: an
+  additive orange shell). `space_roles` draws the telegraphs as
+  world-space gizmos from sim state (charge line from `aim` while
+  `windup`, blast sphere swelling with `Blast::progress_256`, Brood pulse,
+  Warden range sphere + tether to every `shield_by` ally, Warding shimmer,
+  Blink mark, burning spheres, chill ring) and the nearest 6 on-screen
+  elites' name + affix labels. `space_hud` marks elites with a crown
+  (goal roles keep brackets / double chevron), colours role pointers apart
+  from trash, and counts role wind-ups in the edge glow; the goal line
+  lists goal roles only. Captures: `--shots-every N` / `--shots-secs S`
+  (default 4 / 10) let `--shots` write every tick for a 60 fps MP4.
 - **Readability, HUD, models (M3).** `space_hud` draws the plan § 3 layer
   from the sim's state, never writing it: markers and pointers are gizmos on
   a plane just in front of the camera (screen "height units"), so they keep
@@ -1303,7 +1370,8 @@ curve: tiers 1–5, an in-mission ramp, pack pulses and multiplayer scaling.
   ends). The scripted pilots kill faster than tier 5's pulses refill (~360
   alive on average), so the fixed-500 row keeps the true worst case;
   `--gate` fails if either 4-player p99 is over 1 ms (`ci/full-check.sh`).
-  M4: worst p99 84 µs. Re-run it in every milestone that adds sim work.
+  M4: worst p99 84 µs; M5 (roles, elites, fleet in the fixed rows): 106 µs.
+  Re-run it in every milestone that adds sim work.
 
 ### Verifying determinism
 

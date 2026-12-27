@@ -72,6 +72,10 @@ pub const SHIP_NUMBER_MERGE_SECS: f32 = 0.5;
 
 pub const C_HUNTER: Color = Color::srgb(1.0, 0.25, 1.0);
 pub const C_WARDEN: Color = Color::srgb(1.0, 0.85, 0.2);
+/// Elites (any role): a crown in the aura's orange.
+pub const C_ELITE: Color = Color::srgb(1.0, 0.45, 0.1);
+/// Off-screen pointers for the roles (Lancer, Bloater, Brood, Warden).
+pub const C_ROLE: Color = Color::srgba(1.0, 0.75, 0.25, 0.9);
 pub const C_TRASH: Color = Color::srgba(1.0, 0.35, 0.3, 0.8);
 pub const C_SHOOTER: Color = Color::srgba(1.0, 0.55, 0.8, 0.85);
 pub const C_FISSURE: Color = Color::srgb(0.7, 0.4, 1.0);
@@ -90,14 +94,18 @@ pub enum Symbol {
     Brackets,
     /// A double chevron above the target, pointing down at it.
     DoubleChevron,
+    /// A three-point crown above the target (elites).
+    Crown,
 }
 
-/// Symbol, colour and name of a priority target (`None` for trash).
-pub fn priority_style(kind: SpaceEnemyKind) -> Option<(Symbol, Color, &'static str)> {
-    match kind {
+/// Symbol, colour and name of a priority target (`None` for the rest):
+/// the two goal roles have their own; every elite gets the crown.
+pub fn priority_style(e: &SpaceEnemy) -> Option<(Symbol, Color, &'static str)> {
+    match e.kind {
         SpaceEnemyKind::Hunter => Some((Symbol::Brackets, C_HUNTER, "Hunter")),
-        SpaceEnemyKind::Warden => Some((Symbol::DoubleChevron, C_WARDEN, "Warden")),
-        SpaceEnemyKind::Swarmer | SpaceEnemyKind::Spitter => None,
+        SpaceEnemyKind::GoldWarden => Some((Symbol::DoubleChevron, C_WARDEN, "Gold-ring Warden")),
+        _ if e.elite.is_some() => Some((Symbol::Crown, C_ELITE, "Elite")),
+        _ => None,
     }
 }
 
@@ -218,7 +226,11 @@ pub fn glow_alpha(weight: f32) -> f32 {
 }
 
 fn winding_up(e: &SpaceEnemy) -> bool {
-    e.kind != SpaceEnemyKind::Swarmer && e.shot_cd <= GLOW_WINDUP_TICKS
+    let shooter = matches!(
+        e.kind,
+        SpaceEnemyKind::Spitter | SpaceEnemyKind::Hunter | SpaceEnemyKind::GoldWarden
+    );
+    (shooter && e.shot_cd <= GLOW_WINDUP_TICKS) || e.windup > 0 || e.dash > 0
 }
 
 // ---------------------------------------------------------------- plugin
@@ -382,6 +394,24 @@ fn symbol(g: &mut Gizmos, v: &View, at: Vec2, r: f32, sym: Symbol, color: Color)
                 );
             }
         }
+        Symbol::Crown => {
+            let base = at + Vec2::new(0.0, r * 1.15);
+            let (w, h) = (r * 0.6, r * 0.45);
+            g.linestrip(
+                [
+                    base + Vec2::new(-w, 0.0),
+                    base + Vec2::new(-w, h),
+                    base + Vec2::new(-w * 0.5, h * 0.45),
+                    base + Vec2::new(0.0, h * 1.1),
+                    base + Vec2::new(w * 0.5, h * 0.45),
+                    base + Vec2::new(w, h),
+                    base + Vec2::new(w, 0.0),
+                    base + Vec2::new(-w, 0.0),
+                ]
+                .map(|p| v.world_at(p)),
+                color,
+            );
+        }
         Symbol::DoubleChevron => {
             for k in 0..2 {
                 let tip = at + Vec2::new(0.0, r * (1.15 + 0.4 * k as f32));
@@ -436,13 +466,13 @@ fn readability(
     // Priority targets: symbol + HP bar on screen; styled pointer + HP bar
     // off screen.
     for e in world.priority_left() {
-        let Some((sym, color, _)) = priority_style(e.kind) else {
+        let Some((sym, color, _)) = priority_style(e) else {
             continue;
         };
         let frac = e.hp as f32 / e.max_hp.max(1) as f32;
         let (s, depth) = v.project(to_vec3(e.pos));
         if v.visible(s, depth) {
-            let r = (v.size(e.kind.radius() as f32 / m, depth) * 1.2).max(MARKER_SIZE);
+            let r = (v.size(e.radius as f32 / m, depth) * 1.2).max(MARKER_SIZE);
             symbol(&mut g, &v, s, r, sym, color);
             hp_bar(&mut g, &v, s - Vec2::new(0.0, r * 1.35), frac, color);
         } else {
@@ -473,7 +503,7 @@ fn readability(
 
     // Trash: nearest N arrows, the rest into the glow (Settings picks).
     let mut off = Vec::new();
-    for e in world.enemies.iter().filter(|e| !e.kind.priority()) {
+    for e in world.enemies.iter().filter(|e| !e.priority()) {
         let (s, depth) = v.project(to_vec3(e.pos));
         if !v.visible(s, depth) {
             off.push((e.pos.dist_squared(ship.pos), e.id));
@@ -484,10 +514,10 @@ fn readability(
     for e in arrows.into_iter().filter_map(lookup) {
         let (s, _) = v.project(to_vec3(e.pos));
         let (at, dir) = v.edge(s);
-        let color = if e.kind == SpaceEnemyKind::Spitter {
-            C_SHOOTER
-        } else {
-            C_TRASH
+        let color = match e.kind {
+            SpaceEnemyKind::Spitter => C_SHOOTER,
+            SpaceEnemyKind::Swarmer => C_TRASH,
+            _ => C_ROLE,
         };
         arrow(&mut g, &v, at, dir, pointer_size(dist_m(e.pos)), color);
     }
@@ -567,8 +597,9 @@ pub fn goal_text(world: &SpaceState, me: usize) -> String {
     };
     let targets: Vec<String> = world
         .priority_left()
+        .filter(|e| e.kind.goal_target())
         .filter_map(|e| {
-            let (_, _, name) = priority_style(e.kind)?;
+            let (_, _, name) = priority_style(e)?;
             let pct = 100.0 * e.hp as f32 / e.max_hp.max(1) as f32;
             let d = e.pos.dist_squared(ship.pos).isqrt() / SUB_M as i64;
             Some(format!("{name} {pct:.0}% {d} m"))
@@ -835,11 +866,24 @@ mod tests {
 
     #[test]
     fn each_priority_type_has_its_own_symbol_and_colour() {
-        let h = priority_style(SpaceEnemyKind::Hunter).unwrap();
-        let w = priority_style(SpaceEnemyKind::Warden).unwrap();
-        assert!(h.0 != w.0 && h.1 != w.1);
-        assert!(priority_style(SpaceEnemyKind::Swarmer).is_none());
-        assert!(priority_style(SpaceEnemyKind::Spitter).is_none());
+        let e = |kind, elite: bool| {
+            let el = elite.then(sim::space::SpaceElite::default);
+            SpaceEnemy::new(1, kind, FxVec3::ZERO, el)
+        };
+        let h = priority_style(&e(SpaceEnemyKind::Hunter, false)).unwrap();
+        let w = priority_style(&e(SpaceEnemyKind::GoldWarden, false)).unwrap();
+        let el = priority_style(&e(SpaceEnemyKind::Lancer, true)).unwrap();
+        for (a, b) in [(h, w), (h, el), (w, el)] {
+            assert!(a.0 != b.0 && a.1 != b.1);
+        }
+        // Every elite shares the crown, whatever its role.
+        assert_eq!(
+            priority_style(&e(SpaceEnemyKind::Swarmer, true)).unwrap().0,
+            Symbol::Crown
+        );
+        for kind in SpaceEnemyKind::ALL.into_iter().filter(|k| !k.goal_target()) {
+            assert!(priority_style(&e(kind, false)).is_none(), "{kind:?}");
+        }
     }
 
     #[test]

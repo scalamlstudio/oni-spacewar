@@ -56,6 +56,8 @@ pub fn space_sound_for(ev: &SpaceEvent, me: usize) -> Option<Sfx> {
         SpaceEvent::BurstFired { ship, .. } if mine(ship) => BULWARK_SHOCKWAVE,
         SpaceEvent::Dashed { ship } if mine(ship) => KITE_AFTERBURN,
         SpaceEvent::ShipHit { ship, .. } if mine(ship) => SHIP_HIT,
+        SpaceEvent::BlastBurst { .. } => BULWARK_SHOCKWAVE,
+        SpaceEvent::Blinked { .. } => KITE_AFTERBURN,
         SpaceEvent::MissionEnded { success } => {
             if success {
                 MISSION_SUCCESS
