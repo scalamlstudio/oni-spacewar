@@ -1,0 +1,32 @@
+// proto_flight void fissure parameters (TAKOAI-154).
+// Load with --fissure-params FILE, press T in game to reload.
+// Colours are sRGB #RRGGBB; brightnesses are HDR multipliers.
+mood = pearl
+core = #071012
+rim = #D2CFBA
+accent = #6BAA9C
+haze = #376D69
+haze2 = #8D7045
+void_bg = #05090B
+void_wisp = #2C5A55
+core_brightness = 0.6
+rim_brightness = 6
+seam_brightness = 4
+void_brightness = 1
+rim_width = 0.09   // fraction of sheet half-width
+jag = 0.35         // 0..1, how deep the ragged lip bites
+flow_speed = 1
+iridescence = 0.6
+far_boost = 2
+far_start = 600
+far_full = 2000
+distortion = 0.04  // fraction of screen height
+halo_width = 1.8  // in tear widths, > 1
+wobble = 0.6
+haze_strength = 0.15
+far_glow = 1.2
+light_intensity = 1000000000
+debris = 140
+sparks = 500
+pull = 18
+bloom = 0.12
