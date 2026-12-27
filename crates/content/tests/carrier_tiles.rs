@@ -48,6 +48,7 @@ fn row(im: &RgbaImage, y: u32, cols: std::ops::Range<u32>) -> Vec<[u8; 4]> {
 const RIM: u32 = 3;
 
 #[test]
+#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
 fn batch_a_ids_resolve() {
     let m = manifest();
     let mut ids: Vec<String> = (0..3)
@@ -78,6 +79,7 @@ fn batch_a_ids_resolve() {
 }
 
 #[test]
+#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
 fn tiles_are_one_grid_cell() {
     for m in 0..16 {
         assert_eq!(wall(m).dimensions(), (128, 128), "wall {}", wall_key(m));
@@ -95,6 +97,7 @@ fn tiles_are_one_grid_cell() {
 /// The only exception is the rim of an outer edge that one tile exposes and
 /// its neighbour doesn't (where the wall turns a corner): the rim ends there.
 #[test]
+#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
 fn joined_walls_are_continuous() {
     for a in 0..16u8 {
         for b in 0..16u8 {

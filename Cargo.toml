@@ -21,3 +21,16 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 sim = { path = "crates/sim", package = "oni-sim" }
 galaxy = { path = "crates/galaxy", package = "oni-galaxy" }
 content = { path = "crates/content", package = "oni-content" }
+
+# Test speed (TAKOAI-161, TESTING.md): the sim and galaxy tests and the
+# headless SyncTest do heavy integer work, so these two leaf crates are
+# optimised even in dev/test builds. The default check then needs no separate
+# --release build. Debug assertions and overflow checks stay on.
+[profile.dev.package.oni-sim]
+opt-level = 3
+
+[profile.dev.package.oni-galaxy]
+opt-level = 3
+
+[profile.dev.package.libm]
+opt-level = 3

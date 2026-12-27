@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# The default check (TAKOAI-161, TESTING.md): everything an agent runs before
+# merging, and what CI runs. Budget: <= 30 s of test time on a warm build.
+# Run from the repo root.
+#
+#   ci/check.sh                  whole workspace: fmt, clippy, tests, SyncTest
+#   ci/check.sh sim client       only these scopes (what each CI job runs)
+#
+# Scopes: lint (fmt; clippy runs in the build phase), sim, client (client
+# tests + a short 3D SyncTest and its negative control), content, galaxy,
+# proto_flight.
+#
+# Builds are not part of the budget: everything is built (and clippy'd) first,
+# then the timed part runs and prints a timing table. The first launch of a
+# freshly linked binary is slower on macOS (the OS scans it), so the first run
+# after a code change takes a few seconds more than a repeat run.
+# The longer checks moved out of this run are in ci/full-check.sh.
+set -euo pipefail
+
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/Users/chenwei/.cache/oni-spacewar-target}
+[[ -d $(dirname "$CARGO_TARGET_DIR") ]] || export CARGO_TARGET_DIR=target
+# SyncTest length for the default run: 10 sim-seconds, 4 players, 500 enemies.
+SYNC_MINUTES=${SYNC_MINUTES:-0.1667}
+
+scopes=("$@")
+all=0
+[[ ${#scopes[@]} -eq 0 ]] && all=1 && scopes=(lint sim client content galaxy proto_flight)
+has() { local s; for s in "${scopes[@]}"; do [[ $s == "$1" ]] && return 0; done; return 1; }
+
+pkgs=()
+has sim && pkgs+=(-p oni-sim)
+has client && pkgs+=(-p oni-client)
+has content && pkgs+=(-p oni-content)
+has galaxy && pkgs+=(-p oni-galaxy)
+has proto_flight && pkgs+=(-p proto_flight)
+# The whole workspace in one cargo call: `-p` lists resolve Bevy's features
+# differently and would rebuild it.
+[[ $all -eq 1 ]] && pkgs=(--workspace)
+
+# The client binary to run the SyncTest with. On macOS cargo copies the bin
+# from deps/ to debug/ on every `cargo build`, even a fresh one, and the new
+# copy is scanned by the OS on its first launch (~7 s for the 400 MB debug
+# binary). So run the deps/ original (same size and mtime) when there is one.
+client_bin() {
+  local up=$CARGO_TARGET_DIR/debug/oni-spacewar f
+  if [[ $(uname) == Darwin && -x $up ]]; then
+    local size mtime
+    read -r size mtime < <(stat -f '%z %m' "$up")
+    while IFS= read -r f; do
+      [[ -x $f && $(stat -f '%m' "$f") == "$mtime" ]] && { echo "$f"; return; }
+    done < <(find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -name 'oni_spacewar-*' ! -name '*.*' -size "${size}c")
+  fi
+  echo "$up"
+}
+
+now() { perl -MTime::HiRes=time -e 'printf "%.1f", time'; }
+report=()
+step() {
+  local name=$1
+  shift
+  local t0
+  t0=$(now)
+  echo "== $name"
+  "$@"
+  report+=("$(printf '%-34s %5.1f s' "$name" "$(awk "BEGIN { print $(now) - $t0 }")")")
+}
+
+# --- build (not timed against the budget) ---------------------------------
+# clippy is a compile pass (it re-checks every changed crate), so it runs with
+# the build; warm, it takes under a second.
+has lint && cargo clippy --locked --workspace --all-targets -- -D warnings
+if [[ ${#pkgs[@]} -gt 0 ]]; then
+  cargo test --locked "${pkgs[@]}" --all-targets --no-run
+  has client && cargo build --locked "${pkgs[@]}"
+fi
+
+t_start=$(now)
+if has lint; then
+  step "fmt" cargo fmt --all -- --check
+fi
+if [[ ${#pkgs[@]} -gt 0 ]]; then
+  # No doctests: the workspace has none, and rustdoc costs ~5 s to say so.
+  step "cargo test" cargo test --locked "${pkgs[@]}" --all-targets
+fi
+if has client; then
+  step "3D SyncTest + negative control" env \
+    BIN="$(client_bin)" LOGS="$CARGO_TARGET_DIR/determinism" \
+    BATTLES=3d MINUTES="$SYNC_MINUTES" NEG_MINUTES=0.1 ci/determinism-gate.sh
+fi
+total=$(awk "BEGIN { print $(now) - $t_start }")
+
+echo
+echo "== ci/check.sh timings (${scopes[*]})"
+printf '%s\n' "${report[@]}"
+printf '%-34s %5.1f s (budget 30 s)\n' "total" "$total"

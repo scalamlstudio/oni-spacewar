@@ -11,7 +11,7 @@ is commit `b92126c`, its results are recorded on TAKOAI-18).
 |---|---|---|
 | `Cargo.toml`, `crates/` | Rust/Bevy workspace | foundation (TAKOAI-26) + Elimination mission (TAKOAI-41) |
 | `assets/` | source and shipped content packs | modular content-patch foundation (TAKOAI-30) |
-| `.github/workflows/`, `ci/` | CI: determinism gate for the sim, content checks; local P2P soak script | see § Verifying determinism, § Netcode |
+| `.github/workflows/`, `ci/` | CI and checks: `ci/check.sh` (the default run, ≤ 30 s), `ci/full-check.sh` (opt-in), determinism gate, local P2P soak script | see `TESTING.md`, § Verifying determinism, § Netcode |
 | `design/` | design docs, art guidelines and concept art | source of truth for gameplay and art direction |
 | `crates/proto_flight/` | THROWAWAY 3D space-flight battle prototype (TAKOAI-146) | isolated experiment; see § Prototypes |
 | `crates/galaxy/` | procedural universe (~100 galaxies, TAKOAI-155) + galaxy (TAKOAI-150) + per-mission skybox build | see § Procedural galaxy |
@@ -1236,9 +1236,9 @@ Carrier loop.
   p50 / p99 / max step time at 100 / 300 / 500 enemies × 1 / 4 players with
   scripted pilots holding fire into the front, the M2 mission's Spitters and
   both priority targets shooting (ships and priority targets made unkillable
-  in the benchmark so the mission never ends); CI runs it with `--gate`
-  (fails if the 500 × 4 p99 is over 1 ms). Re-run it in every milestone that
-  adds sim work.
+  in the benchmark so the mission never ends); `ci/full-check.sh` runs it
+  with `--gate` (fails if the 500 × 4 p99 is over 1 ms). Re-run it in every
+  milestone that adds sim work.
 
 ### Verifying determinism
 
@@ -1248,17 +1248,17 @@ cargo run --release -- synctest --headless --minutes 2 --players 4  # expect 0 m
 cargo run --release -- synctest --headless --minutes 1 --inject-desync  # negative control: must fail
 ```
 
-CI runs the same checks: `.github/workflows/determinism.yml` calls
-`ci/determinism-gate.sh` on every PR touching `crates/sim`, `crates/client`
-(the SyncTest harness) or the Cargo manifests/lock. It fails on any SyncTest
+`ci/determinism-gate.sh` runs these checks. It fails on any SyncTest
 mismatch, on a run that doesn't reach its frame limit, and if the
 `--inject-desync` negative control is *not* caught (non-zero exit plus a
-reported mismatch), so the checker can't pass vacuously. The job has a timeout
-because a swallowed mismatch would otherwise stall the headless run forever.
-Run `ci/determinism-gate.sh` locally after `cargo build --release`. The gate
-runs both battles: the 2D runs as above, then the same SyncTest (4 players,
-500 enemies) and negative control with `--battle 3d`. The determinism workflow
-also runs the 3D sim benchmark with `--gate` before the SyncTests.
+reported mismatch), so the checker can't pass vacuously. Its full form (the
+default knobs: 2D and 3D battles, 4 players, 2 sim-minutes, 500 enemies in 3D)
+runs in `ci/full-check.sh` on request. The default run (`ci/check.sh`, which
+`.github/workflows/determinism.yml` calls on every PR touching `crates/sim`,
+`crates/client` or the Cargo manifests/lock) runs it 3D-only for 10
+sim-seconds, plus the 3D negative control, on the debug binary; the 2D battle
+is frozen until M10. The CI step has a timeout because a swallowed mismatch
+would otherwise stall the headless run forever. See `TESTING.md`.
 
 ## Netcode
 
@@ -1560,7 +1560,8 @@ notable systems), `-- sky OUT.png --galaxy G --pos P --bg N` (panorama; P 0–2
 named, 3+ notable systems), `-- sky-at OUT.png X Y Z --galaxy G`, `-- bench`
 (build times per background setting and galaxy type). Tests:
 `cargo test -p oni-galaxy --release -- --nocapture` prints the histograms and
-the universe statistics.
+the universe statistics (part of `ci/full-check.sh`). The default run uses the
+dev profile, where `oni-galaxy` and `libm` are built with `opt-level = 3`.
 
 ## Prototypes
 

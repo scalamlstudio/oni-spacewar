@@ -1,0 +1,82 @@
+# Testing
+
+Two commands (TAKOAI-161). Run both from the repo root; they use the shared
+build cache (`CARGO_TARGET_DIR`, default `/Users/chenwei/.cache/oni-spacewar-target`,
+or `target/` on machines without it).
+
+| command | when | time (M2, warm) |
+|---|---|---|
+| `ci/check.sh` | before every merge; CI runs it on every PR | ~12–13 s (≤ 30 s budget) |
+| `ci/full-check.sh` | only when Wei or an issue asks for it | ~2–3 min incl. a release build |
+
+Both build first and only then start the clock; building (and clippy, which is
+a compile pass) is not part of the budget. `ci/check.sh` prints a timing table
+at the end. On macOS the first launch of a freshly linked binary is slower
+(the OS scans it): after a change that relinks every test binary (a
+`Cargo.toml` or `sim` change), the first run measured ~44 s and repeat runs
+~12 s. A change to one crate relinks only that crate's binaries. Adding the
+terminal app under System Settings → Privacy & Security → Developer Tools
+turns that scan off for processes it starts.
+
+## Default run: `ci/check.sh`
+
+`ci/check.sh [scope...]`; no scope = the whole workspace in one cargo call
+(per-package `-p` lists resolve Bevy's features differently and rebuild it).
+Scopes: `lint`, `sim`, `client`, `content`, `galaxy`, `proto_flight`. Each CI
+workflow calls its own scopes: `determinism.yml` → `sim client`,
+`content.yml` → `content`, `galaxy.yml` → `galaxy`.
+
+| step | covers | time |
+|---|---|---|
+| build + `cargo clippy --workspace --all-targets -D warnings` | compiles everything, lints | not counted (< 1 s warm) |
+| `cargo fmt --all --check` | formatting | 0.3 s |
+| `cargo test --workspace --all-targets` | every non-ignored unit and integration test (no doctests: there are none) | ~7.5 s |
+| `ci/determinism-gate.sh`, 3D only | 3D SyncTest, 4 players, 500 enemies, 10 sim-seconds (600 frames) on the debug binary, 0 mismatches; the 3D `--inject-desync` negative control must be caught | ~3–4 s |
+
+The slowest tests left are the galaxy universe tests (~3.5 s) and the client
+loading/art tests (~2 s together).
+
+**Dev-profile optimisation.** `Cargo.toml` builds `oni-sim`, `oni-galaxy`
+and `libm` with `opt-level = 3` in the dev profile (debug assertions and
+overflow checks stay on). That makes the debug test build and the debug
+SyncTest fast enough that the default run needs no separate `--release`
+build: the galaxy tests went from ~30 s to ~3.5 s, the 3D SyncTest from
+~7.5 ms to ~4 ms per frame.
+
+## Moved to the opt-in run: `ci/full-check.sh`
+
+Runs `ci/check.sh`, then:
+
+| check | why it left the default run | time |
+|---|---|---|
+| 2D-carrier tests (`#[ignore]`d: all of `carrier.rs` and `layout.rs` tests, the 4 hull/floor recolour tests in `settings.rs`, `content/tests/carrier_tiles.rs`, `content/tests/character_frames.rs`) — run with `-- --ignored` | the 2D carrier is being replaced by a 3D one (TAKOAI-162); `layout::tests::random_layouts_…` alone took 12.6 s | ~13 s |
+| doctests | the workspace has none; rustdoc took ~5 s to find that out | ~5 s |
+| release build + `space_bench --gate` (500 enemies × 4 players, p99 ≤ 1 ms) | needs a release build (~25 s); a performance budget, not a correctness check, and the sim's step time is ~50 µs, far under the gate | ~1.5 s + build |
+| full `ci/determinism-gate.sh`: 2D and 3D SyncTest, 4 players, 2 sim-minutes, both negative controls (release binary) | the 2D battle is frozen until M10 and has passed every run; the 3D one keeps a 10 s SyncTest and its negative control in the default run | ~14 s |
+| galaxy tests in release with `--nocapture` (histograms) | the same tests run in the default run; this is for reading the statistics | ~5 s |
+
+The 2D carrier tests are ignored, not fixed or deleted: if one fails or
+flakes, leave it (TAKOAI-162 replaces them). Each carries
+`#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); …"]`.
+
+## Never in either run
+
+Captures, GIFs (`--shots`, `--make-gif`, proto_flight captures), the P2P soak
+(`ci/p2p-soak.sh`) and long soaks. They run only when an issue asks for them.
+To test a battle, launch it directly (`--battle 3d`); don't play through the
+carrier to reach it.
+
+## Knobs
+
+- `SYNC_MINUTES` (ci/check.sh): default-run SyncTest length, default 0.1667.
+- `BATTLES`, `MINUTES`, `NEG_MINUTES`, `ENEMIES_3D`, `BIN`, `LOGS`
+  (ci/determinism-gate.sh): see the script header.
+
+## Known hazard: the shared build cache
+
+Several worktrees build into the same `CARGO_TARGET_DIR`. Cargo fingerprints a
+workspace crate by its path relative to the workspace root and its source
+mtimes, so an artifact built from *another* worktree's newer sources can look
+fresh here, and the build fails with errors about code that isn't in your
+checkout (seen twice in TAKOAI-161). Fix: `find crates -name '*.rs' -exec touch {} +`
+and build again.
