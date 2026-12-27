@@ -1,13 +1,15 @@
 use super::*;
 
-/// M1's setup: Swarmers only, no goal.
+/// M1's setup: a fixed count of Swarmers only, no goal.
 fn params(players: usize, alive: u32) -> SpaceParams {
     SpaceParams {
         num_players: players,
         seed: 7,
-        alive,
-        shooter_pct: 0,
-        priority_targets: 0,
+        density: DensityProfile {
+            shooter_pct: 0,
+            priority_targets: 0,
+            ..DensityProfile::fixed(alive)
+        },
     }
 }
 
@@ -117,8 +119,11 @@ fn restoring_a_clone_replays_identically() {
 
 #[test]
 fn spawner_holds_the_count_mostly_from_the_fissure() {
-    let mut s = SpaceState::new(params(2, 200));
-    for _ in 0..10 {
+    // Small packs, so the front / flank share (per pack) averages out.
+    let mut p = params(2, 200);
+    p.density.pack_size = (5, 5);
+    let mut s = SpaceState::new(p);
+    for _ in 0..50 {
         s.step(&[NetInput::default(); 2]);
     }
     assert_eq!(s.enemies.len(), 200);
@@ -538,7 +543,10 @@ fn a_ship_at_zero_hull_is_down_for_good_and_the_mission_fails_when_all_are() {
 #[test]
 fn the_mission_starts_with_its_priority_targets_and_wins_when_they_die() {
     let mut s = SpaceState::new(SpaceParams {
-        alive: 0,
+        density: DensityProfile {
+            priority_targets: 2,
+            ..DensityProfile::fixed(0)
+        },
         ..SpaceParams::mission(1, 3)
     });
     assert_eq!(s.mission.goal, SpaceGoal::DestroyPriority { total: 2 });
@@ -676,4 +684,124 @@ fn event_keys_tell_kinds_apart() {
     keys.sort_unstable();
     keys.dedup();
     assert_eq!(keys.len(), evs.len());
+}
+
+// ---- density curve (M4, plan § 4)
+
+#[test]
+fn tiers_follow_the_plan_table_and_scale_for_players() {
+    let alive: Vec<u32> = (1..=5).map(|t| DensityProfile::tier(t).max_alive).collect();
+    assert_eq!(alive, [30, 80, 150, 300, 500]);
+    let goals: Vec<u8> = (1..=5)
+        .map(|t| DensityProfile::tier(t).priority_targets)
+        .collect();
+    assert_eq!(goals, [1, 1, 1, 2, 2]);
+    assert_eq!(DensityProfile::tier(1).elite_pct, 0, "tier 1: no elites");
+    for p in density::TIER_PROFILES {
+        assert!(p.pack_size.0 >= 1 && p.pack_size.0 <= p.pack_size.1);
+        assert!(p.pack_size.1 as usize <= SPAWN_BUDGET);
+        assert!(p.ramp_ticks > 0 && p.spawn_rate > 0);
+    }
+    // × (1 + 0.25 × (players − 1)), capped at 500.
+    let t3: Vec<u32> = (1..=4)
+        .map(|n| DensityProfile::tier(3).for_players(n).max_alive)
+        .collect();
+    assert_eq!(t3, [150, 187, 225, 262]);
+    assert_eq!(DensityProfile::tier(4).for_players(4).max_alive, 500);
+    assert_eq!(DensityProfile::tier(5).for_players(4).max_alive, 500);
+    assert_eq!(DensityProfile::tier(1).for_players(4).max_alive, 52);
+    // Out-of-range tiers clamp.
+    assert_eq!(DensityProfile::tier(0).tier, 1);
+    assert_eq!(DensityProfile::tier(9).tier, 5);
+    // The default mission is the default tier.
+    assert_eq!(
+        SpaceParams::mission(2, 1).density,
+        DensityProfile::tier(DEFAULT_TIER).for_players(2)
+    );
+}
+
+#[test]
+fn the_cap_ramps_from_a_quarter_to_full_then_holds() {
+    let p = DensityProfile::tier(5);
+    assert_eq!(p.cap_at(0), 125);
+    assert_eq!(p.cap_at(p.ramp_ticks / 2), 312);
+    assert_eq!(p.cap_at(p.ramp_ticks), 500);
+    assert_eq!(p.cap_at(p.ramp_ticks * 3), 500);
+    assert!((0..p.ramp_ticks).all(|f| p.cap_at(f) <= p.cap_at(f + 1)));
+    assert_eq!(DensityProfile::fixed(200).cap_at(0), 200);
+}
+
+fn trash(s: &SpaceState) -> usize {
+    s.enemies.iter().filter(|e| !e.kind.priority()).count()
+}
+
+#[test]
+fn the_director_releases_packs_in_pulses_up_to_the_ramped_cap() {
+    // Nobody fires: the trash only grows (or dies ramming the idle ship,
+    // which can't go down here).
+    let mut s = SpaceState::new(SpaceParams::tier(1, 5, 5));
+    s.ships[0].hull = i32::MAX / 2;
+    let p = s.params.density;
+    let mut pulses = Vec::new();
+    let mut prev = trash(&s);
+    for _ in 0..p.ramp_ticks + 600 {
+        s.step(&[NetInput::default()]);
+        let now = trash(&s);
+        assert!(now as u32 <= p.cap_at(s.frame), "never above the cap");
+        if now > prev {
+            let n = now - prev;
+            assert!(n <= p.pack_size.1 as usize, "one pack per pulse");
+            pulses.push(s.frame);
+        }
+        prev = now;
+    }
+    // Pulses, not a trickle: gaps of several ticks between packs.
+    let gaps: Vec<u32> = pulses.windows(2).map(|w| w[1] - w[0]).collect();
+    let min_gap = p.pack_size.0 as u32 * TICKS as u32 / p.spawn_rate;
+    assert!(gaps.iter().all(|&g| g >= min_gap), "{gaps:?}");
+    assert!(s.director.pulses as usize >= pulses.len());
+    // Ramped up and held at the full cap.
+    assert!(trash(&s) as u32 >= p.max_alive - p.pack_size.1 as u32);
+    // Halfway through the ramp the cap was well below full.
+    assert!(p.cap_at(p.ramp_ticks / 2) < p.max_alive * 2 / 3);
+}
+
+#[test]
+fn early_tiers_hold_far_fewer_enemies_than_late_ones() {
+    let held = |tier: u8| {
+        let mut s = SpaceState::new(SpaceParams::tier(1, 9, tier));
+        s.ships[0].hull = i32::MAX / 2;
+        let frames = s.params.density.ramp_ticks + 300;
+        for _ in 0..frames {
+            s.step(&[NetInput::default()]);
+        }
+        trash(&s)
+    };
+    let (t1, t5) = (held(1), held(5));
+    assert!((20..=30).contains(&t1), "tier 1 holds {t1}");
+    assert!(t5 >= 470, "tier 5 holds {t5}");
+}
+
+#[test]
+fn the_tier_sets_the_goal_and_a_tier_mission_replays_from_a_clone() {
+    let s = SpaceState::new(SpaceParams::tier(1, 3, 1));
+    assert_eq!(s.mission.goal, SpaceGoal::DestroyPriority { total: 1 });
+    assert_eq!(s.priority_left().count(), 1);
+    for tier in [1, 5] {
+        let params = SpaceParams::tier(4, 13, tier);
+        let mut a = SpaceState::new(params);
+        for f in 0..400 {
+            a.step(&scripted(f, 4));
+        }
+        let saved = a.clone();
+        for f in 400..700 {
+            a.step(&scripted(f, 4));
+        }
+        let mut r = saved;
+        for f in 400..700 {
+            r.step(&scripted(f, 4));
+        }
+        assert_eq!(a, r, "tier {tier}");
+        assert_eq!(a.checksum(), r.checksum());
+    }
 }

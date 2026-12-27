@@ -34,13 +34,14 @@ crates/
     src/trig.rs         integer sin/cos from a committed Q16 table (from the spike)
     src/rng.rs          SimRng, seeded xorshift64* (part of SimState)
     src/input.rs        NetInput: u16 buttons (WASD, fire, skills 1/2/3/4; 3D: up/down, dash, burst) + cursor (2D) + absolute aim yaw/pitch (3D), exchanged per tick
-    src/space/          the 3D battle sim (design/BATTLE_3D_PLAN.md, M1–M2), beside the 2D one until cutover; see § 3D battle simulation
-      mod.rs              SpaceState (all rolled-back 3D state), step() phases, ships / Swarmer / Spitter / Hunter / Warden / missiles / enemy shots / burst / spawner, SpaceMission + goal, pick_batch targeting, scripted_inputs
+    src/space/          the 3D battle sim (design/BATTLE_3D_PLAN.md, M1–M4), beside the 2D one until cutover; see § 3D battle simulation
+      mod.rs              SpaceState (all rolled-back 3D state), step() phases, ships / Swarmer / Spitter / Hunter / Warden / missiles / enemy shots / burst / density director, SpaceMission + goal, pick_batch targeting, scripted_inputs
+      density.rs          M4 density curve: DensityProfile (cap, ramp, spawn rate, pack size, front share, flank range, shooter / elite share, priority targets), TIER_PROFILES 1–5, multiplayer scaling, Director state
       fx3.rs              FxVec3 (i32 sub-units, SUB_M = 1024 per metre), unit helpers (m, dm, mps, rate256), integer swept test
       trig3.rs            finer integer sin/cos: committed 4 096-entry Q16 quarter wave, 65 536 steps per turn
       grid.rs             uniform-grid broad phase (16 m cells), rebuilt every step, deterministic queries
       tests.rs            determinism / replay, targeting, splash, burst, contact, recycle, flight + boundary tests
-    src/bin/space_bench.rs  headless 3D sim benchmark (p50/p99/max step, save + hash cost); `--gate` fails over 1 ms p99
+    src/bin/space_bench.rs  headless 3D sim benchmark at tiers 1 / 3 / 5 and a fixed 500 × 1 / 4 players (p50/p99/max step, save + hash cost); `--gate` fails over 1 ms p99
   proto_flight/       THROWAWAY binary (TAKOAI-146), not part of the game; see § Prototypes
     src/sky.rs          galaxy skybox: builds the cubemap at the player's position in a galaxy; G = position, J = galaxy, B = background stars
     src/fissure.rs      3D void fissure (TAKOAI-154/160): ribbon sheets under one scaled tear node, expanding rings, mood params, haze/debris, orbit camera
@@ -1129,7 +1130,7 @@ follow:
   derived from velocity in the client and never stored. No `HashMap` in the
   sim, no floats, no wall clock (the benchmark binary times from outside).
 
-### 3D battle simulation (`sim::space`, M1–M2)
+### 3D battle simulation (`sim::space`, M1–M4)
 
 The 3D battle (design/BATTLE_3D_PLAN.md, approved 2026-12-27) is rebuilt in
 `sim::space` beside the 2D sim, which is **frozen** (bug fixes only, decision
@@ -1137,15 +1138,17 @@ The 3D battle (design/BATTLE_3D_PLAN.md, approved 2026-12-27) is rebuilt in
 core: ship flight, the Swarmer, missile batches with splash, the radial burst,
 the spawner at a fixed count. M2 (TAKOAI-156) makes it a playable mission:
 shooters and enemy shots, ship down / mission fail, the first goal, and the
-Carrier loop.
+Carrier loop. M4 (TAKOAI-166) replaces the fixed count with the density
+curve: tiers 1–5, an in-mission ramp, pack pulses and multiplayer scaling.
 
 - **State.** `SpaceState` holds everything gameplay reads: `params`
-  (players, seed, alive count, Spitter share, priority targets), `frame`,
+  (players, seed, the `DensityProfile`), `frame`,
   `rng: SimRng`, `ships` (by handle), `enemies` (ascending ID: one counter,
   `retain` keeps order), `missiles` (launch order; target = enemy **ID**,
   binary-searched), enemy `shots` (ascending ID), `fissures`, totals, the
-  `mission` (goal, priority targets destroyed, status, end frame) and the
-  last step's `events`. `Scratch` (grid, inbound counts, query
+  `mission` (goal, priority targets destroyed, status, end frame), the
+  density `director` (spawn credit, next pack size, pulses) and the last
+  step's `events`. `Scratch` (grid, inbound counts, query
   buffers) is derived each step: it clones empty and is ignored by `Hash` /
   `PartialEq`, so it is never rolled back or checksummed.
 - **Step phases.** ships (absolute aim from input, WASD + up/down relative to
@@ -1158,8 +1161,8 @@ Carrier loop.
   dash i-frames ignore the damage) → grid rebuild → weapons per ship in
   handle order (burst sphere, then the missile batch) → missiles (home, swept
   hit test, then every impact of the tick applied in (missile order, enemy
-  index) order: direct damage + splash) → drop the dead → spawner → mission
-  end. Once the mission has ended the world is frozen and only `frame`
+  index) order: direct damage + splash) → drop the dead → density director
+  → mission end. Once the mission has ended the world is frozen and only `frame`
   advances (the 2D rule).
 - **Roster (M2).** `Swarmer` (trash: rushes, rams, one hit), `Spitter` (the
   prototype's shooter: holds 75 m and orbits, a 45 m/s shot every 3–5 s
@@ -1169,16 +1172,48 @@ Carrier loop.
   ring: holds the line 130 m from the ship toward the fissure, a 24-pellet
   spread). Priority targets take damage instead of dying in one hit (Hunter
   80 HP, Warden 450 HP in prototype units) and don't count against the
-  spawner's `alive`.
+  density cap.
 - **Down / fail / goal (plan § 8 Q4, Q8).** `SpaceShip::down()` is hull ≤ 0,
   for the rest of the mission: no flight, no weapons, not chased or targeted.
   The mission fails when every ship is down. The goal is `SpaceGoal::
   DestroyPriority { total }` ("Destroy the priority targets N"): the targets
   wait at the fissure from frame 0 (Hunter, Warden, Hunter, ...) and the
   mission succeeds when all are destroyed (success wins a same-tick tie).
-  `SpaceParams::mission(players, seed)` is the default first mission: 300
-  trash, 23% Spitters, 2 priority targets; `priority_targets: 0` is a
-  sandbox with no win (tests).
+  `SpaceParams::tier(players, seed, tier)` builds a mission from a density
+  tier (the tier's priority-target count is the goal);
+  `SpaceParams::mission(players, seed)` is `DEFAULT_TIER` (4: 300 trash, 23%
+  Spitters, 2 priority targets); `priority_targets: 0` is a sandbox with no
+  win (tests, `--no-goal`).
+- **Density curve (M4, plan § 4).** `space::density::DensityProfile` is part
+  of `SpaceParams` (so of the launch config and the rolled-back state, the
+  same on every peer): `max_alive`, `ramp_start_pct` + `ramp_ticks`,
+  `spawn_rate` (trash/s), `pack_size` range, `front_share`, `flank_range`,
+  `shooter_pct`, `elite_pct` (carried but unused until M5 adds elites) and
+  `priority_targets`. `TIER_PROFILES` is the plan's placeholder table, every
+  number a named field:
+
+  | tier | max alive | ramp | spawn rate | pack | Spitters | elites | priority |
+  |---:|---:|---:|---:|---:|---:|---:|---:|
+  | 1 | 30 | 30 s | 4/s | 3–6 | 10% | 0% | 1 |
+  | 2 | 80 | 40 s | 8/s | 4–8 | 15% | 2% | 1 |
+  | 3 | 150 | 45 s | 15/s | 6–12 | 20% | 5% | 1 |
+  | 4 | 300 | 60 s | 30/s | 10–20 | 23% | 10% | 2 |
+  | 5 | 500 | 60 s | 50/s | 12–24 | 23% | 10% | 2 |
+
+  Every tier: the cap starts at `RAMP_START_PCT` (25%) of `max_alive`,
+  85% of packs come out of the fissure (`FRONT_SHARE`), the rest flank a
+  random living ship 250–350 m out (`FLANK_RANGE`), spread 3–25 m around
+  one centre. `for_players(n)` scales `max_alive` and `spawn_rate` by
+  1 + 0.25 × (n − 1), `max_alive` capped at `MAX_ALIVE_CAP` (500).
+  **Director** (the spawn phase, `Director` in the state): spawn credit
+  (1/60 of an enemy) grows by `spawn_rate` a tick, capped at one pack; when
+  it covers the next pack (rolled in `pack_size`) and the ramped cap
+  (`cap_at(frame)`) has room, the pack is released at once from one place
+  (as much as fits, at most `SPAWN_BUDGET`) and the credit restarts: pulses,
+  not a trickle. Far trash is still recycled in the enemy phase.
+  `DensityProfile::fixed(n)` is M1–M3's spawner (no ramp, refilled at
+  `SPAWN_BUDGET` a tick, tier 4's mix) for `--enemies N`, the determinism
+  gate's 500-enemy run and tests.
 - **Events.** `SpaceEvent::key()` identifies an event within its frame
   (`(kind, id, id)`, like `SimEvent::key`), so the client's `fx::EventLog`
   dedupes re-simulated frames for both battles.
@@ -1198,19 +1233,23 @@ Carrier loop.
   candidates, so a Warden's 8 m radius doesn't widen every splash query.
   Nearest-ship, enemy shots and the lock cone scan linearly (≤ 4 ships; the
   cone only on firing ticks).
-- **Defaults (reversible).** One fissure 450 m ahead; trash count fixed by
-  `--enemies` (default 300) until M4's density curve; hit points are tenths
-  of the prototype's; the priority targets don't respawn.
+- **Defaults (reversible).** One fissure 450 m ahead; density tier 4 unless
+  `--tier N` or Settings › Battle › 3D density tier picks another (the
+  Command Console picker comes with the carrier redesign, TAKOAI-162); hit
+  points are tenths of the prototype's; the priority targets don't respawn.
 - **Client.** In the demo flow, `--battle 3d` or Settings › Battle › 3D
   battle (playtest) makes `flow::enter_battle` insert a `SpaceWorld` built by
   `mission::launch_space` from the same `MissionConfig` (one ship per
-  loadout, the seed) instead of a `SimWorld`; `flow::step_demo_space` steps
+  loadout, the seed, `density_tier`: `--tier N`, else Settings › Battle ›
+  3D density tier, via `flow::density_tier`) instead of a `SimWorld`; `flow::step_demo_space` steps
   it at 60 Hz with the local input (or `space::autopilot` under
   `--autoplay`, `--passive-last` to fail the last mission) and moves to the
   Result `RESULT_DELAY` frames after the end, with
   `mission::result_from_space` (goal line, success bonus only: 3D loot is
   M7). Under synctest / p2p `--battle 3d` registers `SpaceWorld` +
-  `SpaceRollbackPlugin` instead of the 2D pair and reads input with
+  `SpaceRollbackPlugin` instead of the 2D pair (`--tier N` or
+  `--enemies N`, `--no-goal` for runs that must not end early) and reads
+  input with
   `space::read_space_inputs`. Either way `space::SpaceViewPlugin` draws it:
   it builds its scene (a `Camera3d` that is also the UI camera, lights,
   fissures, HUD) the first frame a `SpaceWorld` exists, switches the 2D
@@ -1237,14 +1276,18 @@ Carrier loop.
   sound: `audio::SpaceAudioPlugin` maps `SpaceEvent`s to the existing
   effects (no mixing or positional audio yet). With the 3D battle on, the
   Command Console's mission line and the Pilot's briefing say "Destroy the
-  priority targets" (every 3D mission has that goal until M6).
+  priority targets" (every 3D mission has that goal until M6; the count is
+  the picked tier's).
 - **Benchmark.** `cargo run --release -p oni-sim --bin space_bench` prints
-  p50 / p99 / max step time at 100 / 300 / 500 enemies × 1 / 4 players with
-  scripted pilots holding fire into the front, the M2 mission's Spitters and
-  both priority targets shooting (ships and priority targets made unkillable
-  in the benchmark so the mission never ends); `ci/full-check.sh` runs it
-  with `--gate` (fails if the 500 × 4 p99 is over 1 ms). Re-run it in every
-  milestone that adds sim work.
+  p50 / p99 / max step time at tiers 1 / 3 / 5 and a fixed 500 (tier 0 in
+  the table) × 1 / 4 players, 600 ticks per row after 600 warm-up ticks
+  (~0.5 s in all), with the ramp skipped (the held phase), scripted pilots
+  holding fire into the front, the tier's Spitters and priority targets
+  shooting (ships and priority targets made unkillable so the mission never
+  ends). The scripted pilots kill faster than tier 5's pulses refill (~360
+  alive on average), so the fixed-500 row keeps the true worst case;
+  `--gate` fails if either 4-player p99 is over 1 ms (`ci/full-check.sh`).
+  M4: worst p99 84 µs. Re-run it in every milestone that adds sim work.
 
 ### Verifying determinism
 
@@ -1262,7 +1305,8 @@ default knobs: 2D and 3D battles, 4 players, 2 sim-minutes, 500 enemies in 3D)
 runs in `ci/full-check.sh` on request. The default run (`ci/check.sh`, which
 `.github/workflows/determinism.yml` calls on every PR touching `crates/sim`,
 `crates/client` or the Cargo manifests/lock) runs it 3D-only for 10
-sim-seconds, plus the 3D negative control, on the debug binary; the 2D battle
+sim-seconds, plus the 3D negative control and a SyncTest at density tiers 1
+and 5 (`TIERS_3D`, `--no-goal`), on the debug binary; the 2D battle
 is frozen until M10. The CI step has a timeout because a swallowed mismatch
 would otherwise stall the headless run forever. See `TESTING.md`.
 
@@ -1311,7 +1355,9 @@ machine: 4 peers, 5 minutes, 50 ms ± 5 one-way and 2% loss by default (`PEERS`,
 `MINUTES`, `NET` override). It passes when every peer reaches the frame limit
 with 0 desyncs. `NEGATIVE=1` makes peer 1 inject a desync and passes only if
 every peer catches it. `EXTRA="--battle 3d"` soaks the 3D battle instead.
-It takes real time, so CI doesn't run it.
+It takes real time, so CI doesn't run it. `ci/full-check.sh` runs the M4
+soak: 4 peers, 5 minutes, `--battle 3d --tier 5 --no-goal` (`SOAK=0` skips
+it).
 
 ### Frame pacing
 

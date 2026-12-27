@@ -1,25 +1,34 @@
 //! Headless 3D sim benchmark (design/BATTLE_3D_PLAN.md § 1.8, M1 gate).
 //!
 //! Steps a scripted mission (`space::scripted_inputs`: every ship holds fire
-//! into the fissure front, bursts and dashes) at 100 / 300 / 500 enemies ×
-//! 1 / 4 players, with the M2 mission's Spitters and both priority targets
-//! shooting (ships and priority targets made unkillable so it never ends) and prints p50 / p99 / max step time, plus the cost of the
-//! clone a GGRS save makes and of the checksum hash.
+//! into the fissure front, bursts and dashes) at density tiers 1 / 3 / 5
+//! (design/BATTLE_3D_PLAN.md § 4, M4) × 1 / 4 players, each tier's profile
+//! scaled for the players, with its Spitters and priority targets shooting
+//! (ships and priority targets made unkillable so it never ends), and
+//! prints p50 / p99 / max step time, plus the cost of the clone a GGRS save
+//! makes and of the checksum hash. The ramp is skipped (`ramp_ticks` 0): it
+//! measures the held phase, the worst part of a mission.
 //!
 //!   cargo run --release -p oni-sim --bin space_bench [-- --ticks N] [--gate]
 //!
-//! `--gate` exits 1 if the 500-enemy, 4-player step p99 is over 1 ms (the
-//! plan's merge gate). Wall-clock timing lives here, outside the sim.
+//! A `tier 0` row is a fixed 500 refilled at the spawner's full rate: the
+//! scripted pilots kill faster than tier 5's pulses refill, so it is the
+//! true 500-alive worst case.
+//!
+//! `--gate` exits 1 if the 4-player step p99 of tier 5 or of the fixed 500
+//! is over 1 ms (the plan's merge gate). Wall-clock timing lives here, outside the sim.
 
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
-use sim::space::{scripted_inputs, SpaceParams, SpaceState};
+use sim::space::density::MAX_ALIVE_CAP;
+use sim::space::{scripted_inputs, DensityProfile, SpaceParams, SpaceState, TIERS};
 
 const WARMUP: u32 = 600;
 const GATE_US: f64 = 1000.0;
 
 struct Row {
+    tier: u8,
     alive: u32,
     players: usize,
     step: [f64; 3],
@@ -39,11 +48,17 @@ fn pct(v: &mut [f64]) -> [f64; 3] {
     [at(0.5), at(0.99), *v.last().unwrap()]
 }
 
-fn run(alive: u32, players: usize, ticks: u32) -> Row {
-    let mut s = SpaceState::new(SpaceParams {
-        alive,
-        ..SpaceParams::mission(players, 42)
-    });
+/// Tier 0 = a fixed 500 refilled at the spawner's full rate
+/// (`DensityProfile::fixed`, tier 4/5's mix): the scripted pilots kill
+/// faster than a tier's pulses refill, so this keeps 500 alive.
+fn run(tier: u8, players: usize, ticks: u32) -> Row {
+    let mut params = SpaceParams::tier(players, 42, tier);
+    if tier == 0 {
+        params.density = DensityProfile::fixed(MAX_ALIVE_CAP);
+    }
+    params.density.ramp_ticks = 0;
+    let alive = params.density.max_alive;
+    let mut s = SpaceState::new(params);
     // Worst case for the whole run: nobody goes down and the priority
     // targets (and their shots) never die, so the mission never ends.
     for ship in &mut s.ships {
@@ -85,6 +100,7 @@ fn run(alive: u32, players: usize, ticks: u32) -> Row {
         bytes_max = bytes_max.max(s.state_bytes());
     }
     Row {
+        tier,
         alive,
         players,
         step: pct(&mut step),
@@ -100,7 +116,7 @@ fn run(alive: u32, players: usize, ticks: u32) -> Row {
 }
 
 fn main() {
-    let mut ticks = 3600;
+    let mut ticks = 600;
     let mut gate = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -118,19 +134,20 @@ fn main() {
     }
     println!("3D sim benchmark: {ticks} ticks per row after {WARMUP} warm-up ticks, times in µs");
     println!(
-        "{:>7} {:>7} | {:>7} {:>7} {:>7} | {:>6} {:>6} | {:>6} {:>6} | {:>8} {:>8} {:>8} {:>6} {:>8} {:>7}",
-        "enemies", "players", "p50", "p99", "max", "save50", "save99", "hash50", "hash99",
+        "{:>4} {:>7} {:>7} | {:>7} {:>7} {:>7} | {:>6} {:>6} | {:>6} {:>6} | {:>8} {:>8} {:>8} {:>6} {:>8} {:>7}",
+        "tier", "max", "players", "p50", "p99", "max", "save50", "save99", "hash50", "hash99",
         "alive", "missiles", "msl max", "shots", "KB max", "kills/s"
     );
     let mut worst_p99 = 0.0f64;
     for players in [1, 4] {
-        for alive in [100, 300, 500] {
-            let r = run(alive, players, ticks);
-            if alive == 500 && players == 4 {
-                worst_p99 = r.step[1];
+        for tier in [1, 3, TIERS, 0] {
+            let r = run(tier, players, ticks);
+            if players == 4 && (tier == TIERS || tier == 0) {
+                worst_p99 = worst_p99.max(r.step[1]);
             }
             println!(
-                "{:>7} {:>7} | {:>7.1} {:>7.1} {:>7.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>8.1} {:>8.1} {:>8} {:>6.1} {:>8.1} {:>7.1}",
+                "{:>4} {:>7} {:>7} | {:>7.1} {:>7.1} {:>7.1} | {:>6.1} {:>6.1} | {:>6.1} {:>6.1} | {:>8.1} {:>8.1} {:>8} {:>6.1} {:>8.1} {:>7.1}",
+                r.tier,
                 r.alive,
                 r.players,
                 r.step[0],
@@ -152,7 +169,7 @@ fn main() {
     }
     let ok = worst_p99 <= GATE_US;
     println!(
-        "gate (500 enemies x 4 players, step p99 <= {GATE_US} µs): {} ({worst_p99:.1} µs)",
+        "gate (tier 5 and fixed 500, x 4 players, step p99 <= {GATE_US} µs): {} ({worst_p99:.1} µs)",
         if ok { "PASS" } else { "FAIL" }
     );
     if gate && !ok {

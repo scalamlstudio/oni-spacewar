@@ -192,6 +192,10 @@ pub struct BattleFeedback {
     /// 3D battle: how off-screen trash is shown (design/BATTLE_3D_PLAN.md
     /// § 3).
     pub offscreen_trash: OffscreenTrash,
+    /// 3D battle: density tier 1-5 (design/BATTLE_3D_PLAN.md § 4); same
+    /// as `--tier N`, which wins over it. The Command Console's launch
+    /// passes it through.
+    pub tier_3d: u8,
 }
 
 /// How the 3D battle points at off-screen trash. Priority targets and
@@ -239,8 +243,20 @@ impl Default for BattleFeedback {
             screen_shake: true,
             battle_3d: false,
             offscreen_trash: OffscreenTrash::default(),
+            tier_3d: sim::space::DEFAULT_TIER,
         }
     }
+}
+
+/// The tier after `t`, wrapping 5 → 1.
+pub fn next_tier(t: u8) -> u8 {
+    t.clamp(1, sim::space::TIERS) % sim::space::TIERS + 1
+}
+
+/// "Tier 4 (300 alive)": the tier and its one-player trash cap.
+pub fn tier_label(t: u8) -> String {
+    let p = sim::space::DensityProfile::tier(t);
+    format!("Tier {} ({} alive)", p.tier, p.max_alive)
 }
 
 /// Volumes in percent (0..=100, steps of `VOLUME_STEP`), and mute.
@@ -589,6 +605,7 @@ enum SettingsClick {
     ScreenShake,
     Battle3d,
     OffscreenTrash,
+    Tier3d,
     Mute,
     Volume(Channel, bool),
 }
@@ -687,6 +704,10 @@ fn settings_clicks(
             SettingsClick::OffscreenTrash => {
                 let b = &mut file.settings.battle;
                 b.offscreen_trash = b.offscreen_trash.next();
+            }
+            SettingsClick::Tier3d => {
+                let b = &mut file.settings.battle;
+                b.tier_3d = next_tier(b.tier_3d);
             }
             SettingsClick::Mute => {
                 let a = &mut file.settings.audio;
@@ -894,6 +915,12 @@ fn battle_and_sound(p: &mut ChildSpawnerCommands, settings: &Settings) {
         "3D off-screen trash",
         b.offscreen_trash.label(),
         SettingsClick::OffscreenTrash,
+    );
+    toggle_row(
+        p,
+        "3D density tier",
+        &tier_label(b.tier_3d),
+        SettingsClick::Tier3d,
     );
     let a = &settings.audio;
     p.spawn(text("Sound", 18.0, TEXT));
@@ -1139,6 +1166,26 @@ mod tests {
             m = m.next();
         }
         assert_eq!(m, OffscreenTrash::default());
+    }
+
+    #[test]
+    fn the_3d_tier_defaults_to_4_cycles_and_the_flag_wins() {
+        let s = from_json(br##"{"version":1,"battle":{}}"##).unwrap();
+        assert_eq!(s.battle.tier_3d, sim::space::DEFAULT_TIER);
+        let s = from_json(br##"{"version":1,"battle":{"tier_3d":2}}"##).unwrap();
+        assert_eq!(s.battle.tier_3d, 2);
+        let cycle: Vec<u8> = (1..=5).map(next_tier).collect();
+        assert_eq!(cycle, [2, 3, 4, 5, 1]);
+        assert_eq!(tier_label(1), "Tier 1 (30 alive)");
+        let file = SettingsFile {
+            path: PathBuf::new(),
+            settings: s,
+        };
+        use crate::flow::{density_tier, DensityTier};
+        assert_eq!(density_tier(None, None), sim::space::DEFAULT_TIER);
+        assert_eq!(density_tier(None, Some(&file)), 2);
+        assert_eq!(density_tier(Some(&DensityTier(None)), Some(&file)), 2);
+        assert_eq!(density_tier(Some(&DensityTier(Some(5))), Some(&file)), 5);
     }
 
     #[test]
