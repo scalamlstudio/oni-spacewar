@@ -89,7 +89,7 @@ crates/
     src/codex.rs        the Codex (from the Sample Analyzer station, or Settings): content browser built from `core.codex` (assets/source/core/codex.json) — category tabs, scrolling thumbnail grid, detail panel; stats read from the catalogue / sim tuning; `discovered` hook
     src/mission.rs      typed client mission config/result handoff into `sim::SimState`; reward rules (survives_failure)
     src/rollback.rs     SimWorld resource, rollback/checksum registration, GgrsSchedule (+ hands each step's events to fx::BattleEvents); SpaceWorld + SpaceRollbackPlugin for the 3D battle (events to fx::SpaceEvents)
-    src/space.rs        3D battle client (`--battle 3d`, M1–M3): mouse-look / keyboard / bot / `--autopilot` → NetInput with absolute aim, the autoplay pilot, the 3D view built while a SpaceWorld exists (models by content ID via `models`, the ship model (placeholder cone + nose marker while none ships) with its clips driven from ship state (`next_ship_clip`: down / hit / dash / fire one-shots, else fly / idle, crossfaded) and per-player `primary` tint, shots, fissure, chase camera at the sim's virtual eye (`--chase M` moves it for captures, negative = front view), gizmo crosshair + lock-cone ring + lock diamonds, end banners, FX from fx::SpaceEvents: Art's strips as camera-facing billboards, splash spheres, burst rings; `--shots` capture from `--shots-from S`, `--hit-spheres` debug overlay, `--reckless` capture pilot that goes down; view-only capture knobs (TAKOAI-169): `--cam-yaw DEG` orbits the chase camera about the ship, `--frame-all` frames every ship, `--clean` hides enemies / shots / FX / HUD, `--clip-tour` plays fly / dash / fire / hit / down at half speed with a held last pose and a clip label (`clip_tour_at`); `--fps` (TAKOAI-171) shows an FPS / frame-time counter for real-time captures)
+    src/space.rs        3D battle client (`--battle 3d`, M1–M3): mouse-look / keyboard / bot / `--autopilot` → NetInput with absolute aim, the autoplay pilot, the 3D view built while a SpaceWorld exists (models by content ID via `models`, the ship's mech per player (`models::ShipMechs`; placeholder cone + nose marker when no model ships) with its clips driven from ship state (`next_ship_clip`: down / hit / dash / fire one-shots, else fly / idle, crossfaded) and per-player `primary` tint, shots, fissure, chase camera at the sim's virtual eye (`--chase M` moves it for captures, negative = front view), gizmo crosshair + lock-cone ring + lock diamonds, end banners, FX from fx::SpaceEvents: Art's strips as camera-facing billboards, splash spheres, burst rings; `--shots` capture from `--shots-from S`, `--hit-spheres` debug overlay, `--reckless` capture pilot that goes down; view-only capture knobs (TAKOAI-169): `--cam-yaw DEG` orbits the chase camera about the ship, `--frame-all` frames every ship, `--clean` hides enemies / shots / FX / HUD, `--clip-tour` plays fly / dash / fire / hit / down at half speed with a held last pose and a clip label (`clip_tour_at`); `--fps` (TAKOAI-171) shows an FPS / frame-time counter for real-time captures)
     src/space_roles.rs  3D role telegraphs + elite labels (M5): Lancer charge line, Bloater blast sphere, Brood pulse, Warden shield sphere + tethers, Warding shimmer, Blink mark, burning spheres, chill ring (world-space gizmos); elite name + affix labels
     src/space_hud.rs    3D battle readability + HUD (M3, plan § 3): per-type priority markers (Hunter brackets, gold-ring Warden double chevron, elite crown), distance-sized off-screen pointers (trash capped to the nearest N by `(distance, id)`), always-on HP bars on screen and on pointers, fissure pointer, edge glow (24 sectors, 1/d² + wind-up boost; Settings picks glow vs arrows), goal line + hull / missile / burst / dash bars, damage numbers; every size and cap a named const
     src/models.rs       3D models by stable content ID (`core.battle.model.<name>`, plan § 6): shipped `.glb` loaded with Bevy's glTF loader as-is, else a placeholder primitive from the registry
@@ -220,10 +220,22 @@ The target shipped formats are:
   § 6). The client loads them with Bevy's glTF loader from the manifest's
   processed path; the asset server's root is set to the working
   directory's `assets/`, the same one `ContentImages` reads. Art's files
-  are imported byte for byte (`cp` from `design/art/...`). No battle model
-  ships right now: the TAKOAI-142 mech was rejected and taken out
-  (TAKOAI-171), so the ship is its placeholder cone until Art's SD
-  redesign is imported under `core.battle.model.mech`. The only transform the client
+  are imported byte for byte (`cp` from `design/art/...`). The ship has
+  two mechs (TAKOAI-178), both from `design/art/battleship-mech-sd-3d/`:
+  `mech_default.glb` as `core.battle.model.mech` (the default) and
+  `mech_slab.glb` as `core.battle.model.mech_slab` (the slab shield).
+  Each player's pick (`models::Mech`: Settings › Battle › Mech, or
+  `--mech default|slab[,...]`, which wins) travels in the launch config
+  (`mission::ShipLoadout::mech`, serde default `default`) and reaches the
+  view as `models::ShipMechs` by player handle, so peers draw each other's
+  mech. It is cosmetic: the sim never sees it. In the CLI SyncTest / p2p
+  runs there is no config exchange yet, so `--mech` takes a list by handle
+  that every peer passes the same, like `--players` and `--seed`.
+  `content/tests/mech_contract.rs` checks both files against
+  ART_GUIDELINES § 3D models (size ≈ 3 m ±20%, pivot at the bounds centre
+  within 0.3 m, +Z front by the visor and thrusters, the four materials,
+  the six clips, ≤ 30 k triangles, skinned); a failure goes to Art, never
+  into code. The only transform the client
   applies is the § 6 contract's half turn from glTF +Z front to the sim's
   -Z forward, plus the per-player tint of the `primary` material.
 

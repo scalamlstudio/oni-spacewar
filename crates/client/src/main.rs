@@ -127,6 +127,7 @@ usage:
 common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-desync]
         [--kill-target N] [--mission elimination|guardian-hunt]
         [--battle 2d|3d] [--tier N]      3D: density tier 1-5
+        [--mech default|slab[,...]]      3D: each ship's mech (by handle; view only)
         [--enemies N]                    3D: fixed trash count instead (1-500)";
 
 #[derive(Clone, Debug)]
@@ -185,6 +186,11 @@ struct Args {
     /// `--tier N`: 3D density tier 1-5 (design/BATTLE_3D_PLAN.md § 4);
     /// overrides Settings › Battle › 3D density tier in the demo flow.
     tier: Option<u8>,
+    /// `--mech default|slab[,...]` (TAKOAI-178): the mech each ship is
+    /// drawn as, one for all or a list by player handle (every peer passes
+    /// the same list, like `--players` and `--seed`). In the demo flow it
+    /// overrides Settings › Battle › Mech (first entry). View only.
+    mech: Option<models::ShipMechs>,
     /// `--no-goal` (3D SyncTest / p2p): no priority targets, so the
     /// mission only ends when every ship is down (soaks and tier SyncTests
     /// that must not end early).
@@ -251,6 +257,7 @@ fn parse_args() -> Args {
         battle3d: false,
         enemies: None,
         tier: None,
+        mech: None,
         no_goal: false,
         fleet: false,
         passive_last: false,
@@ -297,6 +304,12 @@ fn parse_args() -> Args {
             "--players" => a.players = val(&flag, it),
             "--enemies" => a.enemies = Some(val(&flag, it)),
             "--tier" => a.tier = Some(val(&flag, it)),
+            "--mech" => {
+                let v: String = val(&flag, it);
+                a.mech = Some(models::ShipMechs::parse(&v).unwrap_or_else(|| {
+                    usage_exit(&format!("--mech: `{v}` (default|slab[,...])\n"))
+                }));
+            }
             "--no-goal" => a.no_goal = true,
             "--fleet" => a.fleet = true,
             "--battle" => {
@@ -535,6 +548,7 @@ fn main() {
             .insert_resource(flow::KillTarget(args.kill_target()))
             .insert_resource(flow::Battle3d(args.battle3d))
             .insert_resource(flow::DensityTier(args.tier))
+            .insert_resource(flow::MechFlag(args.mech.as_ref().map(|m| m.get(0))))
             .insert_resource(KeyboardPlayer(!args.autoplay));
         if args.autoplay {
             if let Some(dir) = &args.shots {
@@ -580,7 +594,8 @@ fn main() {
         if args.fleet {
             params.density.fleet = true;
         }
-        app.insert_resource(SpaceWorld(sim::space::SpaceState::new(params)))
+        app.insert_resource(args.mech.clone().unwrap_or_default())
+            .insert_resource(SpaceWorld(sim::space::SpaceState::new(params)))
             .init_resource::<space::LocalAim>()
             .insert_resource(space::Autopilot {
                 on: args.autopilot,

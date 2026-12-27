@@ -196,6 +196,10 @@ pub struct BattleFeedback {
     /// as `--tier N`, which wins over it. The Command Console's launch
     /// passes it through.
     pub tier_3d: u8,
+    /// 3D battle: the mech the battleship is drawn as (TAKOAI-178); same
+    /// as `--mech`, which wins over it. Cosmetic: it goes into the launch
+    /// config so peers draw it too.
+    pub mech: crate::models::Mech,
 }
 
 /// How the 3D battle points at off-screen trash. Priority targets and
@@ -244,6 +248,7 @@ impl Default for BattleFeedback {
             battle_3d: false,
             offscreen_trash: OffscreenTrash::default(),
             tier_3d: sim::space::DEFAULT_TIER,
+            mech: crate::models::Mech::Default,
         }
     }
 }
@@ -606,6 +611,7 @@ enum SettingsClick {
     Battle3d,
     OffscreenTrash,
     Tier3d,
+    Mech,
     Mute,
     Volume(Channel, bool),
 }
@@ -708,6 +714,10 @@ fn settings_clicks(
             SettingsClick::Tier3d => {
                 let b = &mut file.settings.battle;
                 b.tier_3d = next_tier(b.tier_3d);
+            }
+            SettingsClick::Mech => {
+                let b = &mut file.settings.battle;
+                b.mech = b.mech.next();
             }
             SettingsClick::Mute => {
                 let a = &mut file.settings.audio;
@@ -922,6 +932,7 @@ fn battle_and_sound(p: &mut ChildSpawnerCommands, settings: &Settings) {
         &tier_label(b.tier_3d),
         SettingsClick::Tier3d,
     );
+    toggle_row(p, "Mech", b.mech.label(), SettingsClick::Mech);
     let a = &settings.audio;
     p.spawn(text("Sound", 18.0, TEXT));
     toggle_row(
@@ -1159,6 +1170,9 @@ mod tests {
     fn offscreen_trash_defaults_to_arrows_and_glow_and_cycles() {
         let s = from_json(br##"{"version":1,"battle":{}}"##).unwrap();
         assert_eq!(s.battle.offscreen_trash, OffscreenTrash::ArrowsAndGlow);
+        assert_eq!(s.battle.mech, crate::models::Mech::Default);
+        let s = from_json(br##"{"version":1,"battle":{"mech":"slab"}}"##).unwrap();
+        assert_eq!(s.battle.mech, crate::models::Mech::Slab);
         let s = from_json(br##"{"version":1,"battle":{"offscreen_trash":"glow_only"}}"##).unwrap();
         assert_eq!(s.battle.offscreen_trash, OffscreenTrash::GlowOnly);
         let mut m = OffscreenTrash::default();

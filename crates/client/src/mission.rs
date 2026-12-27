@@ -32,6 +32,17 @@ pub struct ShipLoadout {
     /// The modules fitted at the Berth (TAKOAI-122).
     #[serde(default)]
     pub modules: sim::Modules,
+    /// The mech this ship is drawn as (Settings › Battle › Mech,
+    /// `--mech`; TAKOAI-178). Cosmetic: the view reads it, the sim never.
+    #[serde(default)]
+    pub mech: crate::models::Mech,
+}
+
+/// Each ship's mech by player handle, for the 3D view.
+pub fn ship_mechs(config: &MissionConfig) -> crate::models::ShipMechs {
+    let mut loadouts: Vec<&ShipLoadout> = config.ship_loadouts.iter().collect();
+    loadouts.sort_by_key(|l| l.player_handle);
+    crate::models::ShipMechs(loadouts.iter().map(|l| l.mech).collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +195,7 @@ pub fn config_from_save(save: &SaveGame, kill_target: Option<u32>) -> MissionCon
             upgrade_ids: upgrade_ids(save),
             gun: save.equipment_of(&save.selected_battleship).main_gun,
             modules: crate::modules::sim_modules(save, &save.selected_battleship),
+            mech: Default::default(),
         }],
         seed,
         kill_target,
@@ -367,6 +379,7 @@ mod tests {
                 upgrade_ids: upgrades.iter().map(|s| s.to_string()).collect(),
                 gun: MainGun::SemiAuto,
                 modules: sim::Modules::default(),
+                mech: Default::default(),
             }],
             seed: 1,
             density_tier: sim::space::DEFAULT_TIER,
