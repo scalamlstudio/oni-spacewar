@@ -14,6 +14,7 @@ is commit `b92126c`, its results are recorded on TAKOAI-18).
 | `.github/workflows/`, `ci/` | CI: determinism gate for the sim, content checks; local P2P soak script | see § Verifying determinism, § Netcode |
 | `design/` | design docs, art guidelines and concept art | source of truth for gameplay and art direction |
 | `crates/proto_flight/` | THROWAWAY 3D space-flight battle prototype (TAKOAI-146) | isolated experiment; see § Prototypes |
+| `crates/galaxy/` | procedural galaxy + per-mission skybox build (TAKOAI-150) | see § Procedural galaxy |
 
 ## Rust workspace
 
@@ -34,6 +35,15 @@ crates/
     src/rng.rs          SimRng, seeded xorshift64* (part of SimState)
     src/input.rs        NetInput: u16 buttons (WASD, fire, skills 1/2/3/4) + cursor, exchanged per tick
   proto_flight/       THROWAWAY binary (TAKOAI-146), not part of the game; see § Prototypes
+    src/sky.rs          galaxy skybox: builds the cubemap at the player's galactic position, G = jump
+  galaxy/             package `oni-galaxy`, lib `galaxy` — procedural galaxy (TAKOAI-150), NO Bevy; see § Procedural galaxy
+    src/model.rs        star kinds (spectral mix, magnitudes, temperatures), GalaxyParams (tuning), density model, dust
+    src/catalog.rs      per-sector star generation, StarId / Star / Lore, clusters, box and sky queries
+    src/sky.rs          skybox build: brightest stars + diffuse glow → cubemap faces; panorama export
+    src/map.rs          top-down galaxy map render
+    src/rng.rs          splitmix64 hash + RNG, Poisson
+    src/bin/galaxy_tool.rs  map / sky panorama / build-time bench
+    tests/distribution.rs   same seed, seamless sectors, spectral mix, radial + vertical profiles, band
   content/            package `oni-content`, lib `content` — content manifests, stable IDs, patch diffing
     src/lib.rs          manifest types, hash validation, stable-ID resolution, manifest diff
     tests/asset_crop.rs crop check: no opaque pixel of a cut-out under assets/source/core/ touches its canvas edge
@@ -1217,6 +1227,96 @@ next step is 8 drawn frames per facing (a new generated sheet per facing).
 `--autoplay --shots DIR --clip` captures all eight strides in the real
 window (`11c-stride-<dir>-*`).
 
+## Procedural galaxy
+
+`crates/galaxy` (TAKOAI-150) generates our own galaxy with a Milky-Way-like
+star distribution from one `u64` seed, and builds the skybox for a mission
+from the player's galactic position. It has no Bevy dependency. The first
+user is `proto_flight` (`src/sky.rs`).
+
+**Model** (`model.rs`, units pc, galactocentric, +z = north galactic pole).
+Field stars are split into ten kinds (O, B, A, F, G, K, M dwarfs, giants,
+supergiants, white dwarfs). Each kind's density is the sum of:
+an exponential thin disk (radial `exp(-R/L)` with a logistic outer edge,
+vertical `exp(-|z|/h)` with a per-kind scale height: young kinds sit lower),
+modulated by logarithmic spiral arms (`((1+cos φ)/2)^k`, normalised to mean
+1 per radius, so the arms move stars without changing the totals; young kinds
+have high arm contrast); a thick disk; a triaxial exponential bulge/bar; a
+cored power-law halo. Old components (thick disk, bulge, halo) carry no O/B/A
+or supergiants, the bulge has twice the giants. Normalisation is solved at
+start-up: the field density at `sun` is `local_density`, the mix there is the
+target mix (the arm phase is chosen so `sun` sits at mean arm density), and
+the thick disk and bulge are their stated fractions of the integrated counts.
+A dust layer gives extinction along any line (`exp` disk, arm-enhanced).
+
+**Generation** (`catalog.rs`). Each kind has its own cube grid
+(`KindInfo::sector_pc`: 10 pc for M dwarfs, 500 pc for supergiants). A
+sector's candidates are `Poisson(bound × volume)`, `bound` an upper bound of
+the kind's density in the sector (every component falls off with R, |z| and r,
+so evaluate at the box's closest point); candidate `i` sits uniformly in the
+sector and is kept with probability `density/bound`. This samples the density
+exactly, so sector edges are seamless and a star's existence never depends on
+where a query starts. Clusters / OB associations are a separate grid
+(`CLUSTER_GRID`): centres follow the young disk, members are Gaussian around
+the centre, grouped by kind in index ranges so a distant cluster only
+generates its bright kinds. `StarId { grid, sector, index }` is stable and
+`Galaxy::star(id)` regenerates the record. `Lore` holds empty slots (name,
+faction, threat, resources) for later travel designs.
+
+**Sky build** (`sky.rs`, at mission load, outside any rollback schedule).
+1. `visible_stars`: per kind, only sectors within the distance where the
+   kind's brightest star reaches `mag_limit` (cheap distance and magnitude
+   tests before the density test, extinction last); work is split into
+   (grid, x-slab) tasks on a thread pool and sorted by (magnitude, id), so
+   the result does not depend on the thread count.
+2. Glow: rays on a 48² grid per face (including the edges, so faces meet)
+   integrate the luminosity density of stars *fainter* than the drawn limit
+   at each distance (per-kind luminosity tables), plus an H II haze from the
+   young-star density, dimmed and reddened by the dust in front; bilinearly
+   upsampled.
+3. The brightest `max_stars` are splatted as energy-conserving Gaussians
+   (into every face their footprint touches). Texels store radiance, so stars
+   + glow = the model's total starlight.
+Pixel values are V flux (1 = a magnitude-0 star) per face-centre texel times
+`exposure`. Colours are placeholders from the spectral class until Art sets
+the sky's look. proto_flight packs the faces to `Rgba16Float` and shows them
+with Bevy's `Skybox`; galactic (x, y, z) maps to world (x, z, −y).
+
+**Determinism choice.** All generation maths is `f64` with `libm` (`exp`,
+`log`, `cos`, `atan2`, `pow`, `sqrt`, ...), never the platform's `f64`
+methods; hashing and the RNG are integer splitmix64. IEEE `f64` add/mul/div
+are exact-rounded and Rust does not contract to FMA, so the same seed and
+position give bit-identical stars on every machine (multiplayer only needs to
+send seed + position). The galaxy is not in the rollback state: it is static
+per mission and only drives presentation; if mission rules ever read star
+data, they read it at mission setup from these deterministic functions.
+
+**Tuning constants** (`GalaxyParams::default()`, `KINDS`, `SkyParams::default()`):
+
+| constant | value | reference |
+|---|---|---|
+| `sun` | (8200, 0, 20) pc | Sun-like position |
+| `local_density` | 0.1 stars/pc³ | solar neighbourhood |
+| `thin_scale_length` / per-kind `scale_height` | 2600 pc / 300 pc (O 50, B 90, A 150, F 230, supergiants 60) | thin disk |
+| `thick_scale_length` / `thick_scale_height` / `thick_fraction` | 2000 pc / 900 pc / 10 % of disk stars | thick disk |
+| `disk_edge` / `disk_edge_width` | 15 000 / 800 pc | disk truncation |
+| `bulge_fraction` / `bar_axes` / `bar_angle_deg` | 20 % / (900, 350, 280) pc / 27° | bulge/bar |
+| `halo_local_fraction` / `halo_core` / `halo_power` | 0.5 % / 1000 pc / 3.5 | stellar halo |
+| `arms` / `arm_pitch_deg` / `arm_sharpness` / `arm_fade` | 4 / 12° / 6 / 2.5–4 kpc | spiral arms |
+| per-kind `arm_amp` | O 0.95, B 0.9, A 0.6, F 0.35, others 0.2 | young stars trace arms |
+| main-sequence mix (`MS_TARGET`) | M 76, K 12, G 7.6, F 3, A 0.6, B 0.13, O 0.00003 % | TAKOAI-150 |
+| `WD_SHARE` / `GIANT_SHARE` / `SUPERGIANT_SHARE` | 6 % / 0.2 % / 0.0001 % of field stars | |
+| `binary_fraction` | 0.5 | |
+| `dust_av_per_kpc` / `dust_scale_height` / `dust_scale_length` / `dust_arm_amp` | 1.0 mag / 100 pc / 3200 pc / 0.5 | extinction |
+| `cluster_local_density` / `cluster_scale_height` / `association_fraction` | 1e-6 /pc³ / 70 pc / 15 % | clusters, OB associations |
+| `SkyParams`: `face_res`, `mag_limit`, `max_stars` | 1024, 7.5, 40 000 | sky build |
+| `SkyParams`: `exposure`, `glow_gain`, `nebula_gain` | 40, 2, 0.6 | placeholder look (Art) |
+
+Tools: `cargo run -p oni-galaxy --release --bin galaxy_tool -- map OUT.png`
+(top-down map), `-- sky OUT.png X Y Z` (panorama from a position), `-- bench`
+(build time at the three reference positions). Tests:
+`cargo test -p oni-galaxy --release -- --nocapture` prints the histograms.
+
 ## Prototypes
 
 `crates/proto_flight` (TAKOAI-146) is a throwaway Bevy binary that tests a 3D
@@ -1233,5 +1333,9 @@ decided; if 3D flight is chosen, the real version gets rebuilt inside `sim`
 and `client` under the rules above.
 
 Run: `cargo run -p proto_flight --release` (`--help` lists the bench,
-autopilot and capture flags). It loads `design/art/battleship-mech-3d/mech.glb`
+autopilot and capture flags). Its sky is the procedural galaxy skybox
+(TAKOAI-150, § Procedural galaxy): G jumps to the next galactic position
+(inner disk, Sun-like, above the disk, then seeded random disk positions);
+`--galaxy-seed N`, `--galaxy-pos X,Y,Z` choose the start, `--sky-shots DIR`
+saves one screenshot per reference position and exits. It loads `design/art/battleship-mech-3d/mech.glb`
 straight from the repo for the player (`--capsule` to skip it).

@@ -1,0 +1,30 @@
+name: galaxy
+
+# Procedural galaxy (TAKOAI-150): determinism, seamless sectors, spectral mix
+# and density profiles. `oni-galaxy` has no Bevy dependency, so this is quick.
+on:
+  pull_request:
+    paths:
+      - "crates/galaxy/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/galaxy.yml"
+  push:
+    branches: [master]
+    paths:
+      - "crates/galaxy/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/galaxy.yml"
+  workflow_dispatch:
+
+jobs:
+  galaxy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Galaxy tests
+        run: cargo test --locked -p oni-galaxy --release -- --nocapture
