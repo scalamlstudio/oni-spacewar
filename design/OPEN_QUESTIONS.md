@@ -95,6 +95,44 @@ level design), and the rest left scope with manufacturing and the research loop
   _(§ Missions)_
   `Deferred` · TAKOAI-5
 
+## 3D space-flight battle (design/BATTLE.md)
+
+_Raised by the 3D direction (Wei, 2026-12-27, TAKOAI-149). The 2D demo
+doesn't need these answered, but the 3D battle does before it replaces the
+2D one._
+
+- **Mission goal types:** what clear goals do 3D missions have (e.g.
+  destroy the priority target, close the fissure, survive or hold until
+  extraction, escort, reach a point)? How is each shown on screen, and do
+  Elimination and Guardian Hunt carry over as they are?
+  _(BATTLE.md § Missions need clear goals, DESIGN.md § Missions)_
+  `Blocks (partial)` · TAKOAI-149 — the first 3D mission needs one goal
+  type; the full list can wait.
+- **Early-game density curve:** how many enemies does the first mission
+  have, and how does the count grow to the prototype's 300–500 (mid- to
+  late-game)? Is the curve tied to story progress, Threat, the star system,
+  or more than one of these? How many priority targets appear at each stage
+  (never more than two in focus at once)?
+  _(BATTLE.md § Density ramps with progression)_
+  `Blocks (partial)` · TAKOAI-149 — the first 3D mission needs a starting
+  count.
+- **Components and skills on missiles and burst:** how do the six
+  component categories and Q/W modifiers from TAKOAI-120 (BATTLE.md § Ship
+  modules) map onto the two 3D weapons? E.g. main gun → missile batch
+  (count, rate, lock cone, splash), extra equipment → burst (rings, radius,
+  cooldown), engine → dash, targeting → lock range and priority picks. Do
+  E/R become extra 3D skills? This also decides whether C1–C3 below still
+  apply as written.
+  _(BATTLE.md § What carries over from Revision 1)_
+  `Blocks (partial)` · TAKOAI-149/120 — "the build matters more than
+  dodging" needs at least one component that changes each weapon.
+- **Enemy roles in 3D:** which Revision 1 roles (Lancer, Bloater, Brood,
+  Warden, elite affixes, Fissure Guardian) carry over, and how do their
+  telegraphs read in 3D without a ground plane? How do the prototype's
+  Hunter and Warden priority targets relate to them?
+  _(BATTLE.md § Enemy roles)_
+  `Deferred` · TAKOAI-5
+
 ## Story (design/STORY.md)
 
 - **Timeline & map:** how long ago the Big Rip/segmentation happened, how much

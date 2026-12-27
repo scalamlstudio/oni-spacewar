@@ -1,11 +1,115 @@
 # Battle Direction
 
-_**Accepted direction** (TAKOAI-109 proposed 2026-11-02; accepted
-2026-11-07, TAKOAI-110). It covers how to make the battle fun: a gap
-analysis against a Diablo / Path of Exile feel, a ranked change list, the
-decisions it raised (§ Decisions, provisional) and the build order
-(§ Build order). Today's battle, until each step lands, is specified in
-design/DESIGN.md § Missions and design/READINESS.md § Demo Spec._
+_**Revision 2 — 3D space-flight battle** (Wei, 2026-12-26/27, after
+playtesting `crates/proto_flight` rounds 1–3, TAKOAI-146/147/148; recorded
+in TAKOAI-149). Wei: "the gameplay is good." The core battle is now 3D space
+flight, which replaces the 2D top-down battle. § 3D space-flight battle
+below is the current direction. The rest of this doc is the **Revision 1**
+direction (TAKOAI-109, accepted 2026-11-07 in TAKOAI-110). It is kept as
+history and as the source for the parts that carry over. § What carries
+over from Revision 1 says which parts still apply. The 2D battle that is
+built today is specified in design/DESIGN.md § Missions and
+design/READINESS.md § Demo Spec. It stays playable until the 3D battle
+replaces it._
+
+## 3D space-flight battle
+
+### Feel and controls
+
+Archwing / Ace Combat style: the player flies a small mech-like battleship
+freely in 3D with a chase camera. Controls as built in `crates/proto_flight`:
+
+| Input | Action |
+|---|---|
+| W A S D | fly forward / left / back / right |
+| Mouse | look (steers the ship) |
+| Space / Ctrl | up / down |
+| Shift | dash |
+| Left mouse (hold) | **homing missile batches:** 24 missiles per batch, 2 batches/s; each picks a target in a forward lock cone; every impact splashes |
+| Right mouse | **radial burst:** a multi-ring blast around the ship, on a cooldown |
+
+The prototype's numbers (`MISSILES_PER_BATCH`, `BATCHES_PER_SECOND`,
+`LOCK_CONE`, `SPLASH_RADIUS`, `BURST_RADIUS`, `BURST_COOLDOWN` and the rest
+at the top of `crates/proto_flight/src/main.rs`) are playtest values Wei
+tunes by name. They are not balance decisions. The prototype itself is
+throwaway: it doesn't use `sim`, rollback or netcode, and none of its code
+is meant to stay.
+
+### The build matters more than dodging
+
+- Most enemies are **trash**. A semi-decent build clears them, and trash and
+  shooters die from one hit (missile, splash or burst).
+- The player focuses on **one or two important targets at most**. Elites and
+  priority targets are tougher. They have health bars, and so do their
+  off-screen pointers. In the prototype: trash and shooters 1 hit, elite
+  6 HP, Hunter 80 HP, Warden 450 HP. The Hunter and the Warden are the
+  priority targets.
+- So the fun comes from building the ship and choosing what to shoot, not
+  from threading bullet patterns. This replaces Revision 1's "dodge slow,
+  readable shots" core (B1, B2).
+
+### Readability
+
+- **One main direction.** Enemies come mostly from one direction, out of the
+  void fissure, so the player always knows where the fight is.
+- **Distinct symbols for priority targets.** Each priority target type has
+  its own shape and colour, and nothing else looks like it.
+- **Off-screen pointers sized by distance.** Pointers grow as the enemy gets
+  closer. Priority targets always get one. Trash pointers are capped to the
+  nearest N (the prototype shows the 20 nearest).
+
+### Missions need clear goals
+
+Wei: the gameplay works "as long as we give clearer target for a game
+mission". Every mission states one clear goal on screen (e.g. destroy the
+priority target, close the fissure, survive to extraction) and shows
+progress toward it. Which goal types exist is open
+(design/OPEN_QUESTIONS.md § 3D space-flight battle).
+
+### Density ramps with progression
+
+The early game starts with **far fewer enemies**. The prototype's 300–500
+enemies (`--count 300|500`) is **mid- to late-game** density. The curve
+from early to late game is open (design/OPEN_QUESTIONS.md).
+
+### Galaxy and skybox
+
+Missions take place in **our own procedurally generated galaxy**. Its star
+distribution is **realistic** (like the real Milky Way's), not a uniform or
+normal scatter. Each mission generates its skybox from the player's position
+in that galaxy. Stars carry data (type, position and so on) so that later
+the player can travel to them. Engineering: TAKOAI-150.
+
+### Art
+
+Everything that moves in battle gets a **3D model**: cute cats (the Oni
+crew), the bizarre void in a "Made in Abyss" mood, and SD grayscale mechs
+(the battleships). Art owns the models. The Engineer imports them as
+delivered (design/ART_GUIDELINES.md § Who fixes art).
+
+### What carries over from Revision 1
+
+| Revision 1 part | Status in 3D |
+|---|---|
+| Target feel: Diablo / PoE pillars 1–6, build crafting, loot | **Kept.** The 3D direction puts more weight on pillar 3 (build crafting). |
+| "What stays": dodging slow shots, click-to-move, slow battleship | **Superseded.** Free 3D flight, and the build matters more than dodging. |
+| Void fissures as the enemy source | **Kept**, and now also the main direction enemies come from. |
+| Deterministic `sim`, multiplayer possible | **Kept** as the goal for the real 3D battle. The prototype ignores it. |
+| B1 hybrid (one-hit chaff, danger from telegraphs) | **Partly kept:** one-hit trash stays; the danger moves from dodging to priority targets and the build. |
+| B2 slow battleship, one mobility skill | **Superseded** by free flight with dash. |
+| B3/B4 components, drops and salvage; § Ship modules | **Kept in spirit.** How components map onto missiles and burst is open. The Q/W/basic-attack mapping and px numbers are 2D-specific. |
+| B5 separate missions you pick | **Kept**; goals become clearer and more varied (above). |
+| B6 placeholder sound, B7 Threat 1–5 | **Kept.** Threat's numbers will be re-tuned for 3D. |
+| § Enemy roles, § Elite affixes | **To be re-mapped.** The roles are a starting list; the ranges in px and the telegraphs drawn on the ground are 2D-specific. |
+| § Gap analysis, § Prioritised change list, § Build order | **History.** They describe the 2D battle. |
+| § Engineering notes | **Kept.** |
+
+
+---
+
+_Everything below is **Revision 1** (TAKOAI-109/110), written for the 2D
+top-down battle. Read it with § What carries over from Revision 1 above;
+parts marked superseded are kept as history._
 
 ## Target feel
 
@@ -26,7 +130,8 @@ story on. Six pillars:
 6. **Story in combat:** story bosses, enemy families per region, story beats
    that unlock enemies, skills and ship parts.
 
-**What stays:** dodging slow, readable shots (the bullet-hell core),
+_Superseded 2026-12-27 (TAKOAI-149) by § 3D space-flight battle; kept as
+history._ **What stays:** dodging slow, readable shots (the bullet-hell core),
 click-to-move, a slow battleship that leans on abilities (DESIGN.md
 § Player), void fissures as the place enemies come from, and battle logic
 in the deterministic `sim` crate so multiplayer stays possible.
@@ -112,6 +217,8 @@ recommendations to start building and can override any of them after
 playtests. The options that were weighed are in the PR #58 history of
 design/OPEN_QUESTIONS.md._
 
+- _B1 partly and B2 fully superseded 2026-12-27 by § 3D space-flight
+  battle (TAKOAI-149)._
 - **B1. Bullet-hell vs. ARPG balance → hybrid.** Chaff dies in one hit and
   is there to be mowed down; the danger comes from readable shots and
   telegraphs on ranged enemies, elites and bosses. (Not: bullet-hell first
@@ -179,7 +286,8 @@ later batches or reopen a provisional decision.
 ## Enemy roles
 
 _For TAKOAI-5 (first enemies and mission level design) to adopt or change.
-Numbers are starting points._
+Numbers are starting points. 2D-specific (px ranges, ground lines): to be
+re-mapped for 3D, see § What carries over from Revision 1._
 
 | Role | Enemy | Behaviour | Telegraph | Answer |
 |---|---|---|---|---|
