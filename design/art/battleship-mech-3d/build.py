@@ -18,6 +18,9 @@ def material(name, value, emission=False):
     return m
 primary = material('primary', .52); secondary = material('secondary', .12)
 accent = material('accent', .28); glow = material('glow', .9, True)
+exhaust = material('exhaust', .5, True)
+exhaust.node_tree.nodes.get('Principled BSDF').inputs['Emission Color'].default_value = (.03, .48, 1.0, 1)
+exhaust.node_tree.nodes.get('Principled BSDF').inputs['Emission Strength'].default_value = 2.0
 
 # An armature with rigidly weighted components keeps every part editable.
 armdata = bpy.data.armatures.new('MechRig'); rig = bpy.data.objects.new('MechRig', armdata)
@@ -71,8 +74,12 @@ for s in (-1,1):
     m=ear.modifiers.new('Rig','ARMATURE'); m.object=rig; meshes.append(ear)
     ear.parent=rig
     part('Back pack '+lab,(s*.53,.49,2.02),(.52,.48,.72),accent,bevel=.13)
-    # Rear-facing thruster cores remain visible to the chase camera.
-    part('Rear thruster '+lab,(s*.53,.755,2.02),(.30,.075,.40),glow,bevel=.05)
+    # Dark nozzle lip and a tapered, rearward exhaust volume give direction.
+    part('Nozzle '+lab,(s*.53,.79,2.02),(.42,.18,.48),secondary,bevel=.07)
+    bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=.22, radius2=.055, depth=.72, location=(s*.53,1.23,2.02), rotation=(-math.pi/2,0,0))
+    plume=bpy.context.object; plume.name='Exhaust '+lab; plume.data.materials.append(exhaust)
+    vg=plume.vertex_groups.new(name='body'); vg.add(list(range(len(plume.data.vertices))),1,'REPLACE')
+    mod=plume.modifiers.new('Rig','ARMATURE'); mod.object=rig; plume.parent=rig; meshes.append(plume)
     part('Hip '+lab,(s*.55,0,.93),(.58,.75,.47),secondary,group='leg.'+lab,bevel=.13)
     part('Shin '+lab,(s*.55,-.02,.55),(.64,.77,.66),primary,group='leg.'+lab,bevel=.14)
     part('Knee '+lab,(s*.55,-.43,.68),(.53,.16,.27),accent,group='leg.'+lab,bevel=.07)
@@ -126,7 +133,13 @@ walk=rig.animation_data.action; walk.name='walk'; rig.animation_data.action=None
 track=rig.animation_data.nla_tracks.new(); track.name='walk'; track.strips.new('walk',1,walk)
 # Battle actions are separate exploratory poses, with readable anticipation and recovery.
 def battle_clip(name, keys):
-    for f,l,r,z,lean,ll,lr in keys: pose(f,l,r,z,lean,ll,lr)
+    for f,l,r,z,lean,ll,lr in keys:
+        pose(f,l,r,z,lean,ll,lr)
+        # Exaggerated upper-body action reads from the chase view.
+        if name in ('fire', 'hit'):
+            amount = (1 if f == 4 else 0)
+            for side, angle in ([('arm.L', -65), ('arm.R', -65)] if name == 'fire' else [('arm.L', 55), ('arm.R', -55)]):
+                pb = rig.pose.bones[side]; pb.rotation_euler.x = math.radians(angle * amount); pb.keyframe_insert(data_path='rotation_euler', frame=f)
     action=rig.animation_data.action; action.name=name; rig.animation_data.action=None
     track=rig.animation_data.nla_tracks.new(); track.name=name; track.strips.new(name,1,action)
 battle_clip('fly', [(1,8,-8,0,0,0,0),(13,12,-12,.04,2,0,0),(25,8,-8,0,0,0,0)])
