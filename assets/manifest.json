@@ -6,7 +6,7 @@
       "id": "core",
       "version": "0.2.0",
       "gameplay_affecting": false,
-      "content_hash": "2cfbe014634e3cc378763643922e1a3af1163650c0a9ef5473984a513592111d",
+      "content_hash": "f46eef033ec33602fc95dae0aa8d84debfe16461393a1b4da8f6a54b3507d1ec",
       "assets": [
         {
           "id": "core.audio.music.battle",
@@ -483,6 +483,24 @@
           "processed": "packs/core/processed/battle/fx/warden_tether.png",
           "compressed": "packs/core/bundles/battle/fx/warden_tether.png.zst",
           "hash": "5b241fe8514acd92e49cbdc91548a82844995ad57345840d9defbad189098e9f",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.mech",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/mech.glb",
+          "processed": "packs/core/processed/battle/model/mech.glb",
+          "compressed": "",
+          "hash": "2e293baf74789cc73ed9281e093820b2ca7b4c7bf3673afc608e0c340f61738f",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.mech_slab",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/mech_slab.glb",
+          "processed": "packs/core/processed/battle/model/mech_slab.glb",
+          "compressed": "",
+          "hash": "0968e6a3f04a554a3e52ec4402ea2f5ef40d5d802e0dc3154bad02dd6843c2f5",
           "gameplay_affecting": false
         },
         {

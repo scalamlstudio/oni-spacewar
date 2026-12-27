@@ -145,6 +145,21 @@ pub struct Battle3d(pub bool);
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DensityTier(pub Option<u8>);
 
+/// `--mech default|slab`: the local player's mech; overrides Settings ›
+/// Battle › Mech (TAKOAI-178). View only.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MechFlag(pub Option<crate::models::Mech>);
+
+/// The mech the local player launches with: the flag, else the setting.
+pub fn ship_mech(
+    flag: Option<&MechFlag>,
+    settings: Option<&settings::SettingsFile>,
+) -> crate::models::Mech {
+    flag.and_then(|f| f.0)
+        .or(settings.map(|s| s.settings.battle.mech))
+        .unwrap_or_default()
+}
+
 /// The density tier 3D missions launch at: the flag, else the setting,
 /// else `sim::space::DEFAULT_TIER`.
 pub fn density_tier(flag: Option<&DensityTier>, settings: Option<&settings::SettingsFile>) -> u8 {
@@ -711,7 +726,11 @@ fn enter_battle(
     mut commands: Commands,
     save: Res<SaveSlot>,
     kill_target: Res<KillTarget>,
-    (battle3d, tier): (Res<Battle3d>, Option<Res<DensityTier>>),
+    (battle3d, tier, mech_flag): (
+        Res<Battle3d>,
+        Option<Res<DensityTier>>,
+        Option<Res<MechFlag>>,
+    ),
     settings: Option<Res<settings::SettingsFile>>,
     mut events: ResMut<crate::fx::BattleEvents>,
     mut space_events: Option<ResMut<crate::fx::SpaceEvents>>,
@@ -724,9 +743,15 @@ fn enter_battle(
     let game = save.game.clone().unwrap_or_default();
     let mut config = mission::config_from_save(&game, kill_target.0);
     config.density_tier = density_tier(tier.as_deref(), settings.as_deref());
+    let mech = ship_mech(mech_flag.as_deref(), settings.as_deref());
+    for l in &mut config.ship_loadouts {
+        l.mech = mech;
+    }
     let three_d = battle_3d_on(&battle3d, settings.as_deref());
     let help = if three_d {
-        // The same MissionConfig; the 3D view builds its scene on its own.
+        // The same MissionConfig; the 3D view builds its scene on its own
+        // and draws each ship as its loadout's mech.
+        commands.insert_resource(mission::ship_mechs(&config));
         commands.insert_resource(SpaceWorld(mission::launch_space(&config)));
         "Click to grab the mouse    WASD fly    Space / Ctrl up / down    Shift dash    \
          Hold LMB missiles    RMB burst    Esc pause"
@@ -2372,6 +2397,7 @@ mod tests {
                 upgrade_ids: upgrades.iter().map(|s| s.to_string()).collect(),
                 gun,
                 modules,
+                mech: Default::default(),
             }],
             seed,
             density_tier: sim::space::DEFAULT_TIER,
