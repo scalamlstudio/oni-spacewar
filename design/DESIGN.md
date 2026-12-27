@@ -26,11 +26,17 @@ segment (see § Missions, § Ship Modules).
 3. **Ongoing loop:** the player builds up the carrier (modules, buildings,
    research) between missions. To play a mission, they select a battleship and
    their companions and teleport to a space segment to explore, loot, and fight
-   (2D combat) — see § Missions. The carrier periodically docks at the hub to
+   (3D space-flight combat, see § Battle Direction; the demo built so far is
+   still 2D) — see § Missions. The carrier periodically docks at the hub to
    trade, take on faction missions, and spend earned credits. The carrier (not
    the hub) is where progression/building happens.
 
 ## Player
+
+_In missions, the 3D space-flight battle (§ Battle Direction, 2026-12-27)
+supersedes the click-to-move, auto-fire and Q/W/E/R scheme in the first
+three bullets below. They describe the 2D demo as built and are kept until
+the 3D battle replaces it._
 
 - Movement: **click-to-move**, League of Legends champion-style — during a
   mission, the player always controls their own **battleship** directly, with no
@@ -142,6 +148,11 @@ segment (see § Missions, § Ship Modules).
 
 ## Missions
 
+- **Clear goals (2026-12-27):** every mission gives the player one clear,
+  on-screen goal with visible progress. Wei: the 3D gameplay works "as long
+  as we give clearer target for a game mission". Goal types for 3D are open
+  (design/OPEN_QUESTIONS.md § 3D space-flight battle). Elimination and
+  Guardian Hunt below are the 2D demo's missions.
 - Mission structure is modeled on **Warframe**: discrete, self-contained runs with
   their own objective(s), taken on (from the hub / via factions) and then
   played out separately from the persistent carrier/hub state.
@@ -388,14 +399,41 @@ uses the accepted interaction separation, with proposed balance awaiting Wei.
 
 ## Battle Direction
 
-Accepted direction (TAKOAI-109, decided provisionally 2026-11-07 in
-TAKOAI-110): battle moves toward a Diablo / Path of Exile feel on top of the
-bullet-hell dodging — one-hit chaff with the danger in readable telegraphs,
-elites and a Fissure Guardian, ship modules that change skills, module
-drops with salvage, and Threat levels. The gap analysis, ranked change
-list, decisions (B1–B7) and build order are in design/BATTLE.md. The
-sections above still describe the battle as built; each is updated as its
-step lands.
+**3D space flight is the core battle** (Wei, 2026-12-26/27, after
+playtesting `crates/proto_flight`, TAKOAI-146/147/148; recorded in
+TAKOAI-149). It replaces the 2D top-down battle. Full direction:
+design/BATTLE.md § 3D space-flight battle.
+
+- **Flight and weapons:** Archwing / Ace Combat-style free flight. WASD
+  and mouse look, Space/Ctrl up/down, Shift dash. Left mouse fires homing
+  missile batches (24 per batch, 2 batches/s) that splash on impact; right
+  mouse fires a multi-ring radial burst.
+- **Build over dodging:** most enemies are trash that a semi-decent build
+  clears, and trash and shooters die in one hit. The player focuses on one
+  or two important targets at most. Elites and priority targets have health
+  bars, on their off-screen pointers too.
+- **Readability:** enemies come mostly from one direction (the void
+  fissure), priority targets have distinct symbols, and off-screen pointers
+  are sized by distance (only the nearest N for trash).
+- **Clear mission goals:** every mission shows one clear goal and its
+  progress (§ Missions).
+- **Density ramps with progression:** the early game has far fewer enemies.
+  The prototype's 300–500 is mid- to late-game density.
+- **Galaxy:** our own procedurally generated star systems with a realistic,
+  real-world-like star distribution. Each mission generates its skybox from
+  the player's position, and stars carry data so the player can travel to
+  them later (§ World / Levels, TAKOAI-150).
+- **Art:** everything that moves gets a 3D model (cute cats, a bizarre
+  "Made in Abyss"-mood void, SD grayscale mechs).
+
+_Revision 1 (TAKOAI-109, accepted 2026-11-07 in TAKOAI-110)_ moved the 2D
+battle toward a Diablo / Path of Exile feel: one-hit chaff, danger in
+readable telegraphs, elites and a Fissure Guardian, components that change
+skills, drops with salvage, and Threat levels. Its build-crafting, loot,
+fissure and Threat ideas carry over; its dodging, click-to-move and
+slow-battleship parts are superseded (BATTLE.md § What carries over from
+Revision 1). § Player, § Missions and § Enemies / Opposition still describe
+the 2D battle as built, and each is updated as the 3D battle lands.
 
 ## World / Levels
 
@@ -405,7 +443,13 @@ step lands.
 - **Hub:** dev-managed MMO social/trade space; not player-buildable.
 - **Space / missions:** discrete, self-contained mission instances (see
   § Missions), reached by teleporting a selected battleship + crew there. This
-  is where exploration, looting, and 2D ship combat happen.
+  is where exploration, looting, and 3D space-flight combat happen
+  (§ Battle Direction).
+- **Galaxy:** missions sit in our own procedurally generated galaxy, whose
+  star distribution is realistic (like the real Milky Way's), not uniform or
+  normal. Each mission's skybox is generated from the player's position in
+  it. Stars carry data (type, position and so on) so the player can travel
+  to them later. Engineering: TAKOAI-150.
 
 ## Economy
 

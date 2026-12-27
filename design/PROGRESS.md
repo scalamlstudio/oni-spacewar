@@ -2,6 +2,29 @@
 
 _Running log of what's decided and what's built. Newest entries on top._
 
+## 2026-12-27 — 3D space flight becomes the core battle (TAKOAI-149)
+
+- After playtesting `crates/proto_flight` rounds 1–3 (TAKOAI-146/147/148),
+  Wei said "the gameplay is good": 3D space flight (Archwing / Ace Combat
+  style) replaces the 2D top-down battle. Controls as in the prototype:
+  WASD + mouse look, Space/Ctrl up/down, Shift dash, left = homing missile
+  batches (24 × 2/s) with splash, right = multi-ring radial burst.
+- The build matters more than dodging: most enemies are one-hit trash that
+  a decent build clears, and the player focuses on one or two priority
+  targets at most. Elites and priority targets have health bars, on their
+  pointers too. Readability: enemies mostly from the fissure's direction,
+  distinct symbols for priority targets, pointers sized by distance.
+- Missions need clear goals, and enemy density ramps from far fewer in the
+  early game to the prototype's 300–500 at mid to late game.
+- Galaxy: our own procedurally generated galaxy with a realistic star
+  distribution, a skybox generated per mission from the player's position,
+  and stars that carry data for travel later (TAKOAI-150). Everything that
+  moves gets a 3D model.
+- Recorded in BATTLE.md § 3D space-flight battle (Revision 1 kept with its
+  2D parts marked superseded) and DESIGN.md § Battle Direction. Four new
+  open questions: mission goal types, the early-game density curve, how
+  components map onto missiles and burst, and enemy roles in 3D.
+
 ## 2026-12-06 — Art problems are fixed by Art, never by engineering (TAKOAI-132)
 
 - Wei's rule after three cases where an art fault was handed to
