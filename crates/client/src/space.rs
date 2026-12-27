@@ -336,6 +336,8 @@ pub struct ViewOptions {
     /// [`CLIP_TOUR`] at [`CLIP_TOUR_SPEED`], each held [`CLIP_TOUR_HOLD`],
     /// whatever its sim state; a label names the clip. View only.
     pub clip_tour: bool,
+    /// `--fps`: an on-screen frame-rate counter (real-time captures).
+    pub fps: bool,
 }
 
 /// `--clip-tour`'s clips, in order.
@@ -361,6 +363,7 @@ impl Default for ViewOptions {
             frame_all: false,
             clean: false,
             clip_tour: false,
+            fps: false,
         }
     }
 }
@@ -397,6 +400,7 @@ impl Plugin for SpaceViewPlugin {
                     animate_billboards,
                     hud,
                     hit_spheres,
+                    fps_counter,
                 )
                     .chain()
                     .after(update_aim)
@@ -435,6 +439,12 @@ pub const MAX_BILLBOARDS: usize = 96;
 /// Burst ring: how long it takes to reach `BURST_RADIUS` (s).
 pub const BURST_RING_SECS: f32 = 0.45;
 
+/// Placeholder ship: nose marker radius, dorsal fin length (along the
+/// cone's axis) and height, and how far above the axis the fin's centre is.
+const SHIP_NOSE_R: f32 = 0.35;
+const SHIP_FIN: (f32, f32) = (1.8, 1.4);
+const SHIP_FIN_Z: f32 = 1.2;
+
 /// Player tints for the grayscale mech's `primary` material (§ 6) and the
 /// placeholder cone.
 const TINTS: [LinearRgba; 4] = [
@@ -448,6 +458,13 @@ const TINTS: [LinearRgba; 4] = [
 struct Kit {
     ship_mats: Vec<Handle<StandardMaterial>>,
     down_mat: Handle<StandardMaterial>,
+    /// Placeholder ship's front marker (a glowing white nose tip) and dorsal
+    /// fin (plain neutral grey, no glow: facing and "up" read, and the
+    /// scene's light colour shows on a neutral surface).
+    nose_mesh: Handle<Mesh>,
+    nose_mat: Handle<StandardMaterial>,
+    fin_mesh: Handle<Mesh>,
+    fin_mat: Handle<StandardMaterial>,
     boom_mesh: Handle<Mesh>,
     splash_mat: Handle<StandardMaterial>,
     boom_mat: Handle<StandardMaterial>,
@@ -479,6 +496,17 @@ struct ShipView(usize);
 /// `--clip-tour`'s clip label (kept by `--clean`).
 #[derive(Component)]
 struct TourLabel;
+
+/// `--fps`: the frame-rate counter's text and its current window.
+#[derive(Component, Default)]
+struct FpsLabel {
+    frames: u32,
+    secs: f32,
+    worst: f32,
+}
+
+/// How often the `--fps` counter refreshes (s).
+const FPS_WINDOW: f32 = 0.5;
 
 /// A shipped ship model's tintable parts (its `primary` material's mesh
 /// entities), found once the glTF scene has spawned.
@@ -551,6 +579,13 @@ fn make_kit(
         ship_mats: TINTS.iter().map(|&c| emissive(&mut mats, c, 1.5)).collect(),
         down_mat: mats.add(StandardMaterial {
             base_color: Color::srgb(0.25, 0.25, 0.28),
+            ..default()
+        }),
+        nose_mesh: meshes.add(Sphere::new(SHIP_NOSE_R).mesh().ico(1).unwrap()),
+        nose_mat: emissive(&mut mats, LinearRgba::WHITE, 4.0),
+        fin_mesh: meshes.add(Cuboid::new(0.12, SHIP_FIN.0, SHIP_FIN.1)),
+        fin_mat: mats.add(StandardMaterial {
+            base_color: Color::from(LinearRgba::rgb(0.5, 0.5, 0.5)),
             ..default()
         }),
         boom_mesh: meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap()),
@@ -666,6 +701,24 @@ fn build_scene(
             gc.enabled = false;
         }
     }
+    if view.fps {
+        commands.spawn((
+            SpaceScene,
+            FpsLabel::default(),
+            Text::new("FPS --"),
+            TextFont {
+                font_size: FontSize::Px(24.0),
+                ..default()
+            },
+            TextColor(Color::srgb(1.0, 1.0, 0.3)),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(16.0),
+                top: Val::Px(12.0),
+                ..default()
+            },
+        ));
+    }
     if view.clip_tour {
         commands.spawn((
             SpaceScene,
@@ -725,6 +778,21 @@ fn build_scene(
                 e.insert(MeshMaterial3d(
                     kit.ship_mats[i % kit.ship_mats.len()].clone(),
                 ));
+                // In the cone's frame: +Y is its tip (the sim's forward
+                // after `facing`), +Z its top (the ship's up).
+                let tip = models::placeholder(models::ids::SHIP).nose();
+                e.with_children(|c| {
+                    c.spawn((
+                        Mesh3d(kit.nose_mesh.clone()),
+                        MeshMaterial3d(kit.nose_mat.clone()),
+                        Transform::from_translation(tip),
+                    ));
+                    c.spawn((
+                        Mesh3d(kit.fin_mesh.clone()),
+                        MeshMaterial3d(kit.fin_mat.clone()),
+                        Transform::from_xyz(0.0, -0.2 * tip.y, SHIP_FIN_Z),
+                    ));
+                });
             }
             Look::Model { clips, .. } => {
                 if let Some(clips) = clips {
@@ -928,6 +996,26 @@ pub fn clip_tour_at(secs: f32, len: impl Fn(ShipClip) -> Option<f32>) -> Option<
     CLIP_TOUR.last().copied()
 }
 
+/// `--fps`: average FPS, frame time and the worst frame of the last
+/// [`FPS_WINDOW`], from wall-clock frame times (view only).
+fn fps_counter(time: Res<Time<Real>>, mut q: Query<(&mut FpsLabel, &mut Text)>) {
+    let dt = time.delta_secs();
+    for (mut l, mut text) in &mut q {
+        l.frames += 1;
+        l.secs += dt;
+        l.worst = l.worst.max(dt);
+        if l.secs >= FPS_WINDOW {
+            let ms = 1000.0 * l.secs / l.frames as f32;
+            text.0 = format!(
+                "FPS {:.0}  {ms:.1} ms  worst {:.1} ms",
+                1000.0 / ms,
+                1000.0 * l.worst
+            );
+            *l = FpsLabel::default();
+        }
+    }
+}
+
 /// `--clean`: hides everything but ships, fissures, dust and the sky (and
 /// the `--clip-tour` label).
 #[allow(clippy::type_complexity)]
@@ -935,7 +1023,15 @@ fn clean_view(
     pool: Res<Pool>,
     mut q: Query<&mut Visibility>,
     fx: Query<Entity, Or<(With<Fx>, With<Billboard>)>>,
-    ui: Query<Entity, (With<Node>, Without<ChildOf>, Without<TourLabel>)>,
+    ui: Query<
+        Entity,
+        (
+            With<Node>,
+            Without<ChildOf>,
+            Without<TourLabel>,
+            Without<FpsLabel>,
+        ),
+    >,
 ) {
     let hide: Vec<Entity> = fx
         .iter()

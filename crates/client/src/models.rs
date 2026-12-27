@@ -21,7 +21,9 @@ use crate::art::ContentImages;
 
 /// Every model ID the 3D battle asks for.
 pub mod ids {
-    /// The battleship (Art's `design/art/battleship-mech-3d/mech.glb`).
+    /// The battleship. No model ships under it: the TAKOAI-142 mech was
+    /// rejected (TAKOAI-171), so it is the placeholder cone with a nose
+    /// marker until Art's SD redesign is imported here.
     pub const SHIP: &str = "core.battle.model.mech";
     pub const SWARMER: &str = "core.battle.model.swarmer";
     pub const SPITTER: &str = "core.battle.model.spitter";
@@ -158,6 +160,16 @@ impl Placeholder {
         }
     }
 
+    /// The tip of a cone (or capsule) in its own frame (+Y); the centre for
+    /// round shapes. The placeholder ship puts its nose marker here.
+    pub fn nose(&self) -> Vec3 {
+        match self.shape {
+            Shape::Cone { height, .. } => Vec3::Y * height * 0.5,
+            Shape::Capsule { radius, length } => Vec3::Y * (length * 0.5 + radius),
+            _ => Vec3::ZERO,
+        }
+    }
+
     /// Rotation that points the primitive's long axis (+Y) along -Z, the
     /// sim's forward; round shapes don't care.
     pub fn facing(&self) -> Quat {
@@ -265,9 +277,6 @@ pub fn clip_index(glb: &[u8], name: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use content::ContentManifest;
-
-    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
 
     #[test]
     fn every_model_id_is_stable_and_has_a_placeholder() {
@@ -275,26 +284,6 @@ mod tests {
             assert!(id.starts_with("core.battle.model."), "{id}");
             assert_ne!(placeholder(id).shape, Shape::Sphere(1.0), "{id}");
         }
-    }
-
-    /// The mech ships as Art's file, byte for byte, with every ship clip.
-    #[test]
-    fn the_mech_ships_as_is() {
-        let manifest = ContentManifest::load(format!("{ROOT}/manifest.json")).unwrap();
-        let asset = manifest.asset(ids::SHIP).unwrap();
-        assert_eq!(asset.kind, "model/gltf-binary");
-        let shipped = std::fs::read(manifest.processed_path(ROOT, ids::SHIP).unwrap()).unwrap();
-        let art = std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../design/art/battleship-mech-3d/mech.glb"
-        ))
-        .unwrap();
-        assert!(shipped == art, "mech.glb differs from design/art");
-        assert_eq!(content::sha256_hex(&shipped), asset.hash);
-        for name in CLIP_NAMES {
-            assert!(clip_index(&shipped, name).is_some(), "no `{name}` clip");
-        }
-        assert!(clip_index(&shipped, IDLE_CLIP).is_some());
     }
 
     #[test]
@@ -310,11 +299,20 @@ mod tests {
             let look = models.look(id, &mut art, None, &mut meshes, &mut mats, &mut graphs);
             assert!(matches!(look, Look::Primitive { .. }), "{id}");
         }
-        // Without an asset server even the mech is a primitive; with one,
-        // only the shipped IDs are models.
+        // No battle model ships at the moment (the rejected mech was taken
+        // out, TAKOAI-171), so every ID is its placeholder.
         for id in ids::ALL {
-            assert_eq!(art.model(id).is_some(), id == ids::SHIP, "{id}");
+            assert!(art.model(id).is_none(), "{id}");
         }
+    }
+
+    /// The placeholder ship's nose marker sits on its tip, which `facing`
+    /// turns to the sim's forward (-Z).
+    #[test]
+    fn placeholder_ship_nose_points_forward() {
+        let p = placeholder(ids::SHIP);
+        let nose = p.facing() * p.nose();
+        assert!(nose.normalize().distance(Vec3::NEG_Z) < 1e-6, "{nose}");
     }
 
     #[test]
