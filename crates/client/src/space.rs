@@ -315,6 +315,10 @@ pub struct SpaceViewPlugin {
     /// `--shots DIR` (SyncTest / p2p only): save frames for a capture, then
     /// quit.
     pub shots: Option<std::path::PathBuf>,
+    /// `--offscreen` (with `--shots`): the camera renders into an image of
+    /// this size instead of a window (no winit, no window, works with the
+    /// screen locked; TAKOAI-177), and `--shots` reads that image.
+    pub offscreen: Option<UVec2>,
     /// Capture and debug knobs (SyncTest / p2p flags; defaults elsewhere).
     pub view: ViewOptions,
 }
@@ -388,6 +392,14 @@ impl Default for ViewOptions {
 #[derive(Resource, Clone)]
 struct Shots(std::path::PathBuf);
 
+/// `--offscreen`: the image the battle camera renders into.
+#[derive(Resource, Clone)]
+pub struct OffscreenTarget(pub Handle<Image>);
+
+/// Updates [`capture`] keeps running after its last screenshot, so the
+/// GPU readbacks still in flight are saved before the app quits.
+const CAPTURE_DRAIN_UPDATES: u32 = 30;
+
 impl Plugin for SpaceViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SpaceEvents>()
@@ -436,6 +448,16 @@ impl Plugin for SpaceViewPlugin {
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
                     .run_if(resource_exists::<SpaceWorld>),
             );
+        }
+        if let Some(size) = self.offscreen {
+            let image = Image::new_target_texture(
+                size.x,
+                size.y,
+                bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+                None,
+            );
+            let handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+            app.insert_resource(OffscreenTarget(handle));
         }
         if let Some(dir) = &self.shots {
             app.insert_resource(Shots(dir.clone()))
@@ -695,7 +717,11 @@ fn build_scene(
     mut cams2d: Query<&mut Camera, With<Camera2d>>,
     mut events: ResMut<SpaceEvents>,
     mut stores: ModelStores,
-    (view, mechs): (Res<ViewOptions>, Option<Res<ShipMechs>>),
+    (view, mechs, offscreen): (
+        Res<ViewOptions>,
+        Option<Res<ShipMechs>>,
+        Option<Res<OffscreenTarget>>,
+    ),
 ) {
     let mechs = mechs.map(|m| m.clone()).unwrap_or_default();
     if pool.built {
@@ -761,7 +787,7 @@ fn build_scene(
             },
         ));
     }
-    commands.spawn((
+    let cam = commands.spawn((
         SpaceScene,
         MainCam,
         Camera3d::default(),
@@ -783,6 +809,15 @@ fn build_scene(
         }),
         Transform::from_xyz(0.0, 7.0, 28.0),
     ));
+    if let Some(target) = &offscreen {
+        let id = cam.id();
+        commands.entity(id).insert((
+            bevy::camera::RenderTarget::Image(target.0.clone().into()),
+            // Bevy picks the shadow LOD origin from the camera that
+            // renders to the window; offscreen there is none.
+            bevy::camera::ShadowLodOrigin,
+        ));
+    }
     commands.spawn((
         SpaceScene,
         DirectionalLight {
@@ -1868,14 +1903,18 @@ fn hit_spheres(view: Res<ViewOptions>, world: Res<SpaceWorld>, mut gizmos: Gizmo
 /// `--shots DIR` (SyncTest / p2p): from `--shots-from` (default sim
 /// second 5), one screenshot every `--shots-every` frames (default 4: 15
 /// fps) for `--shots-secs` (default 10 s), then quit (SyncTest pins the
-/// clock to one 60 Hz tick per update for it).
+/// clock to one 60 Hz tick per update for it). With `--offscreen` the
+/// frames come from [`OffscreenTarget`] instead of the window.
+#[allow(clippy::too_many_arguments)]
 fn capture(
     mut commands: Commands,
     shots: Res<Shots>,
     view: Res<ViewOptions>,
     world: Res<SpaceWorld>,
+    offscreen: Option<Res<OffscreenTarget>>,
     mut taken: Local<u32>,
     mut last: Local<u32>,
+    mut drain: Local<u32>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let every = view.shots_every.max(1);
@@ -1885,14 +1924,19 @@ fn capture(
         return;
     }
     if *taken >= count {
-        exit.write(AppExit::Success);
+        *drain += 1;
+        if *drain >= CAPTURE_DRAIN_UPDATES {
+            exit.write(AppExit::Success);
+        }
         return;
     }
     *last = world.frame;
     let path = shots.0.join(format!("frame_{:04}.png", *taken));
-    commands
-        .spawn(Screenshot::primary_window())
-        .observe(save_to_disk(path));
+    let shot = match &offscreen {
+        Some(target) => Screenshot::image(target.0.clone()),
+        None => Screenshot::primary_window(),
+    };
+    commands.spawn(shot).observe(save_to_disk(path));
     *taken += 1;
 }
 

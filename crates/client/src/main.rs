@@ -49,7 +49,7 @@ use bevy::ecs::system::NonSendMarker;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::{PresentMode, PrimaryWindow, WindowLevel, WindowResolution};
+use bevy::window::{PresentMode, PrimaryWindow, WindowResolution};
 use bevy::winit::{WinitSettings, WINIT_WINDOWS};
 use bevy_ggrs::prelude::*;
 use content::ContentManifest;
@@ -67,6 +67,14 @@ use stats::{RunLimit, Stats, StatsPlugin};
 /// Default window size in px. The sim's `INITIAL_VIEW_HALF_*` is this at
 /// `render::BATTLE_ZOOM` (checked by a test).
 pub const DEFAULT_WINDOW: UVec2 = UVec2::new(1000, 580);
+
+/// `--offscreen` frame size (720p: even sides for H.264, 16:9 for video).
+pub const OFFSCREEN_SIZE: UVec2 = UVec2::new(1280, 720);
+
+/// SyncTest stall watchdog (TAKOAI-177): updates in a row without a new sim
+/// frame before the run fails. Every SyncTest update advances one frame
+/// unless GGRS returned an error, which bevy_ggrs only logs.
+pub const SYNCTEST_STALL_UPDATES: u32 = 600;
 
 /// Bevy's asset server reads the same `assets/` directory as
 /// [`art::ContentImages`] (the working directory's), not the crate's, so a
@@ -97,13 +105,16 @@ usage:
                                     `--ice none` = host candidates only, LAN)
                    TURN auth from env: ONI_ICE_USERNAME, ONI_ICE_CREDENTIAL
   oni-spacewar synctest|p2p --battle 3d [--tier 1-5 | --enemies 300] [--no-goal] [--fleet]
-                [--shots DIR [--shots-from S] [--shots-every N] [--shots-secs S]] [--autopilot [--reckless]] [--chase M]
+                [--shots DIR [--offscreen] [--shots-from S] [--shots-every N] [--shots-secs S]]
+                [--autopilot [--reckless]] [--chase M]
                 [--hit-spheres] [--cam-yaw DEG] [--frame-all] [--clean] [--clip-tour] [--fps]
                 the 3D mission under rollback at density tier N (default 4,
                 scaled for --players) or a fixed count with no ramp;
                 --no-goal: no priority targets, ends only when all ships are
                 down; --shots saves 10 s of frames from sim second S (default
-                5); --autopilot: local ships fly the autoplay pilot (implies
+                5); --offscreen (SyncTest): render the frames into an
+                1280x720 image, no window, no focus, works with the screen
+                locked (ci/capture-3d.sh makes the MP4); --autopilot: local ships fly the autoplay pilot (implies
                 --bot); --reckless: the first one presses in, never bursts and
                 goes down (clip captures); --chase M: chase camera M metres
                 back (default 28, view only; negative: in front, looking back
@@ -159,6 +170,9 @@ struct Args {
     /// `--clip`: extra battle frames for a short clip (`flow::Autoplay::clip`).
     clip: bool,
     shots: Option<std::path::PathBuf>,
+    /// `--offscreen` (3D SyncTest with `--shots`): no window; the camera
+    /// renders into an image (`space::OffscreenTarget`).
+    offscreen: bool,
     /// `--kill-target N`; `None` = 10 under `--autoplay`, else the seed's.
     kill_target: Option<u32>,
     /// `--mission`: the autoplay's pick at the Berth, or the synctest / p2p
@@ -237,6 +251,7 @@ fn parse_args() -> Args {
         abandon: false,
         clip: false,
         shots: None,
+        offscreen: false,
         kill_target: None,
         mission: sim::MissionKind::Elimination,
         battle3d: false,
@@ -319,6 +334,7 @@ fn parse_args() -> Args {
             "--clip" => a.clip = true,
             "--passive-last" => a.passive_last = true,
             "--shots" => a.shots = Some(val(&flag, it)),
+            "--offscreen" => a.offscreen = true,
             "--kill-target" => a.kill_target = Some(val(&flag, it)),
             "--mission" => {
                 a.mission = match val::<String>(&flag, it).as_str() {
@@ -351,6 +367,9 @@ fn parse_args() -> Args {
     }
     if a.tier.is_some() && a.enemies.is_some() {
         usage_exit("--tier and --enemies don't mix\n");
+    }
+    if a.offscreen && !(a.mode == "synctest" && a.battle3d && a.shots.is_some() && !a.headless) {
+        usage_exit("--offscreen needs synctest --battle 3d --shots DIR (and no --headless)\n");
     }
     if a.room.is_empty() {
         a.room = format!("ws://127.0.0.1:3536/oni?next={}", a.players);
@@ -396,6 +415,52 @@ fn main() {
                 16_666_667,
             )));
         }
+    } else if args.offscreen {
+        // `--offscreen` (TAKOAI-177): no winit, so no window, no app
+        // activation and no focus change; works with the screen locked.
+        // The primary `Window` entity still exists (unbacked, never shown)
+        // so the HUD systems read their size from it; the battle camera
+        // renders into `space::OffscreenTarget` instead. One update per
+        // 60th of a second keeps the warm-up (pipeline compiles) in step
+        // with sim time, and the clock is pinned to one tick per update.
+        app.add_plugins(
+            DefaultPlugins
+                .set(asset_plugin())
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Oni Spacewar — offscreen".into(),
+                        resolution: WindowResolution::new(OFFSCREEN_SIZE.x, OFFSCREEN_SIZE.y)
+                            .with_scale_factor_override(1.0),
+                        ..default()
+                    }),
+                    exit_condition: bevy::window::ExitCondition::DontExit,
+                    close_when_requested: false,
+                    ..default()
+                })
+                // Silent: a capture must not play sound on Wei's laptop.
+                .set(bevy::audio::AudioPlugin {
+                    global_volume: bevy::audio::GlobalVolume::new(bevy::audio::Volume::SILENT),
+                    ..default()
+                })
+                .disable::<bevy::winit::WinitPlugin>(),
+        )
+        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+            1.0 / 60.0,
+        )))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_nanos(
+            16_666_667,
+        )))
+        .add_plugins((
+            space::SpaceViewPlugin {
+                shots: args.shots.clone(),
+                offscreen: Some(OFFSCREEN_SIZE),
+                view: args.view,
+            },
+            pacing::PacingPlugin,
+        ));
+        if let Some(dir) = &args.shots {
+            std::fs::create_dir_all(dir).expect("create --shots dir");
+        }
     } else {
         app.add_plugins(DefaultPlugins.set(asset_plugin()).set(WindowPlugin {
             primary_window: Some(Window {
@@ -407,14 +472,8 @@ fn main() {
                     PresentMode::AutoNoVsync
                 },
                 desired_maximum_frame_latency: args.frame_latency.and_then(std::num::NonZero::new),
-                // macOS presents no frames for a fully covered window, so
-                // autoplay and `--shots` screenshots would be black: keep
-                // it on top.
-                window_level: if args.autoplay || args.shots.is_some() {
-                    WindowLevel::AlwaysOnTop
-                } else {
-                    WindowLevel::Normal
-                },
+                // Never always-on-top (Wei's rule, TAKOAI-177): it covered
+                // Wei's work. Captures go through `--offscreen` instead.
                 ..default()
             }),
             ..default()
@@ -430,12 +489,14 @@ fn main() {
                 audio::BattleAudioPlugin,
                 space::SpaceViewPlugin {
                     shots: None,
+                    offscreen: None,
                     view: default(),
                 },
             ));
         } else if args.battle3d {
             app.add_plugins(space::SpaceViewPlugin {
                 shots: args.shots.clone(),
+                offscreen: None,
                 view: args.view,
             });
             // `--fps`: raise the window once (not always-on-top), since
@@ -557,6 +618,11 @@ fn main() {
     app.insert_resource(RunLimit {
         frames,
         warmup_frames: 180,
+        stall_updates: if args.mode == "synctest" {
+            SYNCTEST_STALL_UPDATES
+        } else {
+            0
+        },
     })
     .insert_resource(InjectDesync(args.inject_desync))
     .insert_resource(KeyboardPlayer(!args.bot && !args.headless))

@@ -21,7 +21,15 @@
 #   NEG_MINUTES=1     negative-control length (it fails at frame ~132)
 #   ENEMIES_3D=500    3D SyncTest enemy count
 #   TIERS_3D="1 5"    3D density tiers to SyncTest as well (empty = none)
+#   RUN_TIMEOUT=60    hard wall-clock limit per run in seconds (TAKOAI-177;
+#                     a 2-min 3D run takes ~10 s in release). A run that
+#                     hits it fails with "timed out". The client also fails
+#                     by itself after 600 updates without a new sim frame
+#                     ("SYNCTEST STALLED").
 set -uo pipefail
+source "$(dirname "$0")/timeout.sh"
+stay_awake "$@"  # the Mac must not idle-sleep mid-run (ci/timeout.sh)
+RUN_TIMEOUT=${RUN_TIMEOUT:-60}
 
 BIN=${BIN:-target/release/oni-spacewar}
 BATTLES=${BATTLES:-2d 3d}
@@ -42,7 +50,7 @@ run_sync() {
   local label=$1
   shift
   echo "== SyncTest${label}: ${MINUTES} sim-min, 4 players =="
-  "$BIN" synctest --headless --minutes "$MINUTES" --players 4 "$@" | tee "$LOGS/synctest${label// /_}.log"
+  with_timeout "$RUN_TIMEOUT" "$BIN" synctest --headless --minutes "$MINUTES" --players 4 "$@" | tee "$LOGS/synctest${label// /_}.log"
   local code=${PIPESTATUS[0]}
   local m f
   m=$(mismatches "$LOGS/synctest${label// /_}.log")
@@ -63,7 +71,7 @@ run_gate() {
   run_sync "$label" "$@"
 
   echo "== Negative control${label}: --inject-desync must be detected =="
-  "$BIN" synctest --headless --minutes "$NEG_MINUTES" --players 2 --inject-desync "$@" | tee "$LOGS/negative${label// /_}.log"
+  with_timeout "$RUN_TIMEOUT" "$BIN" synctest --headless --minutes "$NEG_MINUTES" --players 2 --inject-desync "$@" | tee "$LOGS/negative${label// /_}.log"
   code=${PIPESTATUS[0]}
   m=$(mismatches "$LOGS/negative${label// /_}.log")
   if [[ $code -eq 0 || -z "$m" || "$m" -eq 0 ]]; then

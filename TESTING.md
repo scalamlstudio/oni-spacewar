@@ -60,10 +60,44 @@ The 2D carrier tests are ignored, not fixed or deleted: if one fails or
 flakes, leave it (TAKOAI-162 replaces them). Each carries
 `#[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); …"]`.
 
+**Timeouts and sleep (TAKOAI-177).** Every step of `ci/check.sh` has a hard
+timeout (`BUILD_TIMEOUT` 3600, `FMT_TIMEOUT` 60, `TEST_TIMEOUT` 600,
+`GATE_TIMEOUT` 300 s) and every SyncTest run in `ci/determinism-gate.sh` one
+of `RUN_TIMEOUT` 60 s; a hang fails with `::error::timed out after N s`.
+The client also fails a SyncTest by itself after 600 updates without a new
+sim frame (`SYNCTEST STALLED`). The scripts run under `caffeinate -i -s` on
+macOS: with the screen locked the Mac otherwise sleeps mid-run and an 8 s
+step takes 17 min (M5).
+
 ## Never in either run
 
 Captures, GIFs (`--shots`, `--make-gif`, proto_flight captures) and long
 soaks outside `ci/full-check.sh`. They run only when an issue asks for them.
+
+## Captures: offscreen by default
+
+`ci/capture-3d.sh OUT.mp4 [client flags]` is the default capture (TAKOAI-177).
+It renders the 3D battle into a 1280×720 offscreen image: **no window, no
+focus change, no sound, and it works with the screen locked.** One PNG per
+60 Hz sim tick (the clock is pinned, so the video is exactly 60 fps of sim
+time however slow the machine is), then ffmpeg encodes an H.264 MP4 and the
+PNGs are deleted. Build the release client first. Example (M5 roster fleet,
+TAKOAI-177; ~40 s wall, 20 s of video):
+
+    cargo build --release --locked -p oni-client
+    ci/capture-3d.sh m5.mp4 --autopilot --fleet --tier 3 --players 1 --no-goal
+
+Knobs: `FROM` (start, sim s, default 5), `SECS` (length, default 20), `CRF`
+(quality, default 20), `BIN`, `CAPTURE_TIMEOUT` (600 s). Any `synctest
+--battle 3d` view flag works (`--chase`, `--cam-yaw`, `--frame-all`,
+`--clean`, `--clip-tour`, …). Use `--no-goal` for long clips: otherwise the
+mission can end within seconds and the rest is a frozen banner. Under the
+hood it is `oni-spacewar synctest --battle 3d --offscreen --shots DIR
+--shots-every 1 …`.
+
+Windowed `--shots` (no `--offscreen`) and the 2D `--autoplay --shots` still
+exist but are no longer always-on-top, so they need an uncovered window and
+an unlocked screen; use them only when an issue asks for a window.
 A short P2P run (`PEERS=4 MINUTES=0.25 EXTRA="--battle 3d --tier 5 --no-goal"
 ci/p2p-soak.sh`, ~21 s) is the quick scale check when an issue asks for one.
 To test a battle, launch it directly (`--battle 3d`); don't play through the
@@ -75,10 +109,8 @@ issue asks for FPS, run a release build in real time, e.g.
 `oni-spacewar synctest --battle 3d --autopilot --no-goal --tier 5 --players 1
 --minutes 1.5 --check-distance 0 --fps` (`--check-distance 0`: no SyncTest
 resimulation, the cost of a local game; `--fps` puts a counter on screen),
-and read the run report's frame-time line. Record motion as a 10 s **MP4 at
-60 fps** of the game window's rectangle only (e.g. ffmpeg's `avfoundation`
-input cropped to the window, `-framerate 60`), not a GIF; GIFs are for
-still-like shots.
+and read the run report's frame-time line. For video, use the offscreen
+capture above, not a screen recording; GIFs are for still-like shots.
 
 ## Knobs
 

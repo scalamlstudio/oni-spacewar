@@ -790,8 +790,9 @@ of the full-size pixels (e.g. `empty_rows`) are unaffected.
   The acceptance loop is `--missions 2` followed by `--continue --missions 0`.
   On macOS, wrap it in `caffeinate -d`: if the display sleeps the window stops
   presenting and screenshots come out black. For the same reason (a fully
-  covered window presents nothing), autoplay opens its window always-on-top
-  and activates it once winit has created it (`bring_window_to_front`).
+  covered window presents nothing), autoplay activates its window once
+  winit has created it (`bring_window_to_front`). It is never always-on-top
+  (Wei's rule, TAKOAI-177); 3D captures use `--offscreen` instead (below).
 - **Settings** (`settings.rs`, TAKOAI-96) are per player and per machine:
   `settings.json` (own `version`, now 1; missing fields take defaults,
   newer versions are refused and the defaults used) next to the save, so
@@ -1339,6 +1340,20 @@ curve: tiers 1–5, an in-mission ramp, pack pulses and multiplayer scaling.
   from trash, and counts role wind-ups in the edge glow; the goal line
   lists goal roles only. Captures: `--shots-every N` / `--shots-secs S`
   (default 4 / 10) let `--shots` write every tick for a 60 fps MP4.
+- **Offscreen capture (TAKOAI-177).** `synctest --battle 3d --offscreen
+  --shots DIR` builds the app without `WinitPlugin` (a `ScheduleRunnerPlugin`
+  loop at 60 updates/s, the clock pinned to one tick per update, audio at
+  `Volume::SILENT`), so no window, no app activation and no focus change: it
+  works with the screen locked. The primary `Window` entity still exists,
+  unbacked, at `OFFSCREEN_SIZE` (1280×720), so the HUD systems that read the
+  window's size keep working; the battle camera gets
+  `RenderTarget::Image(space::OffscreenTarget)` (plus `ShadowLodOrigin`, since
+  no camera renders to a window) and `capture` takes `Screenshot::image` of
+  it instead of the window. `capture` runs `CAPTURE_DRAIN_UPDATES` more
+  updates after its last shot so in-flight readbacks are saved.
+  `ci/capture-3d.sh OUT.mp4 [flags]` runs it and encodes the PNGs with
+  ffmpeg (H.264, 60 fps) under `caffeinate -i -s` (see § Verifying
+  determinism for why).
 - **Readability, HUD, models (M3).** `space_hud` draws the plan § 3 layer
   from the sim's state, never writing it: markers and pointers are gizmos on
   a plane just in front of the camera (screen "height units"), so they keep
@@ -1403,8 +1418,20 @@ runs in `ci/full-check.sh` on request. The default run (`ci/check.sh`, which
 `crates/client` or the Cargo manifests/lock) runs it 3D-only for 10
 sim-seconds, plus the 3D negative control and a SyncTest at density tiers 1
 and 5 (`TIERS_3D`, `--no-goal`), on the debug binary; the 2D battle
-is frozen until M10. The CI step has a timeout because a swallowed mismatch
-would otherwise stall the headless run forever. See `TESTING.md`.
+is frozen until M10. See `TESTING.md`.
+
+Stalls (TAKOAI-177). bevy_ggrs only `warn!`s a GGRS error that is not a
+checksum mismatch; the session then stops advancing and a headless SyncTest
+(which has no other way to end) would spin forever. `stats::check_finished`
+therefore fails a SyncTest after `SYNCTEST_STALL_UPDATES` (600) updates
+without a new sim frame ("SYNCTEST STALLED"), and every step of
+`ci/check.sh` and every run in `ci/determinism-gate.sh` has a hard wall-clock
+timeout (`ci/timeout.sh`'s `with_timeout`, perl, kills the process group).
+The 17-minute stall seen in M5 was not the sim: with the screen locked and
+the display off, the Mac sleeps and runs only in short maintenance DarkWakes,
+freezing every process in between. The ci scripts hold a `caffeinate -i -s`
+power assertion for their whole run (`stay_awake`); `-i` alone does not stop
+the drop back from a DarkWake.
 
 ## Netcode
 
