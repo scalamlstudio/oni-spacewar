@@ -47,8 +47,18 @@ use crate::input::KeyboardPlayer;
 use crate::models::{self, Look, Models};
 use crate::rollback::{GameConfig, SpaceWorld};
 
-/// Camera field of view (the prototype's 70°).
-pub const FOV: f32 = 70.0 * std::f32::consts::PI / 180.0;
+/// Camera field of view (vertical; 55°, TAKOAI-174 — the prototype had 70°).
+/// Client-only: the sim's virtual eye (`CAM_BACK` / `CAM_UP`) is unchanged,
+/// and the lock-cone ring is projected from this value, so it still matches
+/// the sim's cone.
+pub const FOV: f32 = 55.0 * std::f32::consts::PI / 180.0;
+/// Battle camera bloom intensity (`Bloom::NATURAL` is 0.15; ×2, TAKOAI-174).
+pub const BLOOM_INTENSITY: f32 = 0.3;
+/// Fissure point light (lm). Local, not battlefield-wide (TAKOAI-174; was
+/// 5e9 at 1500 m, which tinted every fissure-facing surface violet).
+pub const FISSURE_LIGHT_LUMENS: f32 = 1.0e9;
+/// Fissure point light range (m).
+pub const FISSURE_LIGHT_RANGE: f32 = 300.0;
 /// Lock cone half-angle, for the ring (the sim tests cos² of the same 20°).
 const LOCK_CONE: f32 = 20.0 * std::f32::consts::PI / 180.0;
 /// Mouse look: aim steps (65 536 per turn) per pixel (prototype 0.0025 rad).
@@ -746,7 +756,10 @@ fn build_scene(
         },
         IsDefaultUiCamera,
         Hdr,
-        Bloom::NATURAL,
+        Bloom {
+            intensity: BLOOM_INTENSITY,
+            ..Bloom::NATURAL
+        },
         Projection::Perspective(PerspectiveProjection {
             fov: FOV,
             near: 0.1,
@@ -826,8 +839,8 @@ fn build_scene(
         commands.spawn((
             SpaceScene,
             PointLight {
-                intensity: 5.0e9,
-                range: 1500.0,
+                intensity: FISSURE_LIGHT_LUMENS,
+                range: FISSURE_LIGHT_RANGE,
                 color: Color::srgb(0.7, 0.4, 1.0),
                 ..default()
             },
