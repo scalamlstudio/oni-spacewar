@@ -8,6 +8,11 @@
 //! With no mode, runs the single-player first-playable flow (`flow`). The
 //! gameplay is the Elimination mission in `sim`; synctest / p2p runs give the
 //! players alternating Kite / Bulwark loadouts so both ships are exercised.
+//!
+//! `--battle 3d` runs the 3D battle's sim core (`sim::space`,
+//! design/BATTLE_3D_PLAN.md M1) instead: under synctest / p2p, or on its own
+//! as a one-player local session with a placeholder 3D view. The 2D battle
+//! is frozen (bug fixes only) and stays the default until cutover (M10).
 
 mod art;
 mod audio;
@@ -27,6 +32,7 @@ mod rollback;
 mod save;
 mod settings;
 mod sky;
+mod space;
 mod stats;
 mod tips;
 mod workshop;
@@ -49,7 +55,9 @@ use sim::{Loadout, ShipKind, SimState, MAX_PLAYERS};
 
 use input::{BotBrains, KeyboardPlayer};
 use net::{EmulatedGgrsSocket, NetEmuConfig};
-use rollback::{GameConfig, InjectDesync, RollbackPlugin, SimWorld};
+use rollback::{
+    GameConfig, InjectDesync, RollbackPlugin, SimWorld, SpaceRollbackPlugin, SpaceWorld,
+};
 use stats::{RunLimit, Stats, StatsPlugin};
 
 /// Default window size in px. The sim's `INITIAL_VIEW_HALF_*` is this at
@@ -70,8 +78,11 @@ usage:
                    [--ice URL]...   STUN/TURN servers (default: public Google STUN;
                                     `--ice none` = host candidates only, LAN)
                    TURN auth from env: ONI_ICE_USERNAME, ONI_ICE_CREDENTIAL
+  oni-spacewar --battle 3d [--enemies 300] [--bot] [--shots DIR]
+                3D battle (M1 sim core) as a local one-player session
 common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-desync]
-        [--kill-target N] [--mission elimination|guardian-hunt]";
+        [--kill-target N] [--mission elimination|guardian-hunt]
+        [--battle 2d|3d] [--enemies N]   3D: enemies the spawner holds (1-500)";
 
 #[derive(Clone, Debug)]
 struct Args {
@@ -109,6 +120,10 @@ struct Args {
     /// `--mission`: the autoplay's pick at the Berth, or the synctest / p2p
     /// mission. Elimination by default.
     mission: sim::MissionKind,
+    /// `--battle 3d`: the 3D battle (`sim::space`) instead of the 2D one.
+    battle3d: bool,
+    /// `--enemies N`: 3D enemies the spawner keeps alive.
+    enemies: u32,
 }
 
 impl Args {
@@ -158,7 +173,10 @@ fn parse_args() -> Args {
         shots: None,
         kill_target: None,
         mission: sim::MissionKind::Elimination,
+        battle3d: false,
+        enemies: sim::space::DEFAULT_ALIVE,
     };
+    let mut players_given = false;
 
     fn val<T: std::str::FromStr>(name: &str, it: &mut dyn Iterator<Item = String>) -> T {
         let raw = it
@@ -179,7 +197,18 @@ fn parse_args() -> Args {
             "--seed" => a.seed = val(&flag, it),
             "--check-distance" => a.check_distance = val(&flag, it),
             "--room" => a.room = val(&flag, it),
-            "--players" => a.players = val(&flag, it),
+            "--players" => {
+                a.players = val(&flag, it);
+                players_given = true;
+            }
+            "--enemies" => a.enemies = val(&flag, it),
+            "--battle" => {
+                a.battle3d = match val::<String>(&flag, it).as_str() {
+                    "2d" => false,
+                    "3d" => true,
+                    other => usage_exit(&format!("bad value for --battle: {other}\n")),
+                }
+            }
             "--input-delay" => a.input_delay = val(&flag, it),
             "--max-prediction" => a.max_prediction = val(&flag, it),
             "--desync-interval" => a.desync_interval = val(&flag, it),
@@ -215,6 +244,18 @@ fn parse_args() -> Args {
             "--kill-target must be 1..={}\n",
             sim::tuning::KILL_TARGET_MAX
         ));
+    }
+    if !(1..=500).contains(&a.enemies) {
+        usage_exit("--enemies must be 1..=500\n");
+    }
+    // The 3D battle has no Carrier flow yet (M2): with no mode it is a local
+    // one-player session, run as a SyncTest so it goes through rollback.
+    if a.battle3d && a.mode == "demo" {
+        a.mode = "synctest".into();
+        if !players_given {
+            a.players = 1;
+        }
+        a.check_distance = 2;
     }
     if a.room.is_empty() {
         a.room = format!("ws://127.0.0.1:3536/oni?next={}", a.players);
@@ -283,8 +324,17 @@ fn main() {
             ..default()
         }))
         // Keep simulating when the window is in the background (two windows side by side).
-        .insert_resource(WinitSettings::continuous())
-        .add_plugins((render::RenderPlugin, fx::FxPlugin, audio::BattleAudioPlugin));
+        .insert_resource(WinitSettings::continuous());
+        if args.battle3d {
+            app.add_plugins(space::SpaceViewPlugin {
+                shots: args.shots.clone(),
+            });
+            if let Some(dir) = &args.shots {
+                std::fs::create_dir_all(dir).expect("create --shots dir");
+            }
+        } else {
+            app.add_plugins((render::RenderPlugin, fx::FxPlugin, audio::BattleAudioPlugin));
+        }
         // Pacing feeds the synctest/p2p run report and needs their RunLimit.
         if args.mode != "demo" {
             app.add_plugins(pacing::PacingPlugin);
@@ -335,8 +385,20 @@ fn main() {
     }
 
     app.add_plugins(GgrsPlugin::<GameConfig>::default())
-        .insert_resource(RollbackFrameRate(60))
-        .insert_resource(SimWorld({
+        .insert_resource(RollbackFrameRate(60));
+    if args.battle3d {
+        app.insert_resource(SpaceWorld(sim::space::SpaceState::new(
+            sim::space::SpaceParams {
+                num_players: args.players,
+                seed: args.seed,
+                alive: args.enemies,
+            },
+        )))
+        .init_resource::<space::LocalAim>()
+        .add_plugins(SpaceRollbackPlugin)
+        .add_systems(ReadInputs, space::read_space_inputs);
+    } else {
+        app.insert_resource(SimWorld({
             let s = SimState::with_loadouts(args.seed, &test_loadouts(args.players))
                 .with_kind(args.mission);
             match args.kill_target() {
@@ -344,18 +406,20 @@ fn main() {
                 None => s,
             }
         }))
-        .insert_resource(RunLimit {
-            frames,
-            warmup_frames: 180,
-        })
-        .insert_resource(InjectDesync(args.inject_desync))
-        .insert_resource(KeyboardPlayer(!args.bot && !args.headless))
-        .init_resource::<NetStatus>()
-        .insert_resource(ContentStatus(content_status))
-        .init_resource::<BotBrains>()
-        .insert_resource(AppArgs(args.clone()))
-        .add_plugins((RollbackPlugin, StatsPlugin))
+        .add_plugins(RollbackPlugin)
         .add_systems(ReadInputs, input::read_local_inputs);
+    }
+    app.insert_resource(RunLimit {
+        frames,
+        warmup_frames: 180,
+    })
+    .insert_resource(InjectDesync(args.inject_desync))
+    .insert_resource(KeyboardPlayer(!args.bot && !args.headless))
+    .init_resource::<NetStatus>()
+    .insert_resource(ContentStatus(content_status))
+    .init_resource::<BotBrains>()
+    .insert_resource(AppArgs(args.clone()))
+    .add_plugins(StatsPlugin);
 
     match args.mode.as_str() {
         "synctest" => {

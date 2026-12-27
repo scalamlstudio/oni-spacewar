@@ -1930,7 +1930,7 @@ impl SimState {
     }
 }
 
-struct Fnv1a(u64);
+pub(crate) struct Fnv1a(u64);
 
 impl Default for Fnv1a {
     fn default() -> Self {
@@ -1999,6 +1999,7 @@ mod tests {
                     buttons,
                     target_x: (k * 173) % 900 - 450,
                     target_y: (k * 311) % 900 - 450,
+                    ..Default::default()
                 }
             })
             .collect()
@@ -2057,6 +2058,7 @@ mod tests {
             buttons,
             target_x: x,
             target_y: y,
+            ..Default::default()
         }
     }
 

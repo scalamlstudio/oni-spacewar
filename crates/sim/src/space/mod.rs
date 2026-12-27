@@ -1,0 +1,819 @@
+//! The 3D space battle's deterministic simulation (design/BATTLE_3D_PLAN.md,
+//! milestone M1). Lives beside the 2D [`crate::SimState`] until cutover (M10).
+//!
+//! Same rules as the rest of the crate: fixed 60 Hz ticks driven only by
+//! [`NetInput`]s, integer maths ([`fx3`], [`trig3`]), all state in plain
+//! `Vec`s inside [`SpaceState`], stable order (ships by handle, enemies by
+//! ascending ID, missiles by launch order), no `HashMap`, no float, no
+//! wall clock. Derived per-step data (the broad-phase [`grid`], inbound
+//! missile counts) lives in [`Scratch`], which is rebuilt every step and is
+//! neither cloned, hashed nor compared.
+//!
+//! Units: positions in sub-units ([`SUB_M`] per metre), velocities in
+//! sub-units per tick, timers in ticks, hit points in tenths of the
+//! prototype's HP.
+//!
+//! Step phases, in order: ships (aim, flight, dash, boundary) → enemies
+//! (steer toward the nearest ship, contact, recycle) → grid → weapons per
+//! ship in handle order (burst, then missile batch) → missiles (home, swept
+//! hit, then impacts + splash applied in (impact order, enemy index) order)
+//! → remove the dead → spawner.
+
+pub mod fx3;
+pub mod grid;
+pub mod trig3;
+
+use core::hash::{Hash, Hasher};
+
+use crate::input::{
+    NetInput, INPUT_ASCEND, INPUT_BURST, INPUT_DASH, INPUT_DESCEND, INPUT_DOWN, INPUT_FIRE,
+    INPUT_LEFT, INPUT_RIGHT, INPUT_UP,
+};
+use crate::rng::SimRng;
+use crate::state::Fnv1a;
+pub use fx3::{dm, m, mps, FxVec3, SUB_M, TICKS};
+use grid::Grid;
+
+/// Most ships in one mission.
+pub const MAX_PLAYERS: usize = crate::state::MAX_PLAYERS;
+
+// ---- tuning: the prototype's numbers (crates/proto_flight, TAKOAI-147/148),
+// in sim units. Names match the prototype's so Wei can ask for them.
+
+/// Missiles launched together in one batch while fire is held.
+pub const MISSILES_PER_BATCH: usize = 24;
+/// Ticks between batches while held (2 batches/s).
+pub const BATCH_INTERVAL: u16 = (TICKS / 2) as u16;
+/// cos²(20°) in Q16: the lock cone's half-angle is 20°.
+pub const LOCK_CONE_COS2_Q16: i64 = 57_869;
+/// Max distance of a missile target from the virtual eye.
+pub const LOCK_RANGE: i32 = m(420);
+/// Direct missile hit damage (prototype 3.0 HP). Trash dies from any hit.
+pub const MISSILE_DAMAGE: i32 = 30;
+/// Explosion radius at each impact; trash inside dies.
+pub const SPLASH_RADIUS: i32 = m(7);
+/// Splash damage to tougher enemies (prototype 1.0 HP).
+pub const SPLASH_DAMAGE: i32 = 10;
+pub const MISSILE_LAUNCH_SPEED: i32 = mps(70);
+pub const MISSILE_SPEED: i32 = mps(190);
+/// Homing blend per tick, /256 (prototype `lerp(.., 5 * dt)`).
+pub const MISSILE_TURN: i32 = fx3::rate256(50);
+pub const MISSILE_LIFE: u16 = (4 * TICKS) as u16;
+/// Added to the target's radius for a hit (prototype 1.5 m).
+pub const MISSILE_HIT_PAD: i32 = dm(15);
+/// Radial burst (right mouse).
+pub const BURST_RADIUS: i32 = m(50);
+pub const BURST_COOLDOWN: u16 = (4 * TICKS) as u16;
+pub const BURST_PUSH: i32 = mps(50);
+/// Burst damage to tougher enemies (prototype: elite 10 HP); trash dies.
+pub const BURST_DAMAGE: i32 = 100;
+/// Virtual eye the lock cone is measured from: the client's chase camera
+/// offset (behind / above the ship along its aim), so targeting feels like
+/// the prototype's camera-based cone without reading the camera.
+pub const CAM_BACK: i32 = m(28);
+pub const CAM_UP: i32 = m(7);
+pub const SHIP_SPEED: i32 = mps(42);
+/// Velocity blend toward the WASD wish per tick, /256 (prototype 3.5/s).
+pub const SHIP_ACCEL: i32 = fx3::rate256(35);
+pub const SHIP_MAX_SPEED: i32 = mps(170);
+pub const SHIP_RADIUS: i32 = dm(15);
+/// Hull in tenths of the prototype's 100 HP.
+pub const SHIP_HULL: i32 = 1000;
+pub const DASH_SPEED: i32 = mps(120);
+pub const DASH_COOLDOWN: u16 = TICKS as u16;
+pub const DASH_IFRAMES: u16 = 18;
+/// Pitch clamp (±83°, the prototype's ±1.45 rad), in aim steps.
+pub const PITCH_LIMIT: i16 = trig3::deg(83) as i16;
+/// Soft mission boundary: a sphere around the origin. Past it a ship is
+/// pulled back by `BOUNDARY_PULL` per tick; `BOUNDARY_HARD` is never passed.
+pub const BOUNDARY_RADIUS: i32 = m(3000);
+pub const BOUNDARY_HARD: i32 = m(3500);
+pub const BOUNDARY_PULL: i32 = mps(2);
+/// An enemy farther than this from every living ship goes back to a fissure.
+pub const RECYCLE_RANGE: i32 = m(1400);
+/// Share of spawns (percent) out of a fissure; the rest flank a ship.
+pub const FRONT_SHARE: i32 = 85;
+pub const FISSURE_SPREAD: (i32, i32) = (m(10), m(90));
+pub const FLANK_RANGE: (i32, i32) = (m(250), m(350));
+/// Most enemies the spawner adds in one tick.
+pub const SPAWN_BUDGET: usize = 30;
+/// Default fissure (the prototype's): 450 m ahead of the start.
+pub const FISSURE: FxVec3 = FxVec3::from_m(0, 0, -450);
+/// Swarmer (the prototype's trash): one-hit rusher.
+pub const SWARMER_SPEED: i32 = mps(55);
+pub const SWARMER_TURN: i32 = fx3::rate256(16);
+pub const SWARMER_RADIUS: i32 = dm(13);
+pub const SWARMER_HP: i32 = 10;
+/// Beyond this distance a Swarmer heads for its own offset point around the
+/// ship (so a swarm surrounds instead of queueing); inside it, the ship.
+pub const SWARMER_SPREAD_RANGE: i32 = m(35);
+pub const SWARMER_OFFSET: (i32, i32) = (m(5), m(30));
+/// Hull lost when a Swarmer rams a ship (prototype 4 HP); it dies doing it.
+pub const CONTACT_DAMAGE: i32 = 40;
+/// Default enemy count the spawner holds (M1: fixed; M4 adds the density curve).
+pub const DEFAULT_ALIVE: u32 = 300;
+
+/// Match setup, identical on every peer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SpaceParams {
+    pub num_players: usize,
+    pub seed: u64,
+    /// Enemies the spawner keeps alive (fixed count in M1).
+    pub alive: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SpaceShip {
+    pub handle: u8,
+    pub pos: FxVec3,
+    pub vel: FxVec3,
+    /// The aim the sim last read from this ship's input.
+    pub yaw: u16,
+    pub pitch: i16,
+    pub hull: i32,
+    pub dash_cd: u16,
+    pub iframes: u16,
+    pub batch_cd: u16,
+    pub burst_cd: u16,
+    pub prev_buttons: u16,
+    pub kills: u32,
+    pub missiles_fired: u32,
+}
+
+impl SpaceShip {
+    /// (forward, right, up) of this ship's aim, Q16 unit vectors.
+    pub fn basis(&self) -> (FxVec3, FxVec3, FxVec3) {
+        basis(self.yaw, self.pitch)
+    }
+
+    /// Out of the fight. M1: never (hull floors at 0 and the ship keeps
+    /// flying, the prototype's behaviour); M2 adds the 2D rule (hull 0 =
+    /// down for the rest of the mission, fail when every ship is down).
+    /// Every "living ship" query already goes through this.
+    pub fn down(&self) -> bool {
+        false
+    }
+
+    /// Where the lock cone is measured from.
+    pub fn eye(&self) -> FxVec3 {
+        let (fwd, _, up) = self.basis();
+        self.pos + along(up, CAM_UP) - along(fwd, CAM_BACK)
+    }
+}
+
+/// Forward / right / up for an aim (yaw about +Y, then pitch about the
+/// right axis; forward is -Z at yaw 0, pitch 0), Q16. Same convention as
+/// the client's `Quat::from_euler(YXZ, yaw, pitch, 0)`.
+pub fn basis(yaw: u16, pitch: i16) -> (FxVec3, FxVec3, FxVec3) {
+    let (sy, cy) = (trig3::sin(yaw as i32), trig3::cos(yaw as i32));
+    let (sp, cp) = (trig3::sin(pitch as i32), trig3::cos(pitch as i32));
+    let q = |a: i32, b: i32| ((a as i64 * b as i64) >> 16) as i32;
+    let fwd = FxVec3::new(-q(sy, cp), sp, -q(cy, cp));
+    let right = FxVec3::new(cy, 0, -sy);
+    let up = FxVec3::new(q(sy, sp), cp, q(cy, sp));
+    (fwd, right, up)
+}
+
+/// A Q16 direction scaled to `len` sub-units.
+fn along(dir_q16: FxVec3, len: i32) -> FxVec3 {
+    dir_q16.mul_div(len, 1 << 16)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SpaceEnemyKind {
+    /// Prototype trash: rushes the nearest ship, rams it, one-hit kill.
+    Swarmer,
+}
+
+impl SpaceEnemyKind {
+    pub fn radius(self) -> i32 {
+        match self {
+            Self::Swarmer => SWARMER_RADIUS,
+        }
+    }
+    /// Dies from any missile hit, splash or burst.
+    pub fn one_hit(self) -> bool {
+        matches!(self, Self::Swarmer)
+    }
+    /// A priority target (markers, picked first among equals by the batch).
+    pub fn priority(self) -> bool {
+        false
+    }
+}
+
+/// Largest enemy radius, for broad-phase query padding.
+const MAX_ENEMY_RADIUS: i32 = SWARMER_RADIUS;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SpaceEnemy {
+    /// Unique, ascending in `SpaceState::enemies`.
+    pub id: u32,
+    pub kind: SpaceEnemyKind,
+    pub pos: FxVec3,
+    pub vel: FxVec3,
+    /// Personal offset around its target ship (swarm spread).
+    pub offset: FxVec3,
+    pub hp: i32,
+    pub max_hp: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Missile {
+    pub owner: u8,
+    /// Target enemy ID (binary-searched; a dead target means fly straight).
+    pub target: u32,
+    pub pos: FxVec3,
+    pub vel: FxVec3,
+    pub life: u16,
+}
+
+/// What happened in the last step, for client FX / audio. Part of the state
+/// (deterministic), rebuilt every step.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SpaceEvent {
+    BatchLaunched {
+        ship: u8,
+        missiles: u8,
+    },
+    /// A missile hit at `pos` (the splash centre).
+    Impact {
+        pos: FxVec3,
+    },
+    Killed {
+        id: u32,
+        pos: FxVec3,
+        by: Option<u8>,
+    },
+    BurstFired {
+        ship: u8,
+        pos: FxVec3,
+    },
+    Dashed {
+        ship: u8,
+    },
+    ShipHit {
+        ship: u8,
+        damage: i32,
+    },
+    /// An enemy left every ship's range and went back to a fissure.
+    Recalled {
+        id: u32,
+    },
+}
+
+/// Per-step derived data. Not part of the state: cloning gives an empty one,
+/// hashing and comparing ignore it.
+#[derive(Default, Debug)]
+pub struct Scratch {
+    grid: Grid,
+    inbound: Vec<u16>,
+    query: Vec<u32>,
+    impacts: Vec<(FxVec3, u32, u8)>,
+}
+
+impl Clone for Scratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl PartialEq for Scratch {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Scratch {}
+impl Hash for Scratch {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
+}
+
+/// The whole rolled-back 3D world.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct SpaceState {
+    pub params: SpaceParams,
+    pub frame: u32,
+    pub rng: SimRng,
+    /// One per player handle (stable order). Never assume there is one.
+    pub ships: Vec<SpaceShip>,
+    /// Ascending by `id`.
+    pub enemies: Vec<SpaceEnemy>,
+    pub missiles: Vec<Missile>,
+    pub fissures: Vec<FxVec3>,
+    pub next_enemy_id: u32,
+    pub kills: u32,
+    pub events: Vec<SpaceEvent>,
+    pub scratch: Scratch,
+}
+
+impl SpaceState {
+    pub fn new(params: SpaceParams) -> Self {
+        assert!((1..=MAX_PLAYERS).contains(&params.num_players));
+        let n = params.num_players as i32;
+        let ships = (0..n)
+            .map(|h| SpaceShip {
+                handle: h as u8,
+                pos: FxVec3::new(m(12) * h - m(6) * (n - 1), 0, 0),
+                vel: FxVec3::ZERO,
+                yaw: 0,
+                pitch: 0,
+                hull: SHIP_HULL,
+                dash_cd: 0,
+                iframes: 0,
+                batch_cd: 0,
+                burst_cd: 0,
+                prev_buttons: 0,
+                kills: 0,
+                missiles_fired: 0,
+            })
+            .collect();
+        Self {
+            params,
+            frame: 0,
+            rng: SimRng::new(params.seed),
+            ships,
+            enemies: Vec::new(),
+            missiles: Vec::new(),
+            fissures: vec![FISSURE],
+            next_enemy_id: 1,
+            kills: 0,
+            events: Vec::new(),
+            scratch: Scratch::default(),
+        }
+    }
+
+    /// Platform-independent checksum (FNV-1a over `Hash`), for tests/logs.
+    pub fn checksum(&self) -> u64 {
+        let mut h = Fnv1a::default();
+        self.hash(&mut h);
+        h.finish()
+    }
+
+    /// Bytes of rolled-back data (what a GGRS save clones), for the benchmark.
+    pub fn state_bytes(&self) -> usize {
+        use core::mem::size_of;
+        size_of::<Self>()
+            + self.ships.len() * size_of::<SpaceShip>()
+            + self.enemies.len() * size_of::<SpaceEnemy>()
+            + self.missiles.len() * size_of::<Missile>()
+            + self.fissures.len() * size_of::<FxVec3>()
+            + self.events.len() * size_of::<SpaceEvent>()
+    }
+
+    /// Index of the enemy with this ID.
+    pub fn enemy_index(&self, id: u32) -> Option<usize> {
+        self.enemies.binary_search_by_key(&id, |e| e.id).ok()
+    }
+
+    /// Advance one tick. `inputs[h]` is player `h`'s input (missing = idle).
+    pub fn step(&mut self, inputs: &[NetInput]) {
+        self.frame += 1;
+        self.events.clear();
+        let mut scratch = core::mem::take(&mut self.scratch);
+        self.ships_phase(inputs);
+        self.enemies_phase();
+        scratch.grid.rebuild(self.enemies.iter().map(|e| e.pos));
+        self.weapons_phase(inputs, &mut scratch);
+        self.missiles_phase(&mut scratch);
+        self.enemies.retain(|e| e.hp > 0);
+        self.missiles.retain(|m| m.life > 0);
+        self.spawn_phase();
+        for (ship, input) in self.ships.iter_mut().zip(inputs) {
+            ship.prev_buttons = input.buttons;
+        }
+        self.scratch = scratch;
+    }
+
+    fn ships_phase(&mut self, inputs: &[NetInput]) {
+        for ship in &mut self.ships {
+            let input = inputs
+                .get(ship.handle as usize)
+                .copied()
+                .unwrap_or_default();
+            let pressed = input.buttons & !ship.prev_buttons;
+            ship.yaw = input.aim_yaw;
+            ship.pitch = input.aim_pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
+            let (fwd, right, up) = ship.basis();
+            let axis = |p: u16, n: u16| input.pressed(p) as i32 - input.pressed(n) as i32;
+            let (sx, sy, sz) = (
+                axis(INPUT_RIGHT, INPUT_LEFT),
+                axis(INPUT_ASCEND, INPUT_DESCEND),
+                axis(INPUT_UP, INPUT_DOWN),
+            );
+            let mix = |c: fn(FxVec3) -> i32| c(right) * sx + c(up) * sy + c(fwd) * sz;
+            let wish_dir = FxVec3::new(mix(|v| v.x), mix(|v| v.y), mix(|v| v.z));
+            let wish = wish_dir.scale_to(SHIP_SPEED);
+            ship.vel = ship.vel.approach(wish, SHIP_ACCEL);
+            ship.dash_cd = ship.dash_cd.saturating_sub(1);
+            ship.iframes = ship.iframes.saturating_sub(1);
+            if pressed & INPUT_DASH != 0 && ship.dash_cd == 0 {
+                let dir = if wish == FxVec3::ZERO { fwd } else { wish_dir };
+                ship.vel += dir.scale_to(DASH_SPEED);
+                ship.dash_cd = DASH_COOLDOWN;
+                ship.iframes = DASH_IFRAMES;
+                self.events.push(SpaceEvent::Dashed { ship: ship.handle });
+            }
+            ship.vel = ship.vel.clamp_length(SHIP_MAX_SPEED);
+            ship.pos += ship.vel;
+            // Soft wall: pulled back past the boundary, never past the hard one.
+            let r2 = ship.pos.length_squared();
+            if r2 > (BOUNDARY_RADIUS as i64).pow(2) {
+                // Cancel the outward part of the velocity, then pull inward.
+                let n = ship.pos.scale_to(1 << 16);
+                let outward = (ship.vel.dot(n) >> 16) as i32;
+                if outward > 0 {
+                    ship.vel = ship.vel - along(n, outward);
+                }
+                ship.vel += along(-n, BOUNDARY_PULL);
+                if r2 > (BOUNDARY_HARD as i64).pow(2) {
+                    ship.pos = ship.pos.scale_to(BOUNDARY_HARD);
+                }
+            }
+        }
+    }
+
+    fn enemies_phase(&mut self) {
+        let living: Vec<(u8, FxVec3)> = self
+            .ships
+            .iter()
+            .filter(|s| !s.down())
+            .map(|s| (s.handle, s.pos))
+            .collect();
+        if living.is_empty() {
+            return;
+        }
+        let recycle2 = (RECYCLE_RANGE as i64).pow(2);
+        for i in 0..self.enemies.len() {
+            let e = self.enemies[i];
+            // Nearest living ship; ties go to the lower handle.
+            let (handle, ship_pos, d2) = living
+                .iter()
+                .map(|&(h, p)| (h, p, p.dist_squared(e.pos)))
+                .min_by_key(|&(h, _, d2)| (d2, h))
+                .unwrap();
+            if d2 > recycle2 {
+                let pos = self.fissure_point();
+                let en = &mut self.enemies[i];
+                en.pos = pos;
+                en.vel = FxVec3::ZERO;
+                self.events.push(SpaceEvent::Recalled { id: en.id });
+                continue;
+            }
+            let en = &mut self.enemies[i];
+            let spread = (SWARMER_SPREAD_RANGE as i64).pow(2);
+            let goal = if d2 > spread {
+                ship_pos + en.offset
+            } else {
+                ship_pos
+            };
+            let desired = (goal - en.pos).scale_to(SWARMER_SPEED);
+            en.vel = en.vel.approach(desired, SWARMER_TURN);
+            en.pos += en.vel;
+            // Contact: rams the ship it chases and dies doing it.
+            let reach = (en.kind.radius() + SHIP_RADIUS) as i64;
+            if en.pos.dist_squared(ship_pos) < reach * reach {
+                en.hp = 0;
+                let ship = &mut self.ships[handle as usize];
+                if ship.iframes == 0 {
+                    // M1: hull floors at 0; down / mission fail arrive in M2.
+                    ship.hull = (ship.hull - CONTACT_DAMAGE).max(0);
+                    self.events.push(SpaceEvent::ShipHit {
+                        ship: handle,
+                        damage: CONTACT_DAMAGE,
+                    });
+                }
+                self.events.push(SpaceEvent::Killed {
+                    id: en.id,
+                    pos: en.pos,
+                    by: None,
+                });
+            }
+        }
+    }
+
+    fn weapons_phase(&mut self, inputs: &[NetInput], scratch: &mut Scratch) {
+        // Inbound missiles per enemy index, over every player's missiles, so
+        // two ships don't both overkill the same trash.
+        scratch.inbound.clear();
+        scratch.inbound.resize(self.enemies.len(), 0);
+        for mis in &self.missiles {
+            if let Some(i) = self.enemy_index(mis.target) {
+                scratch.inbound[i] = scratch.inbound[i].saturating_add(1);
+            }
+        }
+        for s in 0..self.ships.len() {
+            let ship = self.ships[s];
+            let input = inputs
+                .get(ship.handle as usize)
+                .copied()
+                .unwrap_or_default();
+            let pressed = input.buttons & !ship.prev_buttons;
+            if ship.down() {
+                continue;
+            }
+            // Radial burst: edge-triggered, cooldown in ticks.
+            self.ships[s].burst_cd = ship.burst_cd.saturating_sub(1);
+            if pressed & INPUT_BURST != 0 && self.ships[s].burst_cd == 0 {
+                self.ships[s].burst_cd = BURST_COOLDOWN;
+                self.events.push(SpaceEvent::BurstFired {
+                    ship: ship.handle,
+                    pos: ship.pos,
+                });
+                scratch.grid.query(
+                    ship.pos,
+                    BURST_RADIUS + MAX_ENEMY_RADIUS,
+                    &mut scratch.query,
+                );
+                for q in 0..scratch.query.len() {
+                    let i = scratch.query[q] as usize;
+                    let e = self.enemies[i];
+                    let d = e.pos - ship.pos;
+                    let reach = (BURST_RADIUS + e.kind.radius()) as i64;
+                    if e.hp > 0 && d.length_squared() < reach * reach {
+                        self.enemies[i].vel += d.scale_to(BURST_PUSH);
+                        self.hurt(i, BURST_DAMAGE, Some(ship.handle));
+                    }
+                }
+            }
+            // Missile batches while fire is held.
+            let batch_cd = ship.batch_cd.saturating_sub(1);
+            self.ships[s].batch_cd = batch_cd;
+            if input.pressed(INPUT_FIRE) && batch_cd == 0 {
+                let cands = self.lock_candidates(&ship);
+                let targets = pick_batch(&cands, &mut scratch.inbound, MISSILES_PER_BATCH);
+                if !targets.is_empty() {
+                    // Cooldown starts only once something launched.
+                    self.ships[s].batch_cd = BATCH_INTERVAL;
+                    self.launch(s, &targets);
+                }
+            }
+        }
+    }
+
+    /// Living enemies inside the ship's lock cone and range, in index order.
+    fn lock_candidates(&self, ship: &SpaceShip) -> Vec<Candidate> {
+        let eye = ship.eye();
+        let (fwd, _, _) = ship.basis();
+        let range2 = (LOCK_RANGE as i64).pow(2);
+        self.enemies
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.hp > 0)
+            .filter_map(|(i, e)| {
+                let d = e.pos - eye;
+                let d2 = d.length_squared();
+                let dot = d.dot(fwd); // |d| cos θ, Q16
+                if d2 >= range2 || dot <= 0 {
+                    return None;
+                }
+                let lhs = dot as i128 * dot as i128;
+                let rhs = LOCK_CONE_COS2_Q16 as i128 * d2 as i128 * (1i128 << 16);
+                (lhs >= rhs).then(|| Candidate {
+                    index: i as u32,
+                    cos_key: (dot << 14) / d.length().max(1),
+                    priority: e.kind.priority(),
+                    one_hit: e.kind.one_hit(),
+                    hp: e.hp,
+                })
+            })
+            .collect()
+    }
+
+    fn launch(&mut self, s: usize, targets: &[u32]) {
+        let ship = self.ships[s];
+        let (fwd, right, up) = ship.basis();
+        let origin = ship.pos + along(up, dm(1) + dm(1) / 2) + along(fwd, m(1));
+        let n = targets.len() as i32;
+        for (i, &t) in targets.iter().enumerate() {
+            // Fan: a ring around the nose, alternating wide / narrow.
+            let a = i as i32 * trig3::TURN / n + self.rng.range(-1043, 1043);
+            let side = right.mul_q16(trig3::cos(a)) + up.mul_q16(trig3::sin(a));
+            let side = side.mul_q16(if i % 2 == 0 { 72_090 } else { 39_322 });
+            let dir = fwd.mul_q16(52_429) + side;
+            self.missiles.push(Missile {
+                owner: ship.handle,
+                target: self.enemies[t as usize].id,
+                pos: origin,
+                vel: dir.scale_to(MISSILE_LAUNCH_SPEED),
+                life: MISSILE_LIFE,
+            });
+        }
+        let sh = &mut self.ships[s];
+        sh.missiles_fired += targets.len() as u32;
+        self.events.push(SpaceEvent::BatchLaunched {
+            ship: ship.handle,
+            missiles: targets.len() as u8,
+        });
+    }
+
+    fn missiles_phase(&mut self, scratch: &mut Scratch) {
+        scratch.impacts.clear();
+        for k in 0..self.missiles.len() {
+            let mis = self.missiles[k];
+            let target = self
+                .enemy_index(mis.target)
+                .filter(|&i| self.enemies[i].hp > 0);
+            let mut vel = mis.vel;
+            if let Some(i) = target {
+                let to = self.enemies[i].pos - mis.pos;
+                vel = vel.approach(to.scale_to(MISSILE_SPEED), MISSILE_TURN);
+            }
+            let next = mis.pos + vel;
+            let mut life = mis.life - 1;
+            if let Some(i) = target {
+                let e = self.enemies[i];
+                let reach = (e.kind.radius() + MISSILE_HIT_PAD) as i64;
+                if fx3::seg_dist_squared(mis.pos, next, e.pos) < reach * reach {
+                    scratch.impacts.push((e.pos, i as u32, mis.owner));
+                    life = 0;
+                }
+            }
+            let m = &mut self.missiles[k];
+            m.vel = vel;
+            m.pos = next;
+            m.life = life;
+        }
+        // Impacts in missile order; each: the direct hit, then the splash in
+        // enemy index order.
+        for n in 0..scratch.impacts.len() {
+            let (at, target, owner) = scratch.impacts[n];
+            self.events.push(SpaceEvent::Impact { pos: at });
+            self.hurt(target as usize, MISSILE_DAMAGE, Some(owner));
+            scratch
+                .grid
+                .query(at, SPLASH_RADIUS + MAX_ENEMY_RADIUS, &mut scratch.query);
+            for q in 0..scratch.query.len() {
+                let i = scratch.query[q] as usize;
+                let e = self.enemies[i];
+                let reach = (SPLASH_RADIUS + e.kind.radius()) as i64;
+                if i as u32 != target && e.hp > 0 && e.pos.dist_squared(at) < reach * reach {
+                    self.hurt(i, SPLASH_DAMAGE, Some(owner));
+                }
+            }
+        }
+    }
+
+    /// Damage enemy `i`; returns whether this killed it.
+    fn hurt(&mut self, i: usize, damage: i32, by: Option<u8>) -> bool {
+        let e = &mut self.enemies[i];
+        if e.hp <= 0 {
+            return false;
+        }
+        e.hp -= if e.kind.one_hit() { e.hp } else { damage };
+        if e.hp > 0 {
+            return false;
+        }
+        let (id, pos) = (e.id, e.pos);
+        self.kills += 1;
+        if let Some(h) = by {
+            self.ships[h as usize].kills += 1;
+        }
+        self.events.push(SpaceEvent::Killed { id, pos, by });
+        true
+    }
+
+    fn fissure_point(&mut self) -> FxVec3 {
+        let f = self.fissures[self.rng.range(0, self.fissures.len() as i32 - 1) as usize];
+        f + random_offset(&mut self.rng, FISSURE_SPREAD)
+    }
+
+    fn spawn_phase(&mut self) {
+        let living: Vec<FxVec3> = self
+            .ships
+            .iter()
+            .filter(|s| !s.down())
+            .map(|s| s.pos)
+            .collect();
+        if living.is_empty() {
+            return;
+        }
+        let mut budget = SPAWN_BUDGET;
+        while self.enemies.len() < self.params.alive as usize && budget > 0 {
+            budget -= 1;
+            let pos = if self.rng.range(0, 99) < FRONT_SHARE {
+                self.fissure_point()
+            } else {
+                let ship = living[self.rng.range(0, living.len() as i32 - 1) as usize];
+                ship + random_offset(&mut self.rng, FLANK_RANGE)
+            };
+            let toward = living
+                .iter()
+                .copied()
+                .min_by_key(|p| p.dist_squared(pos))
+                .unwrap();
+            let offset = random_offset(&mut self.rng, SWARMER_OFFSET);
+            let id = self.next_enemy_id;
+            self.next_enemy_id += 1;
+            self.enemies.push(SpaceEnemy {
+                id,
+                kind: SpaceEnemyKind::Swarmer,
+                pos,
+                vel: (toward - pos).scale_to(mps(20)),
+                offset,
+                hp: SWARMER_HP,
+                max_hp: SWARMER_HP,
+            });
+        }
+    }
+}
+
+/// A random direction (rejection-sampled integer point in a cube) scaled to
+/// a random length in `range`.
+pub fn random_offset(rng: &mut SimRng, range: (i32, i32)) -> FxVec3 {
+    loop {
+        let v = FxVec3::new(
+            rng.range(-1024, 1024),
+            rng.range(-1024, 1024),
+            rng.range(-1024, 1024),
+        );
+        let l2 = v.length_squared();
+        if l2 > 10_486 && l2 <= 1 << 20 {
+            return v.scale_to(rng.range(range.0, range.1));
+        }
+    }
+}
+
+/// One enemy inside a ship's lock cone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// Enemy index in `SpaceState::enemies`.
+    pub index: u32,
+    /// cos(angle to the crosshair), scaled: bigger = nearer the crosshair.
+    pub cos_key: i64,
+    pub priority: bool,
+    pub one_hit: bool,
+    pub hp: i32,
+}
+
+/// The next batch missile's target (the prototype's `pick_target`): the
+/// candidate with the fewest missiles already inbound, priority targets
+/// first among equals, then nearest the crosshair, then lowest index.
+/// Candidates whose inbound missiles already kill them are skipped.
+pub fn pick_target(cands: &[Candidate], inbound: &[u16]) -> Option<u32> {
+    cands
+        .iter()
+        .filter(|c| {
+            let n = inbound[c.index as usize] as i32;
+            if c.one_hit {
+                n == 0
+            } else {
+                n * MISSILE_DAMAGE < c.hp
+            }
+        })
+        .min_by_key(|c| {
+            (
+                inbound[c.index as usize],
+                !c.priority,
+                core::cmp::Reverse(c.cos_key),
+                c.index,
+            )
+        })
+        .map(|c| c.index)
+}
+
+/// Targets for one batch of up to `n` missiles: repeated [`pick_target`],
+/// so a batch spreads over as many enemies as the cone holds before any gets
+/// a second missile. Missiles nobody needs are not launched.
+pub fn pick_batch(cands: &[Candidate], inbound: &mut [u16], n: usize) -> Vec<u32> {
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        let Some(t) = pick_target(cands, inbound) else {
+            break;
+        };
+        inbound[t as usize] += 1;
+        out.push(t);
+    }
+    out
+}
+
+/// Scripted pilots for the benchmark, tests and headless runs: each ship
+/// faces the fissure (-Z) with a sweeping aim, cycles through thrust keys,
+/// holds fire most of the time and bursts / dashes now and then. A pure
+/// function of `(frame, handle)`.
+pub fn scripted_inputs(frame: u32, players: usize) -> Vec<NetInput> {
+    (0..players as u32)
+        .map(|h| {
+            let t = frame + h * 97;
+            let yaw = ((t * 37) % 12_000) as i32 - 6_000;
+            let pitch = ((t * 23) % 4_000) as i32 - 2_000;
+            let keys = [INPUT_UP, INPUT_LEFT, INPUT_RIGHT, INPUT_ASCEND, INPUT_DOWN];
+            let mut buttons = keys[(t / 70) as usize % keys.len()];
+            if t % 150 < 115 {
+                buttons |= INPUT_FIRE;
+            }
+            if t.is_multiple_of(200) {
+                buttons |= INPUT_BURST;
+            }
+            if t % 190 == 5 {
+                buttons |= INPUT_DASH;
+            }
+            NetInput {
+                buttons,
+                aim_yaw: yaw as u16,
+                aim_pitch: pitch as i16,
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;
