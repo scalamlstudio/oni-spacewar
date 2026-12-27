@@ -97,7 +97,7 @@ usage:
                    TURN auth from env: ONI_ICE_USERNAME, ONI_ICE_CREDENTIAL
   oni-spacewar synctest|p2p --battle 3d [--tier 1-5 | --enemies 300] [--no-goal]
                 [--shots DIR [--shots-from S]] [--autopilot [--reckless]] [--chase M]
-                [--hit-spheres]
+                [--hit-spheres] [--cam-yaw DEG] [--frame-all] [--clean] [--clip-tour]
                 the 3D mission under rollback at density tier N (default 4,
                 scaled for --players) or a fixed count with no ramp;
                 --no-goal: no priority targets, ends only when all ships are
@@ -107,6 +107,10 @@ usage:
                 goes down (clip captures); --chase M: chase camera M metres
                 back (default 28, view only; negative: in front, looking back
                 at the ship); --hit-spheres: draw the ships' sim hit spheres
+                (view-only capture knobs: --cam-yaw orbits the chase camera
+                about the ship, 90 = its right side; --frame-all frames every
+                ship; --clean hides enemies, shots, FX and the HUD;
+                --clip-tour plays fly/dash/fire/hit/down at half speed from S)
 common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-desync]
         [--kill-target N] [--mission elimination|guardian-hunt]
         [--battle 2d|3d] [--tier N]      3D: density tier 1-5
@@ -123,7 +127,8 @@ struct Args {
     /// `--reckless` (with `--autopilot`): the first local ship presses in
     /// and goes down (`space::reckless_autopilot`, clip captures).
     reckless: bool,
-    /// `--shots-from`, `--chase`, `--hit-spheres` (3D view only).
+    /// `--shots-from`, `--chase`, `--hit-spheres`, `--cam-yaw`, `--frame-all`,
+    /// `--clean`, `--clip-tour` (3D view only).
     view: space::ViewOptions,
     vsync: bool,
     /// Swapchain images the GPU may queue ahead (wgpu default 2).
@@ -253,6 +258,10 @@ fn parse_args() -> Args {
             "--shots-from" => a.view.shots_from = val(&flag, it),
             "--chase" => a.view.chase = val(&flag, it),
             "--hit-spheres" => a.view.hit_spheres = true,
+            "--cam-yaw" => a.view.cam_yaw = val(&flag, it),
+            "--frame-all" => a.view.frame_all = true,
+            "--clean" => a.view.clean = true,
+            "--clip-tour" => a.view.clip_tour = true,
             "--no-vsync" => a.vsync = false,
             "--frame-latency" => a.frame_latency = Some(val(&flag, it)),
             "--inject-desync" => a.inject_desync = true,
@@ -408,6 +417,14 @@ fn main() {
             if let Some(dir) = &args.shots {
                 std::fs::create_dir_all(dir).expect("create --shots dir");
                 app.add_systems(Update, bring_window_to_front);
+                // A screenshot costs more than a frame, so pin the clock in
+                // SyncTest: each update is one 60 Hz tick, and the 10 s
+                // capture is 10 sim- and clip-seconds however slow it runs.
+                if args.mode == "synctest" {
+                    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_nanos(
+                        16_666_667,
+                    )));
+                }
             }
         } else {
             app.add_plugins((render::RenderPlugin, fx::FxPlugin, audio::BattleAudioPlugin));

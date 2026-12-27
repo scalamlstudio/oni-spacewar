@@ -322,7 +322,34 @@ pub struct ViewOptions {
     pub chase: f32,
     /// `--hit-spheres`: draw each ship's sim hit sphere (`SHIP_RADIUS`).
     pub hit_spheres: bool,
+    /// `--cam-yaw DEG`: orbit the chase camera this far about the ship's
+    /// up axis (0 = behind, 90 = its right side, 180 = in front), looking
+    /// at the ship. 0 keeps the normal chase view.
+    pub cam_yaw: f32,
+    /// `--frame-all`: pull the camera back along the chase direction until
+    /// every ship is in frame (4-player tint captures).
+    pub frame_all: bool,
+    /// `--clean`: hide enemies, enemy shots, missiles, FX, billboards and
+    /// the HUD; only ships, fissures, dust and the sky stay.
+    pub clean: bool,
+    /// `--clip-tour`: from `--shots-from`, the followed ship plays
+    /// [`CLIP_TOUR`] at [`CLIP_TOUR_SPEED`], each held [`CLIP_TOUR_HOLD`],
+    /// whatever its sim state; a label names the clip. View only.
+    pub clip_tour: bool,
 }
+
+/// `--clip-tour`'s clips, in order.
+pub const CLIP_TOUR: [ShipClip; 5] = [
+    ShipClip::Fly,
+    ShipClip::Dash,
+    ShipClip::Fire,
+    ShipClip::Hit,
+    ShipClip::Down,
+];
+/// `--clip-tour` playback speed (1 = Art's timing).
+pub const CLIP_TOUR_SPEED: f32 = 0.5;
+/// `--clip-tour`: seconds each clip's last pose is held before the next.
+pub const CLIP_TOUR_HOLD: f32 = 0.4;
 
 impl Default for ViewOptions {
     fn default() -> Self {
@@ -330,6 +357,10 @@ impl Default for ViewOptions {
             shots_from: 5.0,
             chase: CAM_BACK as f32 / SUB_M as f32,
             hit_spheres: false,
+            cam_yaw: 0.0,
+            frame_all: false,
+            clean: false,
+            clip_tour: false,
         }
     }
 }
@@ -376,6 +407,14 @@ impl Plugin for SpaceViewPlugin {
                 teardown_scene.run_if(not(resource_exists::<SpaceWorld>)),
             )
             .add_systems(Last, |mut events: ResMut<SpaceEvents>| events.clear_fresh());
+        if self.view.clean {
+            app.add_systems(
+                PostUpdate,
+                clean_view
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                    .run_if(resource_exists::<SpaceWorld>),
+            );
+        }
         if let Some(dir) = &self.shots {
             app.insert_resource(Shots(dir.clone()))
                 .add_systems(Last, capture.run_if(resource_exists::<SpaceWorld>));
@@ -437,6 +476,9 @@ struct HudText;
 struct Banner;
 #[derive(Component)]
 struct ShipView(usize);
+/// `--clip-tour`'s clip label (kept by `--clean`).
+#[derive(Component)]
+struct TourLabel;
 
 /// A shipped ship model's tintable parts (its `primary` material's mesh
 /// entities), found once the glTF scene has spawned.
@@ -594,6 +636,7 @@ fn build_scene(
     mut cams2d: Query<&mut Camera, With<Camera2d>>,
     mut events: ResMut<SpaceEvents>,
     mut stores: ModelStores,
+    view: Res<ViewOptions>,
 ) {
     if pool.built {
         return;
@@ -618,6 +661,28 @@ fn build_scene(
     gc.depth_bias = -1.0; // gizmos are HUD: always on top
     gc.line.width = 2.0;
     crate::space_hud::spawn_hud(&mut commands, &mut gizmo_store);
+    if view.clean {
+        for (_, gc, _) in gizmo_store.iter_mut() {
+            gc.enabled = false;
+        }
+    }
+    if view.clip_tour {
+        commands.spawn((
+            SpaceScene,
+            TourLabel,
+            Text::new(""),
+            TextFont {
+                font_size: FontSize::Px(28.0),
+                ..default()
+            },
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(16.0),
+                bottom: Val::Px(16.0),
+                ..default()
+            },
+        ));
+    }
     commands.spawn((
         SpaceScene,
         MainCam,
@@ -845,6 +910,47 @@ pub fn next_ship_clip(
     (want != current).then_some(want)
 }
 
+/// `--clip-tour`: the clip playing `secs` after the tour starts (`None`
+/// before it starts; the last clip holds after it ends). `len`: a clip's
+/// length at speed 1 (s), if the model has it.
+pub fn clip_tour_at(secs: f32, len: impl Fn(ShipClip) -> Option<f32>) -> Option<ShipClip> {
+    if secs < 0.0 {
+        return None;
+    }
+    let mut t = secs;
+    for c in CLIP_TOUR {
+        let span = len(c).unwrap_or(0.0) / CLIP_TOUR_SPEED + CLIP_TOUR_HOLD;
+        if t < span {
+            return Some(c);
+        }
+        t -= span;
+    }
+    CLIP_TOUR.last().copied()
+}
+
+/// `--clean`: hides everything but ships, fissures, dust and the sky (and
+/// the `--clip-tour` label).
+#[allow(clippy::type_complexity)]
+fn clean_view(
+    pool: Res<Pool>,
+    mut q: Query<&mut Visibility>,
+    fx: Query<Entity, Or<(With<Fx>, With<Billboard>)>>,
+    ui: Query<Entity, (With<Node>, Without<ChildOf>, Without<TourLabel>)>,
+) {
+    let hide: Vec<Entity> = fx
+        .iter()
+        .chain(ui.iter())
+        .chain(pool.enemies.values().map(|&(e, _)| e))
+        .chain(pool.missiles.iter().copied())
+        .chain(pool.shots.iter().copied())
+        .collect();
+    for e in hide {
+        if let Ok(mut vis) = q.get_mut(e) {
+            *vis = Visibility::Hidden;
+        }
+    }
+}
+
 /// A spawned ship model's clip state (client only).
 #[derive(Component)]
 struct ShipAnim {
@@ -856,13 +962,56 @@ struct ShipAnim {
 
 /// Plays each ship model's clip from its sim state and this frame's
 /// events ([`next_ship_clip`]), crossfading [`CLIP_FADE_SECS`].
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn animate_ships(
     world: Res<SpaceWorld>,
     events: Res<SpaceEvents>,
+    opts: Res<ViewOptions>,
+    local: Option<Res<LocalPlayers>>,
     mut ships: Query<(&ShipView, &mut ShipAnim)>,
     mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
+    mut label: Query<&mut Text, With<TourLabel>>,
+    graphs: Res<Assets<AnimationGraph>>,
+    anim_clips: Res<Assets<AnimationClip>>,
 ) {
+    let me = local_handle(local.as_deref());
     for (view, mut anim) in &mut ships {
+        if opts.clip_tour && view.0 == me {
+            let secs = (world.frame as f32 - opts.shots_from.max(0.0) * 60.0) / 60.0;
+            let Ok((mut player, mut transitions)) = players.get_mut(anim.player) else {
+                continue;
+            };
+            let len = |c: ShipClip| {
+                let node = anim.clips.node(c.name())?;
+                let graph = graphs.get(&anim.clips.graph)?;
+                match &graph.get(node)?.node_type {
+                    AnimationNodeType::Clip(h) => anim_clips.get(h).map(|a| a.duration()),
+                    _ => None,
+                }
+            };
+            let want = clip_tour_at(secs, len);
+            if let Ok(mut text) = label.single_mut() {
+                text.0 = match want {
+                    Some(c) => format!("clip: {} ({CLIP_TOUR_SPEED}x)", c.name()),
+                    None => "clip: idle".into(),
+                };
+            }
+            let want = want.unwrap_or(ShipClip::Idle);
+            if want == anim.current {
+                continue;
+            }
+            anim.current = want;
+            if let Some(node) = anim.clips.node(want.name()) {
+                let fade = std::time::Duration::from_secs_f32(CLIP_FADE_SECS);
+                let active = transitions.play(&mut player, node, fade);
+                if want == ShipClip::Idle {
+                    active.repeat();
+                } else {
+                    active.set_speed(CLIP_TOUR_SPEED);
+                }
+            }
+            continue;
+        }
         let Some(s) = world.ships.get(view.0) else {
             continue;
         };
@@ -1388,16 +1537,38 @@ pub fn camera(
     let rot = ship_rotation(&world, me, me, &aim);
     let m = SUB_M as f32;
     let down = if ship.down() { 3.0 } else { 1.0 };
-    let back = down * view.chase * m / CAM_BACK as f32;
-    let target = to_vec3(ship.pos)
-        + rot
-            * Vec3::new(
-                0.0,
-                back.abs() * CAM_UP as f32 / m,
-                back * CAM_BACK as f32 / m,
-            );
+    let mut back = down * view.chase * m / CAM_BACK as f32;
+    let mut focus = to_vec3(ship.pos);
+    if view.frame_all {
+        // Centre on the group and back off until its bounding sphere fits
+        // the vertical FOV (with a margin).
+        let n = world.ships.len().max(1) as f32;
+        let c = world.ships.iter().map(|s| to_vec3(s.pos)).sum::<Vec3>() / n;
+        let r = world
+            .ships
+            .iter()
+            .map(|s| to_vec3(s.pos).distance(c))
+            .fold(0.0, f32::max)
+            + 3.0;
+        // `back` is a multiple of the virtual eye's offset.
+        let need = 1.3 * r / (FOV * 0.5).sin() / (CAM_BACK as f32 / m);
+        focus = c;
+        back = back.signum() * back.abs().max(need);
+    }
+    let offset = Vec3::new(
+        0.0,
+        back.abs() * CAM_UP as f32 / m,
+        back * CAM_BACK as f32 / m,
+    );
+    let orbit = Quat::from_rotation_y(view.cam_yaw.to_radians());
+    let target = focus + rot * (orbit * offset);
     let k = 1.0 - (-20.0 * time.delta_secs()).exp();
     cam.translation = cam.translation.lerp(target, k);
+    if view.cam_yaw != 0.0 || view.frame_all {
+        let up = rot * Vec3::Y;
+        cam.look_at(focus, up);
+        return;
+    }
     // `--chase` < 0: in front of the ship, looking back at it (captures of
     // the model's front, where its `glow` parts are).
     cam.rotation = if view.chase < 0.0 {
@@ -1529,7 +1700,8 @@ fn hit_spheres(view: Res<ViewOptions>, world: Res<SpaceWorld>, mut gizmos: Gizmo
 }
 
 /// `--shots DIR` (SyncTest / p2p): from `--shots-from` (default sim
-/// second 5), one screenshot every 4 frames (15 fps) for 10 s, then quit.
+/// second 5), one screenshot every 4 frames (15 fps) for 10 s, then quit
+/// (SyncTest pins the clock to one 60 Hz tick per update for it).
 fn capture(
     mut commands: Commands,
     shots: Res<Shots>,
@@ -1667,6 +1839,22 @@ mod tests {
 
     /// The `--reckless` capture pilot (synctest's 1-player mission) fires,
     /// dashes, gets hit and goes down early enough for a 10 s capture.
+    #[test]
+    fn the_clip_tour_plays_each_clip_slowed_then_holds_down() {
+        let len = |c: ShipClip| Some(if c == ShipClip::Fly { 1.0 } else { 0.5 });
+        assert_eq!(clip_tour_at(-0.1, len), None);
+        assert_eq!(clip_tour_at(0.0, len), Some(ShipClip::Fly));
+        // fly spans 1.0 / speed + hold.
+        let fly = 1.0 / CLIP_TOUR_SPEED + CLIP_TOUR_HOLD;
+        assert_eq!(clip_tour_at(fly - 0.01, len), Some(ShipClip::Fly));
+        assert_eq!(clip_tour_at(fly + 0.01, len), Some(ShipClip::Dash));
+        assert_eq!(clip_tour_at(100.0, len), Some(ShipClip::Down));
+        // A clip the model lacks is skipped after its hold.
+        let none = |c: ShipClip| (c != ShipClip::Dash).then_some(0.5);
+        let t = 0.5 / CLIP_TOUR_SPEED + CLIP_TOUR_HOLD + CLIP_TOUR_HOLD + 0.01;
+        assert_eq!(clip_tour_at(t, none), Some(ShipClip::Fire));
+    }
+
     #[test]
     fn the_reckless_pilot_fires_dashes_and_goes_down() {
         let mut world = SpaceState::new(space::SpaceParams::mission(1, 42));
