@@ -73,6 +73,13 @@ radius=max((o.matrix_world @ v.co).length for o in parts for v in o.data.vertice
 factor={'lancer':1.6, 'bloater':2.1, 'brood':2.6}[kind]/radius
 for o in parts:
     o.location*=factor; o.scale*=factor
+# Keep the head mesh in place while putting its glTF node origin in front
+# of the centered pivot (Blender -Y exports as glTF +Z).
+if kind=='lancer':
+    head=next(o for o in parts if o.name=='head')
+    delta=Vector((0,-.02-head.location.y,0))
+    head.location+=delta
+    head.data.transform(Matrix.Translation(-delta / factor))
 bpy.ops.object.empty_add(type='PLAIN_AXES',location=(0,0,0)); root=bpy.context.object; root.name=kind
 for o in parts: o.parent=root
 
