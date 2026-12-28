@@ -36,3 +36,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 image.workspace = true
+# The model catalogue only (no Bevy): content-pipeline copies Art's models
+# into crates/models (TAKOAI-191).
+oni-models.workspace = true

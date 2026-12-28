@@ -1,11 +1,13 @@
 //! 3D battle models by stable content ID (design/BATTLE_3D_PLAN.md § 6).
 //!
-//! Code names a model only by its ID (`core.battle.model.<name>`). When the
-//! content pack ships that ID (a `.glb` under
-//! `assets/source/core/battle/model/`, copied by `content-pipeline`), it is
-//! loaded with Bevy's glTF loader **as-is**; otherwise the placeholder
-//! registry ([`placeholder`]) gives the primitive the battle drew before
-//! Art's model, so a model drops in with no code change.
+//! The models, their catalogue, the contract checks and the placeholder
+//! registry live in the `oni-models` crate (`crates/models`, TAKOAI-191);
+//! the game asks it for a model **by ID only**. When the catalogue ships
+//! that ID (a `.glb` under `crates/models/assets/`, copied from Art's
+//! `design/art/` by `content-pipeline`), it is loaded with Bevy's glTF
+//! loader **as-is** from the `models://` asset source; otherwise the
+//! placeholder registry gives the primitive the battle drew before Art's
+//! model, so a model drops in with no code change.
 //!
 //! The only transform the client applies to a shipped model is the § 6
 //! contract's: the model's front is glTF +Z and the sim's forward is -Z, so
@@ -17,85 +19,9 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use crate::art::ContentImages;
-
-/// Every model ID the 3D battle asks for.
-pub mod ids {
-    /// The battleship's default mech (Art's
-    /// `design/art/battleship-mech-sd-3d/mech_default.glb`, TAKOAI-178).
-    pub const SHIP: &str = "core.battle.model.mech";
-    /// The alternative mech with the slab shield
-    /// (`design/art/battleship-mech-sd-3d/mech_slab.glb`), picked per
-    /// player ([`super::Mech`]).
-    pub const SHIP_SLAB: &str = "core.battle.model.mech_slab";
-    pub const SWARMER: &str = "core.battle.model.swarmer";
-    pub const SPITTER: &str = "core.battle.model.spitter";
-    pub const LANCER: &str = "core.battle.model.lancer";
-    pub const BLOATER: &str = "core.battle.model.bloater";
-    pub const BROOD: &str = "core.battle.model.brood";
-    /// The shield Warden (the 2D roster's buffer).
-    pub const WARDEN: &str = "core.battle.model.warden";
-    pub const HUNTER: &str = "core.battle.model.hunter";
-    /// The prototype's gold-ring Warden (a goal role since M5).
-    pub const GOLD_WARDEN: &str = "core.battle.model.gold_warden";
-    /// Drawn around every elite, scaled to its hit sphere (Art's elite
-    /// aura treatment, TAKOAI-176).
-    pub const ELITE_AURA: &str = "core.battle.model.elite_aura";
-    pub const MISSILE: &str = "core.battle.model.missile";
-    pub const ENEMY_SHOT: &str = "core.battle.model.enemy_shot";
-
-    pub const ALL: [&str; 13] = [
-        SHIP,
-        SHIP_SLAB,
-        SWARMER,
-        SPITTER,
-        LANCER,
-        BLOATER,
-        BROOD,
-        WARDEN,
-        HUNTER,
-        GOLD_WARDEN,
-        ELITE_AURA,
-        MISSILE,
-        ENEMY_SHOT,
-    ];
-}
-
-/// glTF +Z front (§ 6) to the sim's -Z forward.
-pub const MODEL_FACING: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
-/// The clip a shipped model loops while nothing else drives it.
-pub const IDLE_CLIP: &str = "idle";
-/// Every clip name the client plays (§ 6: the ship's `idle`, `fly`,
-/// `dash`, `fire`, `hit`, `down`). A model's clips with these names go
-/// into its animation graph; missing ones are simply not played.
-pub const CLIP_NAMES: [&str; 6] = ["idle", "fly", "dash", "fire", "hit", "down"];
-/// The role and elite clips (§ 6: `idle`, `move`, `windup`, `attack`,
-/// `death`), played by `space::animate_roles`. Trash is rigid.
-pub const ROLE_CLIP_NAMES: [&str; 5] = ["idle", "move", "windup", "attack", "death"];
-/// The void roster Art ships under `design/art/void-3d/` (TAKOAI-176),
-/// imported as-is (TAKOAI-182): (model ID, file).
-#[cfg(test)]
-pub const VOID_ROSTER: [(&str, &str); 9] = [
-    (ids::SWARMER, "swarmer.glb"),
-    (ids::SPITTER, "spitter.glb"),
-    (ids::LANCER, "lancer.glb"),
-    (ids::BLOATER, "bloater.glb"),
-    (ids::BROOD, "brood.glb"),
-    (ids::WARDEN, "warden.glb"),
-    (ids::HUNTER, "hunter.glb"),
-    (ids::GOLD_WARDEN, "gold_warden.glb"),
-    (ids::ELITE_AURA, "elite_aura.glb"),
-];
-/// The roster models that carry the role clips (the rest are rigid).
-#[cfg(test)]
-pub const CLIPPED_ROLES: [&str; 6] = [
-    ids::LANCER,
-    ids::BLOATER,
-    ids::BROOD,
-    ids::WARDEN,
-    ids::HUNTER,
-    ids::GOLD_WARDEN,
-];
+pub use oni_models::glb::clip_index;
+pub use oni_models::placeholder::{placeholder, MODEL_FACING, PLAYER_TINTS};
+pub use oni_models::{ids, CLIP_NAMES, IDLE_CLIP, ROLE_CLIP_NAMES};
 
 /// Which mech a player's battleship is drawn as (Settings › Battle ›
 /// Mech, `--mech`). Cosmetic: it travels in the launch config
@@ -188,168 +114,6 @@ impl Clips {
     }
 }
 
-/// A placeholder primitive (the prototype's shapes), sized to the sim's
-/// hit radius like the model it stands in for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Shape {
-    /// Tip along +Y.
-    Cone {
-        radius: f32,
-        height: f32,
-    },
-    Sphere(f32),
-    /// Lies in the XZ plane.
-    Torus {
-        inner: f32,
-        outer: f32,
-    },
-    /// Long axis along +Y.
-    Capsule {
-        radius: f32,
-        length: f32,
-    },
-    /// A cube with this half size.
-    Cube(f32),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Placeholder {
-    pub shape: Shape,
-    pub color: LinearRgba,
-    /// Emissive multiplier (bloom).
-    pub glow: f32,
-}
-
-/// The primitive drawn for `id` while no model ships under it. Unknown IDs
-/// get a small grey sphere, so a typo is visible rather than invisible.
-pub fn placeholder(id: &str) -> Placeholder {
-    let p = |shape, (r, g, b), glow| Placeholder {
-        shape,
-        color: LinearRgba::rgb(r, g, b),
-        glow,
-    };
-    match id {
-        ids::SHIP | ids::SHIP_SLAB => p(
-            Shape::Cone {
-                radius: 1.2,
-                height: 3.2,
-            },
-            (0.3, 0.8, 1.0),
-            1.5,
-        ),
-        ids::SWARMER => p(
-            Shape::Cone {
-                radius: 0.9,
-                height: 2.6,
-            },
-            (0.9, 0.12, 0.1),
-            2.0,
-        ),
-        ids::SPITTER => p(
-            Shape::Cone {
-                radius: 0.9,
-                height: 2.6,
-            },
-            (0.9, 0.35, 0.6),
-            2.0,
-        ),
-        // The roles: one distinct shape and colour each, sized to the hit
-        // sphere (plan § 6).
-        ids::LANCER => p(
-            Shape::Cone {
-                radius: 0.8,
-                height: 4.2,
-            },
-            (1.0, 0.55, 0.05),
-            3.0,
-        ),
-        ids::BLOATER => p(Shape::Sphere(2.1), (0.45, 1.0, 0.15), 2.5),
-        ids::BROOD => p(
-            Shape::Capsule {
-                radius: 1.7,
-                length: 2.0,
-            },
-            (0.55, 0.15, 1.0),
-            2.5,
-        ),
-        ids::WARDEN => p(Shape::Cube(1.5), (0.1, 0.9, 1.0), 3.0),
-        ids::ELITE_AURA => p(Shape::Sphere(1.0), (1.0, 0.35, 0.05), 3.0),
-        ids::HUNTER => p(Shape::Sphere(3.0), (1.0, 0.1, 1.0), 6.0),
-        ids::GOLD_WARDEN => p(
-            Shape::Torus {
-                inner: 4.0,
-                outer: 8.0,
-            },
-            (1.0, 0.8, 0.1),
-            4.0,
-        ),
-        ids::MISSILE => p(
-            Shape::Capsule {
-                radius: 0.25,
-                length: 1.4,
-            },
-            (0.2, 0.9, 1.0),
-            10.0,
-        ),
-        ids::ENEMY_SHOT => p(Shape::Sphere(0.5), (1.0, 0.3, 0.1), 12.0),
-        _ => p(Shape::Sphere(1.0), (0.5, 0.5, 0.5), 0.0),
-    }
-}
-
-impl Placeholder {
-    pub fn mesh(&self) -> Mesh {
-        match self.shape {
-            Shape::Cone { radius, height } => Cone { radius, height }.into(),
-            Shape::Sphere(r) => Sphere::new(r).mesh().ico(1).unwrap(),
-            Shape::Torus { inner, outer } => Torus::new(inner, outer).into(),
-            Shape::Capsule { radius, length } => Capsule3d::new(radius, length).into(),
-            Shape::Cube(h) => Cuboid::from_length(h * 2.0).into(),
-        }
-    }
-
-    pub fn material(&self) -> StandardMaterial {
-        StandardMaterial {
-            base_color: Color::from(self.color),
-            emissive: self.color * self.glow,
-            ..default()
-        }
-    }
-
-    /// The elite aura's placeholder: a faint additive shell (unlit, so it
-    /// reads as a glow around the model, not a solid ball).
-    pub fn aura_material(&self) -> StandardMaterial {
-        StandardMaterial {
-            base_color: Color::from(self.color).with_alpha(0.22),
-            emissive: self.color * self.glow * 0.4,
-            alpha_mode: AlphaMode::Add,
-            unlit: true,
-            cull_mode: None,
-            ..default()
-        }
-    }
-
-    /// The tip of a cone (or capsule) in its own frame (+Y); the centre for
-    /// round shapes. The placeholder ship puts its nose marker here.
-    pub fn nose(&self) -> Vec3 {
-        match self.shape {
-            Shape::Cone { height, .. } => Vec3::Y * height * 0.5,
-            Shape::Capsule { radius, length } => Vec3::Y * (length * 0.5 + radius),
-            _ => Vec3::ZERO,
-        }
-    }
-
-    /// Rotation that points the primitive's long axis (+Y) along -Z, the
-    /// sim's forward; round shapes don't care.
-    pub fn facing(&self) -> Quat {
-        match self.shape {
-            Shape::Cone { .. } | Shape::Capsule { .. } => {
-                Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
-            }
-            _ => Quat::IDENTITY,
-        }
-    }
-}
-
 /// How an ID is drawn.
 #[derive(Clone)]
 pub enum Look {
@@ -381,11 +145,12 @@ impl Look {
 pub struct Models(HashMap<&'static str, Look>);
 
 impl Models {
-    /// The look for `id`: the shipped model, else its placeholder.
+    /// The look for `id`: the shipped model (`oni_models::shipped`), else
+    /// its placeholder. Without an asset server (tests) every ID is a
+    /// placeholder.
     pub fn look(
         &mut self,
         id: &'static str,
-        art: &mut ContentImages,
         server: Option<&AssetServer>,
         meshes: &mut Assets<Mesh>,
         mats: &mut Assets<StandardMaterial>,
@@ -394,7 +159,7 @@ impl Models {
         if let Some(look) = self.0.get(id) {
             return look.clone();
         }
-        let shipped = server.zip(art.model(id));
+        let shipped = server.zip(oni_models::asset_path(id).zip(oni_models::read(id)));
         let look = match shipped {
             Some((server, (path, bytes))) => {
                 info!("model {id}: {path}");
@@ -417,14 +182,9 @@ impl Models {
             }
             None => {
                 let p = placeholder(id);
-                let material = if id == ids::ELITE_AURA {
-                    p.aura_material()
-                } else {
-                    p.material()
-                };
                 Look::Primitive {
                     mesh: meshes.add(p.mesh()),
-                    material: mats.add(material),
+                    material: mats.add(p.material_for(id)),
                     facing: p.facing(),
                 }
             }
@@ -434,80 +194,12 @@ impl Models {
     }
 }
 
-/// Index of the animation called `name` in a `.glb`'s JSON chunk.
-pub fn clip_index(glb: &[u8], name: &str) -> Option<usize> {
-    let len = u32::from_le_bytes(glb.get(12..16)?.try_into().ok()?) as usize;
-    if glb.get(16..20)? != b"JSON" {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(glb.get(20..20 + len)?).ok()?;
-    json.get("animations")?
-        .as_array()?
-        .iter()
-        .position(|a| a.get("name").and_then(|n| n.as_str()) == Some(name))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use content::ContentManifest;
 
-    const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
-
-    /// Both mechs ship as Art's files, byte for byte, with every ship clip.
-    #[test]
-    fn the_mechs_ship_as_is() {
-        let manifest = ContentManifest::load(format!("{ROOT}/manifest.json")).unwrap();
-        for (id, art) in [
-            (ids::SHIP, "mech_default.glb"),
-            (ids::SHIP_SLAB, "mech_slab.glb"),
-        ] {
-            let asset = manifest.asset(id).unwrap();
-            assert_eq!(asset.kind, "model/gltf-binary", "{id}");
-            let shipped = std::fs::read(manifest.processed_path(ROOT, id).unwrap()).unwrap();
-            let art = std::fs::read(format!(
-                "{}/../../design/art/battleship-mech-sd-3d/{art}",
-                env!("CARGO_MANIFEST_DIR")
-            ))
-            .unwrap();
-            assert!(shipped == art, "{id} differs from design/art");
-            assert_eq!(content::sha256_hex(&shipped), asset.hash, "{id}");
-            for name in CLIP_NAMES {
-                assert!(
-                    clip_index(&shipped, name).is_some(),
-                    "{id}: no `{name}` clip"
-                );
-            }
-        }
-    }
-
-    /// The nine void roster models ship as Art's files, byte for byte
-    /// (TAKOAI-182); the clipped roles have every role clip, trash and the
-    /// aura none needed.
-    #[test]
-    fn the_void_roster_ships_as_is() {
-        let manifest = ContentManifest::load(format!("{ROOT}/manifest.json")).unwrap();
-        for (id, art) in VOID_ROSTER {
-            let asset = manifest.asset(id).unwrap();
-            assert_eq!(asset.kind, "model/gltf-binary", "{id}");
-            let shipped = std::fs::read(manifest.processed_path(ROOT, id).unwrap()).unwrap();
-            let art = std::fs::read(format!(
-                "{}/../../design/art/void-3d/{art}",
-                env!("CARGO_MANIFEST_DIR")
-            ))
-            .unwrap();
-            assert!(shipped == art, "{id} differs from design/art");
-            assert_eq!(content::sha256_hex(&shipped), asset.hash, "{id}");
-            if CLIPPED_ROLES.contains(&id) {
-                for name in ROLE_CLIP_NAMES {
-                    assert!(
-                        clip_index(&shipped, name).is_some(),
-                        "{id}: no `{name}` clip"
-                    );
-                }
-            }
-        }
-    }
+    // The models themselves (contract, byte-for-byte vs design/art, clips,
+    // placeholders) are tested in `oni-models` (TAKOAI-191).
 
     #[test]
     fn mech_choice_maps_to_its_model_and_parses() {
@@ -528,41 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn every_model_id_is_stable_and_has_a_placeholder() {
-        for id in ids::ALL {
-            assert!(id.starts_with("core.battle.model."), "{id}");
-            assert_ne!(
-                placeholder(id),
-                placeholder("core.battle.model.unknown"),
-                "{id}"
-            );
-        }
-    }
-
-    /// Every role reads apart before Art's models: no two share a shape
-    /// and colour.
-    #[test]
-    fn role_placeholders_are_distinct() {
-        let roles = [
-            ids::SWARMER,
-            ids::SPITTER,
-            ids::LANCER,
-            ids::BLOATER,
-            ids::BROOD,
-            ids::WARDEN,
-            ids::HUNTER,
-            ids::GOLD_WARDEN,
-        ];
-        for (i, a) in roles.iter().enumerate() {
-            for b in &roles[i + 1..] {
-                assert_ne!(placeholder(a), placeholder(b), "{a} vs {b}");
-            }
-        }
-    }
-
-    #[test]
     fn unshipped_ids_fall_back_to_primitives() {
-        let mut art = ContentImages::repo();
         let mut models = Models::default();
         let (mut meshes, mut mats, mut graphs) = (
             Assets::<Mesh>::default(),
@@ -570,30 +228,24 @@ mod tests {
             Assets::<AnimationGraph>::default(),
         );
         for id in ids::ALL {
-            let look = models.look(id, &mut art, None, &mut meshes, &mut mats, &mut graphs);
+            let look = models.look(id, None, &mut meshes, &mut mats, &mut graphs);
             assert!(matches!(look, Look::Primitive { .. }), "{id}");
         }
-        // Without an asset server even the shipped models are primitives;
-        // with one, everything but the missile and the enemy shot is Art's
-        // model (the mechs, TAKOAI-178; the void roster, TAKOAI-182).
+        // With an asset server everything but the missile and the enemy
+        // shot is Art's model (the mechs, TAKOAI-178; the void roster,
+        // TAKOAI-182), loaded from `models://`.
         for id in ids::ALL {
             let shipped = id != ids::MISSILE && id != ids::ENEMY_SHOT;
-            assert_eq!(art.model(id).is_some(), shipped, "{id}");
+            assert_eq!(oni_models::asset_path(id).is_some(), shipped, "{id}");
         }
     }
 
-    /// The placeholder ship's nose marker sits on its tip, which `facing`
-    /// turns to the sim's forward (-Z).
+    /// The mech's player label is the catalogue's display name.
     #[test]
-    fn placeholder_ship_nose_points_forward() {
-        let p = placeholder(ids::SHIP);
-        let nose = p.facing() * p.nose();
-        assert!(nose.normalize().distance(Vec3::NEG_Z) < 1e-6, "{nose}");
-    }
-
-    #[test]
-    fn model_facing_turns_gltf_front_to_sim_forward() {
-        let f = MODEL_FACING * Vec3::Z;
-        assert!(f.distance(Vec3::NEG_Z) < 1e-6, "{f}");
+    fn mech_labels_match_the_catalogue() {
+        for m in [Mech::Default, Mech::Slab] {
+            let entry = oni_models::catalogue().model(m.model_id()).unwrap();
+            assert_eq!(entry.name, m.label());
+        }
     }
 }

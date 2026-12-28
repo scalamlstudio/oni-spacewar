@@ -113,15 +113,6 @@ impl ContentImages {
             .and_then(|bytes| String::from_utf8(bytes).ok())
     }
 
-    /// A shipped 3D model (`.glb`, design/BATTLE_3D_PLAN.md § 6): its path
-    /// for Bevy's asset server (relative to the assets directory) and its
-    /// bytes, or `None` if `id` isn't shipped.
-    pub fn model(&mut self, id: &str) -> Option<(String, Vec<u8>)> {
-        let bytes = self.read(id)?;
-        let path = self.manifest.as_ref()?.asset(id).ok()?.processed.clone();
-        Some((path, bytes))
-    }
-
     /// The processed bytes shipped under `id`.
     fn read(&mut self, id: &str) -> Option<Vec<u8>> {
         let root = self.root.clone().unwrap_or_else(|| "assets".into());

@@ -77,9 +77,9 @@ pub const OFFSCREEN_SIZE: UVec2 = UVec2::new(1280, 720);
 pub const SYNCTEST_STALL_UPDATES: u32 = 600;
 
 /// Bevy's asset server reads the same `assets/` directory as
-/// [`art::ContentImages`] (the working directory's), not the crate's, so a
-/// model's manifest path loads whatever `cargo run` sets
-/// `CARGO_MANIFEST_DIR` to.
+/// [`art::ContentImages`] (the working directory's). The 3D models come
+/// from the `models://` source instead (`oni_models`, registered in
+/// `main`).
 fn asset_plugin() -> AssetPlugin {
     let root = std::env::current_dir().unwrap_or_default().join("assets");
     AssetPlugin {
@@ -396,6 +396,9 @@ struct AppArgs(Args);
 fn main() {
     let args = parse_args();
     let mut app = App::new();
+    // Before `AssetPlugin`: the battle models load from `models://`
+    // (`crates/models/assets`, TAKOAI-191).
+    oni_models::placeholder::register_asset_source(&mut app);
     let content_status = load_content_status();
 
     if args.headless {

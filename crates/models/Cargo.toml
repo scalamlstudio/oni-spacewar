@@ -1,0 +1,23 @@
+[package]
+name = "oni-models"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The battle 3D models (TAKOAI-191): the shipped `.glb`s, the catalogue,
+# the contract checks and the placeholder registry, apart from the game.
+# Without the `bevy` feature it is the data side only (catalogue, `.glb`
+# reader, contract), which `content-pipeline` uses to import Art's files.
+[features]
+default = ["bevy"]
+bevy = ["dep:bevy"]
+
+[[bin]]
+name = "gallery"
+path = "src/bin/gallery.rs"
+required-features = ["bevy"]
+
+[dependencies]
+serde_json.workspace = true
+toml_edit = { version = "=0.25.15", default-features = false, features = ["parse"] }
+bevy = { workspace = true, optional = true }

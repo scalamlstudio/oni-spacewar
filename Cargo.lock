@@ -5019,6 +5019,7 @@ dependencies = [
  "image",
  "matchbox_socket",
  "oni-content",
+ "oni-models",
  "oni-sim",
  "serde",
  "serde_json",
@@ -5029,6 +5030,7 @@ name = "oni-content"
 version = "0.1.0"
 dependencies = [
  "image",
+ "oni-models",
  "serde",
  "serde_json",
  "sha2",
@@ -5040,6 +5042,15 @@ version = "0.1.0"
 dependencies = [
  "image",
  "libm",
+]
+
+[[package]]
+name = "oni-models"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "serde_json",
+ "toml_edit",
 ]
 
 [[package]]
