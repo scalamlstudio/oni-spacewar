@@ -252,8 +252,8 @@ The target shipped formats are:
   import are listed in its `KNOWN` (Art fixes) and the test fails on a new
   failure or on a listed one that no longer fails.
   TAKOAI-184 re-imported Art's TAKOAI-183 fixes (spitter, lancer, bloater,
-  brood); `KNOWN` holds only the Lancer's front check (`head` mesh centred
-  at z −0.08; TAKOAI-186's re-import moved only the node origin, to +0.02).
+  brood). TAKOAI-188 re-imported Art's `7e7c67a` (Lancer `head` mesh moved
+  forward to z +0.137), so `KNOWN` is empty and all nine models pass.
 
 Run the current pipeline after editing pack source files:
 

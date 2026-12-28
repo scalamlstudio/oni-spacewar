@@ -6,7 +6,7 @@
       "id": "core",
       "version": "0.2.0",
       "gameplay_affecting": false,
-      "content_hash": "e3c8f491c83572cccd947bf490b4c62c589decfeae0e48472710ce3ec9bc0682",
+      "content_hash": "19a3ae383c17e47d88a6d59581bd199751f37c2a59034e3a80700446ba5b10fb",
       "assets": [
         {
           "id": "core.audio.music.battle",
@@ -536,7 +536,7 @@
           "source": "source/core/battle/model/lancer.glb",
           "processed": "packs/core/processed/battle/model/lancer.glb",
           "compressed": "",
-          "hash": "b1263106581323e35f7a4c5e89cc984c55bf33d84f515f34c2860e51a65f862a",
+          "hash": "07b4c8c1214a9c6a9286ea2580a543877f736293829d2a4c39715a4cc418a8f9",
           "gameplay_affecting": false
         },
         {
