@@ -49,14 +49,13 @@ const ROSTER: [(&str, f32, Class); 9] = [
     ("elite_aura", 1.0, Class::Aura),
 ];
 
-/// Contract failures found when the models were imported (TAKOAI-182),
-/// as `(model, check)`. Each is Art's to fix.
-const KNOWN: [(&str, &str); 4] = [
-    ("lancer", "pivot"),
-    ("spitter", "materials"),
-    ("bloater", "size"),
-    ("brood", "size"),
-];
+/// Contract failures found when the models were imported, as
+/// `(model, check)`. Each is Art's to fix. TAKOAI-182 found four (lancer
+/// pivot, spitter materials, bloater and brood size); Art fixed them in
+/// TAKOAI-183 and TAKOAI-184 imported the fixes. Re-centring the Lancer
+/// put its `head` node just behind the origin (z −0.08), so it now fails
+/// the front check: back to Art.
+const KNOWN: [(&str, &str); 1] = [("lancer", "front")];
 
 const TOLERANCE: f32 = 0.2;
 const NAMES: [&str; 4] = ["primary", "secondary", "accent", "glow"];

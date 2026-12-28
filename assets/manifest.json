@@ -6,7 +6,7 @@
       "id": "core",
       "version": "0.2.0",
       "gameplay_affecting": false,
-      "content_hash": "626383afc340253e68bb6f59fdd055a0159e909dde97ff6c0c028a59cff829c2",
+      "content_hash": "78543a5e4cb302582b5d797a9770e9515084e7d2b67f11d936afa09cd141cc7b",
       "assets": [
         {
           "id": "core.audio.music.battle",
@@ -491,7 +491,7 @@
           "source": "source/core/battle/model/bloater.glb",
           "processed": "packs/core/processed/battle/model/bloater.glb",
           "compressed": "",
-          "hash": "876f26dfd422fee704671224c2830f2518a3d933bde636bdabc2baf57a59f92a",
+          "hash": "35880494a5467932691effa6b2ff0d163896bdff7e49d696fd89e32c65089ceb",
           "gameplay_affecting": false
         },
         {
@@ -500,7 +500,7 @@
           "source": "source/core/battle/model/brood.glb",
           "processed": "packs/core/processed/battle/model/brood.glb",
           "compressed": "",
-          "hash": "0dd71d7a086df739d89fd9be32877a30dc59cf3e5f7709f5a4481a08103dae36",
+          "hash": "6442a19172f1925a08b572802d024e603a4f16ce9af8e044a20435e2500ab6c6",
           "gameplay_affecting": false
         },
         {
@@ -536,7 +536,7 @@
           "source": "source/core/battle/model/lancer.glb",
           "processed": "packs/core/processed/battle/model/lancer.glb",
           "compressed": "",
-          "hash": "083c026265a6f169b383cd06ce793192ed9214de84b2a71d318a2d39fe9577ed",
+          "hash": "3e334ef0d10a0599e5226c6e6a9da8361f8093dbb7eebbebb2ff26588c35d163",
           "gameplay_affecting": false
         },
         {
@@ -563,7 +563,7 @@
           "source": "source/core/battle/model/spitter.glb",
           "processed": "packs/core/processed/battle/model/spitter.glb",
           "compressed": "",
-          "hash": "9269c64578789336fce172e58bdcde46000b7ab241416cbcf54d62db5b421661",
+          "hash": "d474b04c1f90fd0a06fe3afde0997accb4fb43c85cc5e6b2a8dab6598ab78b25",
           "gameplay_affecting": false
         },
         {

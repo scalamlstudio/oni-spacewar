@@ -251,6 +251,8 @@ The target shipped formats are:
   five role clips. It prints the table (`-- --nocapture`); failures found at
   import are listed in its `KNOWN` (Art fixes) and the test fails on a new
   failure or on a listed one that no longer fails.
+  TAKOAI-184 re-imported Art's TAKOAI-183 fixes (spitter, lancer, bloater,
+  brood); `KNOWN` holds only the Lancer's front check (`head` at z −0.08).
 
 Run the current pipeline after editing pack source files:
 
