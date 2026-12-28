@@ -53,8 +53,10 @@ const ROSTER: [(&str, f32, Class); 9] = [
 /// `(model, check)`. Each is Art's to fix. TAKOAI-182 found four (lancer
 /// pivot, spitter materials, bloater and brood size); Art fixed them in
 /// TAKOAI-183 and TAKOAI-184 imported the fixes. Re-centring the Lancer
-/// put its `head` node just behind the origin (z −0.08), so it now fails
-/// the front check: back to Art.
+/// put its `head` mesh just behind the origin (z −0.08), failing the front
+/// check. Art's `27ee3c8` (imported by TAKOAI-186) moved the `head` node's
+/// origin to z +0.02 but shifted its vertices back, so the mesh is still
+/// centred at z −0.08 and the check still fails: back to Art.
 const KNOWN: [(&str, &str); 1] = [("lancer", "front")];
 
 const TOLERANCE: f32 = 0.2;
