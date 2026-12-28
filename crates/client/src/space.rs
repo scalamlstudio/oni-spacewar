@@ -423,6 +423,7 @@ impl Plugin for SpaceViewPlugin {
                     sync_ships,
                     animate_ships,
                     sync_enemies,
+                    animate_roles,
                     sync_missiles,
                     sync_shots,
                     animate_fx,
@@ -564,6 +565,10 @@ struct ShipParts {
 struct Pool {
     built: bool,
     enemies: HashMap<u32, (Entity, SpaceEnemyKind)>,
+    /// Killed role models still playing `death`, by enemy ID (view only;
+    /// despawned when the clip ends, or at once if a rollback brings the
+    /// enemy back).
+    corpses: HashMap<u32, Entity>,
     missiles: Vec<Entity>,
     shots: Vec<Entity>,
 }
@@ -1042,6 +1047,88 @@ pub fn next_ship_clip(
     (want != current).then_some(want)
 }
 
+/// A role / elite clip (§ 6; TAKOAI-182). Swarmer and Spitter are rigid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleClip {
+    Idle,
+    Move,
+    Windup,
+    Attack,
+    Death,
+}
+
+impl RoleClip {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Move => "move",
+            Self::Windup => "windup",
+            Self::Attack => "attack",
+            Self::Death => "death",
+        }
+    }
+
+    /// `idle` and `move` loop; the rest play once and hold their last pose.
+    pub fn looping(self) -> bool {
+        matches!(self, Self::Idle | Self::Move)
+    }
+}
+
+/// What an enemy's clip is chosen from this frame: its sim state and this
+/// frame's (deduplicated, so rollback-safe) events. View only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoleCue {
+    /// A telegraph is up: Lancer charge line / Brood sac pulse (`windup`),
+    /// or a Blinking elite's mark.
+    pub windup: bool,
+    /// A Lancer dashing along its charge line.
+    pub charging: bool,
+    /// It fired this frame (`ShotFired`).
+    pub fired: bool,
+    pub moving: bool,
+}
+
+/// An enemy moving faster than this (sub-units per tick, 2 m/s) plays `move`.
+pub const ROLE_MOVE_SPEED: i64 = space::mps(2) as i64;
+
+impl RoleCue {
+    pub fn of(e: &SpaceEnemy, fired: bool) -> Self {
+        Self {
+            windup: e.windup > 0 || e.elite.as_ref().is_some_and(|el| el.blink > 0),
+            charging: e.dash > 0,
+            fired,
+            moving: e.vel.length_squared() > ROLE_MOVE_SPEED * ROLE_MOVE_SPEED,
+        }
+    }
+}
+
+/// The clip a role should switch to, or `None` to keep `current` (`done`:
+/// `current` has finished). `windup` holds while the telegraph is up; the
+/// telegraph's end (the Lancer's dash, the Brood's release), a dash or a
+/// shot plays `attack` once (a new shot restarts it); otherwise `move`
+/// while moving and `idle` while still. `death` is never chosen here: it
+/// plays when the enemy leaves the sim killed.
+pub fn next_role_clip(current: RoleClip, done: bool, cue: RoleCue) -> Option<RoleClip> {
+    use RoleClip::*;
+    if current == Death {
+        return None;
+    }
+    if cue.windup {
+        return (current != Windup).then_some(Windup);
+    }
+    if cue.charging {
+        return (current != Attack).then_some(Attack);
+    }
+    if current == Windup || cue.fired {
+        return Some(Attack);
+    }
+    if current == Attack && !done {
+        return None;
+    }
+    let want = if cue.moving { Move } else { Idle };
+    (want != current).then_some(want)
+}
+
 /// `--clip-tour`: the clip playing `secs` after the tour starts (`None`
 /// before it starts; the last clip holds after it ends). `len`: a clip's
 /// length at speed 1 (s), if the model has it.
@@ -1297,6 +1384,7 @@ fn teardown_scene(
         .iter()
         .chain(fx.iter())
         .chain(pool.enemies.drain().map(|(_, (e, _))| e))
+        .chain(pool.corpses.drain().map(|(_, e)| e))
         .chain(pool.missiles.drain(..))
         .chain(pool.shots.drain(..))
     {
@@ -1402,24 +1490,32 @@ fn enemy_scale(e: &SpaceEnemy) -> f32 {
 /// The elite aura's radius around an elite's hit sphere (m per m).
 const AURA_SCALE: f32 = 1.6;
 
+#[allow(clippy::too_many_arguments)]
 fn sync_enemies(
     mut commands: Commands,
     time: Res<Time>,
     world: Res<SpaceWorld>,
+    events: Res<SpaceEvents>,
     mut stores: ModelStores,
     mut pool: ResMut<Pool>,
     mut tfs: Query<&mut Transform>,
+    roles: Query<(), With<RoleAnim>>,
 ) {
     let pool = &mut *pool;
     let spin = time.elapsed_secs();
     for e in &world.enemies {
         let look = stores.look(enemy_model(e.kind));
+        let model = matches!(look, Look::Model { .. });
         let rot = match e.kind {
-            // The gold ring faces the ship and turns slowly.
-            SpaceEnemyKind::GoldWarden => Quat::from_rotation_z(spin),
-            // The Warden's cube tumbles slowly, the Brood bobs upright.
-            SpaceEnemyKind::Warden => Quat::from_euler(EulerRot::YXZ, spin * 0.7, spin * 0.4, 0.0),
-            SpaceEnemyKind::Brood => Quat::from_rotation_y(spin * 0.3),
+            // The placeholders' motion: the gold ring faces the ship and
+            // turns slowly, the Warden's cube tumbles, the Brood bobs
+            // upright. Art's models fly along their velocity and play
+            // their own clips (`animate_roles`).
+            SpaceEnemyKind::GoldWarden if !model => Quat::from_rotation_z(spin),
+            SpaceEnemyKind::Warden if !model => {
+                Quat::from_euler(EulerRot::YXZ, spin * 0.7, spin * 0.4, 0.0)
+            }
+            SpaceEnemyKind::Brood if !model => Quat::from_rotation_y(spin * 0.3),
             // A Lancer winding up already faces its charge line.
             SpaceEnemyKind::Lancer if e.windup > 0 || e.dash > 0 => {
                 along_velocity(e.aim) * look.facing()
@@ -1436,10 +1532,25 @@ fn sync_enemies(
                 }
             }
             None => {
+                // A rollback brought a killed enemy back: drop its corpse.
+                if let Some(corpse) = pool.corpses.remove(&e.id) {
+                    commands.entity(corpse).despawn();
+                }
                 let ent = spawn_look(&mut commands, &look, tf);
+                if let Look::Model {
+                    clips: Some(clips), ..
+                } = &look
+                {
+                    commands
+                        .entity(ent)
+                        .insert((EnemyView(e.id), RoleClips(clips.clone())))
+                        .observe(role_model_ready);
+                }
                 if e.elite.is_some() {
                     // The aura is a child sized to the elite's hit sphere
-                    // (in the model's unscaled frame).
+                    // (in the model's unscaled frame): Art's unit-radius
+                    // shell, scaled by code (§ 6 allows it for the aura,
+                    // never for the creature).
                     let aura = stores.look(models::ids::ELITE_AURA);
                     let r = e.kind.radius() as f32 / SUB_M as f32 * AURA_SCALE;
                     let child =
@@ -1450,14 +1561,157 @@ fn sync_enemies(
             }
         }
     }
-    // Gone from the sim (killed, or rolled back before its spawn).
+    // Gone from the sim (killed, recalled, or rolled back before its
+    // spawn). A killed role model stays as a corpse playing `death`.
+    let killed: Vec<u32> = events
+        .fresh()
+        .filter_map(|ev| match *ev {
+            SpaceEvent::Killed { id, .. } => Some(id),
+            _ => None,
+        })
+        .collect();
+    let corpses = &mut pool.corpses;
     pool.enemies.retain(|id, (ent, _)| {
         let alive = world.enemy_index(*id).is_some();
         if !alive {
-            commands.entity(*ent).despawn();
+            if killed.contains(id) && roles.contains(*ent) {
+                commands.entity(*ent).insert(Dying(0.0));
+                if let Some(old) = corpses.insert(*id, *ent) {
+                    commands.entity(old).despawn();
+                }
+            } else {
+                commands.entity(*ent).despawn();
+            }
         }
         alive
     });
+}
+
+/// A role model's clips, until its glTF scene has spawned.
+#[derive(Component)]
+struct RoleClips(models::Clips);
+
+/// The sim ID of the enemy a role model draws.
+#[derive(Component)]
+struct EnemyView(u32);
+
+/// A spawned role model's clip state (client only).
+#[derive(Component)]
+struct RoleAnim {
+    /// The entity with the scene's `AnimationPlayer`.
+    player: Entity,
+    clips: models::Clips,
+    current: RoleClip,
+}
+
+/// A killed role model playing `death`; seconds since the kill.
+#[derive(Component)]
+struct Dying(f32);
+
+/// A corpse is despawned this long after the kill even if its `death`
+/// clip hasn't reported finished (s).
+const CORPSE_MAX_SECS: f32 = 3.0;
+
+/// A role model's glTF scene has spawned: give its `AnimationPlayer` the
+/// role's graph and start `idle`. Nothing about the model is touched.
+fn role_model_ready(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    clips: Query<&RoleClips>,
+    mut players: Query<&mut AnimationPlayer>,
+) {
+    let root = ready.entity;
+    let Ok(RoleClips(clips)) = clips.get(root) else {
+        return;
+    };
+    for child in children.iter_descendants(root) {
+        let Ok(mut player) = players.get_mut(child) else {
+            continue;
+        };
+        let mut transitions = AnimationTransitions::new();
+        if let Some(node) = clips.node(RoleClip::Idle.name()) {
+            transitions
+                .play(&mut player, node, std::time::Duration::ZERO)
+                .repeat();
+        }
+        commands
+            .entity(child)
+            .insert((AnimationGraphHandle(clips.graph.clone()), transitions));
+        commands.entity(root).insert(RoleAnim {
+            player: child,
+            clips: clips.clone(),
+            current: RoleClip::Idle,
+        });
+        break;
+    }
+}
+
+/// Plays each role model's clip from its sim state and this frame's events
+/// ([`next_role_clip`]), crossfading [`CLIP_FADE_SECS`]; plays `death` on
+/// corpses and despawns them when it ends. View only: it reads the sim,
+/// never writes it, so a rollback just picks the clip again.
+#[allow(clippy::type_complexity)]
+fn animate_roles(
+    mut commands: Commands,
+    time: Res<Time>,
+    world: Res<SpaceWorld>,
+    events: Res<SpaceEvents>,
+    mut pool: ResMut<Pool>,
+    mut roles: Query<(Entity, &EnemyView, &mut RoleAnim, Option<&mut Dying>)>,
+    mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
+) {
+    let fired: Vec<u32> = events
+        .fresh()
+        .filter_map(|ev| match *ev {
+            SpaceEvent::ShotFired { enemy, .. } => Some(enemy),
+            _ => None,
+        })
+        .collect();
+    let fade = std::time::Duration::from_secs_f32(CLIP_FADE_SECS);
+    for (ent, view, mut anim, dying) in &mut roles {
+        let Ok((mut player, mut transitions)) = players.get_mut(anim.player) else {
+            continue;
+        };
+        let done = anim
+            .clips
+            .node(anim.current.name())
+            .and_then(|n| player.animation(n))
+            .is_none_or(|a| a.is_finished());
+        if let Some(mut dying) = dying {
+            dying.0 += time.delta_secs();
+            if anim.current != RoleClip::Death {
+                anim.current = RoleClip::Death;
+                match anim.clips.node(RoleClip::Death.name()) {
+                    Some(node) => {
+                        transitions.play(&mut player, node, fade);
+                    }
+                    None => dying.0 = CORPSE_MAX_SECS,
+                }
+            } else if done || dying.0 >= CORPSE_MAX_SECS {
+                commands.entity(ent).despawn();
+                if pool.corpses.get(&view.0) == Some(&ent) {
+                    pool.corpses.remove(&view.0);
+                }
+            }
+            continue;
+        }
+        let Some(i) = world.enemy_index(view.0) else {
+            continue;
+        };
+        let cue = RoleCue::of(&world.enemies[i], fired.contains(&view.0));
+        let Some(next) = next_role_clip(anim.current, done, cue) else {
+            continue;
+        };
+        anim.current = next;
+        let Some(node) = anim.clips.node(next.name()) else {
+            continue;
+        };
+        let active = transitions.play(&mut player, node, fade);
+        if next.looping() {
+            active.repeat();
+        }
+    }
 }
 
 /// Keeps `pool` at least `n` hidden entities long, then places the first
@@ -1992,6 +2246,62 @@ mod tests {
             world.ships[0].hull,
             r.kills
         );
+    }
+
+    #[test]
+    fn role_clips_follow_the_telegraph() {
+        use RoleClip::*;
+        let cue = |windup, charging, fired, moving| RoleCue {
+            windup,
+            charging,
+            fired,
+            moving,
+        };
+        let still = cue(false, false, false, false);
+        // Idle ↔ move with speed.
+        assert_eq!(next_role_clip(Idle, true, still), None);
+        assert_eq!(
+            next_role_clip(Idle, true, cue(false, false, false, true)),
+            Some(Move)
+        );
+        assert_eq!(next_role_clip(Move, false, still), Some(Idle));
+        // The telegraph holds `windup`, its end plays `attack` once.
+        assert_eq!(
+            next_role_clip(Move, false, cue(true, false, false, true)),
+            Some(Windup)
+        );
+        assert_eq!(
+            next_role_clip(Windup, true, cue(true, false, false, false)),
+            None
+        );
+        assert_eq!(next_role_clip(Windup, true, still), Some(Attack));
+        assert_eq!(next_role_clip(Attack, false, still), None);
+        assert_eq!(next_role_clip(Attack, true, still), Some(Idle));
+        // A Lancer's dash is `attack`; a shot (re)starts it.
+        assert_eq!(
+            next_role_clip(Windup, true, cue(false, true, false, true)),
+            Some(Attack)
+        );
+        assert_eq!(
+            next_role_clip(Attack, false, cue(false, true, false, true)),
+            None
+        );
+        assert_eq!(
+            next_role_clip(Move, false, cue(false, false, true, true)),
+            Some(Attack)
+        );
+        assert_eq!(
+            next_role_clip(Attack, false, cue(false, false, true, false)),
+            Some(Attack)
+        );
+        // `death` is final.
+        assert_eq!(
+            next_role_clip(Death, true, cue(true, true, true, true)),
+            None
+        );
+        for c in [Idle, Move, Windup, Attack, Death] {
+            assert!(models::ROLE_CLIP_NAMES.contains(&c.name()), "{c:?}");
+        }
     }
 
     #[test]

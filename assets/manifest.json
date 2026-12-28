@@ -6,7 +6,7 @@
       "id": "core",
       "version": "0.2.0",
       "gameplay_affecting": false,
-      "content_hash": "f46eef033ec33602fc95dae0aa8d84debfe16461393a1b4da8f6a54b3507d1ec",
+      "content_hash": "626383afc340253e68bb6f59fdd055a0159e909dde97ff6c0c028a59cff829c2",
       "assets": [
         {
           "id": "core.audio.music.battle",
@@ -486,6 +486,60 @@
           "gameplay_affecting": false
         },
         {
+          "id": "core.battle.model.bloater",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/bloater.glb",
+          "processed": "packs/core/processed/battle/model/bloater.glb",
+          "compressed": "",
+          "hash": "876f26dfd422fee704671224c2830f2518a3d933bde636bdabc2baf57a59f92a",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.brood",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/brood.glb",
+          "processed": "packs/core/processed/battle/model/brood.glb",
+          "compressed": "",
+          "hash": "0dd71d7a086df739d89fd9be32877a30dc59cf3e5f7709f5a4481a08103dae36",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.elite_aura",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/elite_aura.glb",
+          "processed": "packs/core/processed/battle/model/elite_aura.glb",
+          "compressed": "",
+          "hash": "1b32d318868cfea74a16b058cf665acf6df00e5e1d98181b39c64399a1c57c1a",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.gold_warden",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/gold_warden.glb",
+          "processed": "packs/core/processed/battle/model/gold_warden.glb",
+          "compressed": "",
+          "hash": "723bf8c93a0b404d755e9b1edf166d7e2ce01214345272438a1bce9e2afde9a1",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.hunter",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/hunter.glb",
+          "processed": "packs/core/processed/battle/model/hunter.glb",
+          "compressed": "",
+          "hash": "edb0fd7e27d5cdb52a2b0aa54720bb97522dfc2001ef809d2285b410f1feabe8",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.lancer",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/lancer.glb",
+          "processed": "packs/core/processed/battle/model/lancer.glb",
+          "compressed": "",
+          "hash": "083c026265a6f169b383cd06ce793192ed9214de84b2a71d318a2d39fe9577ed",
+          "gameplay_affecting": false
+        },
+        {
           "id": "core.battle.model.mech",
           "kind": "model/gltf-binary",
           "source": "source/core/battle/model/mech.glb",
@@ -501,6 +555,33 @@
           "processed": "packs/core/processed/battle/model/mech_slab.glb",
           "compressed": "",
           "hash": "0968e6a3f04a554a3e52ec4402ea2f5ef40d5d802e0dc3154bad02dd6843c2f5",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.spitter",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/spitter.glb",
+          "processed": "packs/core/processed/battle/model/spitter.glb",
+          "compressed": "",
+          "hash": "9269c64578789336fce172e58bdcde46000b7ab241416cbcf54d62db5b421661",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.swarmer",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/swarmer.glb",
+          "processed": "packs/core/processed/battle/model/swarmer.glb",
+          "compressed": "",
+          "hash": "9d4447a94d6e32ffc045fb2d5b6d579df7410be6d03e9f656805a21cea39f2b2",
+          "gameplay_affecting": false
+        },
+        {
+          "id": "core.battle.model.warden",
+          "kind": "model/gltf-binary",
+          "source": "source/core/battle/model/warden.glb",
+          "processed": "packs/core/processed/battle/model/warden.glb",
+          "compressed": "",
+          "hash": "19ee8f8e2adbdbad241e93e065627d2398cc31f34e99ed51cdd2e1a13d2bd246",
           "gameplay_affecting": false
         },
         {

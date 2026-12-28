@@ -69,6 +69,33 @@ pub const IDLE_CLIP: &str = "idle";
 /// `dash`, `fire`, `hit`, `down`). A model's clips with these names go
 /// into its animation graph; missing ones are simply not played.
 pub const CLIP_NAMES: [&str; 6] = ["idle", "fly", "dash", "fire", "hit", "down"];
+/// The role and elite clips (§ 6: `idle`, `move`, `windup`, `attack`,
+/// `death`), played by `space::animate_roles`. Trash is rigid.
+pub const ROLE_CLIP_NAMES: [&str; 5] = ["idle", "move", "windup", "attack", "death"];
+/// The void roster Art ships under `design/art/void-3d/` (TAKOAI-176),
+/// imported as-is (TAKOAI-182): (model ID, file).
+#[cfg(test)]
+pub const VOID_ROSTER: [(&str, &str); 9] = [
+    (ids::SWARMER, "swarmer.glb"),
+    (ids::SPITTER, "spitter.glb"),
+    (ids::LANCER, "lancer.glb"),
+    (ids::BLOATER, "bloater.glb"),
+    (ids::BROOD, "brood.glb"),
+    (ids::WARDEN, "warden.glb"),
+    (ids::HUNTER, "hunter.glb"),
+    (ids::GOLD_WARDEN, "gold_warden.glb"),
+    (ids::ELITE_AURA, "elite_aura.glb"),
+];
+/// The roster models that carry the role clips (the rest are rigid).
+#[cfg(test)]
+pub const CLIPPED_ROLES: [&str; 6] = [
+    ids::LANCER,
+    ids::BLOATER,
+    ids::BROOD,
+    ids::WARDEN,
+    ids::HUNTER,
+    ids::GOLD_WARDEN,
+];
 
 /// Which mech a player's battleship is drawn as (Settings › Battle ›
 /// Mech, `--mech`). Cosmetic: it travels in the launch config
@@ -136,6 +163,16 @@ impl ShipMechs {
             .collect::<Option<Vec<_>>>()
             .map(Self)
     }
+}
+
+/// Every clip name a model's animation graph is built from: the ship's,
+/// then the roles' not already listed.
+fn graph_clip_names() -> impl Iterator<Item = &'static str> {
+    CLIP_NAMES.into_iter().chain(
+        ROLE_CLIP_NAMES
+            .into_iter()
+            .filter(|n| !CLIP_NAMES.contains(n)),
+    )
 }
 
 /// A shipped model's animation graph and the node of each clip it has.
@@ -316,7 +353,8 @@ impl Placeholder {
 /// How an ID is drawn.
 #[derive(Clone)]
 pub enum Look {
-    /// A shipped model: its glTF scene, and the [`CLIP_NAMES`] clips it has.
+    /// A shipped model: its glTF scene, and the [`CLIP_NAMES`] /
+    /// [`ROLE_CLIP_NAMES`] clips it has.
     Model {
         scene: Handle<WorldAsset>,
         clips: Option<Clips>,
@@ -360,9 +398,8 @@ impl Models {
         let look = match shipped {
             Some((server, (path, bytes))) => {
                 info!("model {id}: {path}");
-                let found: Vec<(&'static str, usize)> = CLIP_NAMES
-                    .iter()
-                    .filter_map(|&name| clip_index(&bytes, name).map(|i| (name, i)))
+                let found: Vec<(&'static str, usize)> = graph_clip_names()
+                    .filter_map(|name| clip_index(&bytes, name).map(|i| (name, i)))
                     .collect();
                 let clips = (!found.is_empty()).then(|| {
                     let (graph, nodes) = AnimationGraph::from_clips(found.iter().map(|&(_, i)| {
@@ -444,6 +481,34 @@ mod tests {
         }
     }
 
+    /// The nine void roster models ship as Art's files, byte for byte
+    /// (TAKOAI-182); the clipped roles have every role clip, trash and the
+    /// aura none needed.
+    #[test]
+    fn the_void_roster_ships_as_is() {
+        let manifest = ContentManifest::load(format!("{ROOT}/manifest.json")).unwrap();
+        for (id, art) in VOID_ROSTER {
+            let asset = manifest.asset(id).unwrap();
+            assert_eq!(asset.kind, "model/gltf-binary", "{id}");
+            let shipped = std::fs::read(manifest.processed_path(ROOT, id).unwrap()).unwrap();
+            let art = std::fs::read(format!(
+                "{}/../../design/art/void-3d/{art}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap();
+            assert!(shipped == art, "{id} differs from design/art");
+            assert_eq!(content::sha256_hex(&shipped), asset.hash, "{id}");
+            if CLIPPED_ROLES.contains(&id) {
+                for name in ROLE_CLIP_NAMES {
+                    assert!(
+                        clip_index(&shipped, name).is_some(),
+                        "{id}: no `{name}` clip"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn mech_choice_maps_to_its_model_and_parses() {
         assert_eq!(Mech::default().model_id(), ids::SHIP);
@@ -508,10 +573,11 @@ mod tests {
             let look = models.look(id, &mut art, None, &mut meshes, &mut mats, &mut graphs);
             assert!(matches!(look, Look::Primitive { .. }), "{id}");
         }
-        // Without an asset server even the mechs are primitives; with one,
-        // only the two shipped mechs are models (TAKOAI-178).
+        // Without an asset server even the shipped models are primitives;
+        // with one, everything but the missile and the enemy shot is Art's
+        // model (the mechs, TAKOAI-178; the void roster, TAKOAI-182).
         for id in ids::ALL {
-            let shipped = id == ids::SHIP || id == ids::SHIP_SLAB;
+            let shipped = id != ids::MISSILE && id != ids::ENEMY_SHOT;
             assert_eq!(art.model(id).is_some(), shipped, "{id}");
         }
     }
