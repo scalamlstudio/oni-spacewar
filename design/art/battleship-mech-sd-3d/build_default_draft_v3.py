@@ -1,0 +1,80 @@
+import bpy, math, os
+from mathutils import Vector
+out=os.path.dirname(os.path.abspath(__file__)); variant='default-draft-v3'
+source=open(os.path.join(out,'build.py')).read()
+# Reuse the established rig and skinning helpers.
+exec(source[source.index("bpy.ops.object.select_all"):source.index("# body")])
+def plate(n, points, front, back, zone, bone, bevel=.025):
+    verts=[(x,front,z) for x,z in points]+[(x,back,z) for x,z in points]
+    k=len(points); faces=[tuple(reversed(range(k))),tuple(range(k,2*k))]
+    faces += [(i,(i+1)%k,(i+1)%k+k,i+k) for i in range(k)]
+    mesh=bpy.data.meshes.new(n); mesh.from_pydata(verts,[],faces); mesh.update()
+    ob=bpy.data.objects.new(n,mesh); bpy.context.collection.objects.link(ob)
+    if bevel:
+        bpy.context.view_layer.objects.active=ob; ob.select_set(True)
+        mod=ob.modifiers.new('Edge bevel','BEVEL'); mod.width=bevel; mod.segments=2
+        bpy.ops.object.modifier_apply(modifier=mod.name); ob.select_set(False)
+    return finish(ob,n,zone,bone)
+# Helmet: large angular shell, framed luminous chevron and cat ears.
+sphere('Helmet shell',(0,0,.87),(.57,.41,.46),'secondary','head')
+plate('Brow',[(-.57,1.00),(-.48,1.20),(-.27,1.34),(.27,1.34),(.48,1.20),(.57,1.00),(.43,.89),(0,.75),(-.43,.89)],-.38,-.22,'primary','head')
+plate('Visor frame',[(-.46,.93),(0,.76),(.46,.93),(.43,.70),(.24,.57),(-.24,.57),(-.43,.70)],-.423,-.35,'accent','head',.015)
+plate('Visor light',[(-.39,.87),(0,.72),(.39,.87),(.36,.74),(.20,.64),(-.20,.64),(-.36,.74)],-.442,-.42,'glow','head',.008)
+plate('Jaw',[(-.42,.70),(-.22,.58),(.22,.58),(.42,.70),(.36,.54),(.20,.48),(-.20,.48),(-.36,.54)],-.41,-.26,'secondary','head')
+box('Chin',(0,-.45,.53),(.20,.12,.14),'primary','head',.025)
+box('Crown ridge',(0,-.15,1.30),(.20,.48,.10),'primary','head',.025)
+for s in [-1,1]:
+    ear(s*.37)
+    # dark inset sits within ear
+    plate('Ear inset',[(s*.22,1.02),(s*.49,1.02),(s*.49,1.39)],-.095,-.075,'accent','head',.006)
+    box('Helmet side',(s*.53,0,.76),(.20,.48,.30),'secondary','head',.045)
+    box('Helmet side inset',(s*.64,-.03,.77),(.025,.27,.16),'accent','head',.01)
+# Trapezoid torso, stacked chest and skirt.
+plate('Chest core',[(-.63,.45),(.63,.45),(.52,-.16),(.33,-.30),(-.33,-.30),(-.52,-.16)],-.32,.30,'secondary','torso',.045)
+plate('Chest plate',[(-.38,.39),(.38,.39),(.29,-.13),(.18,-.22),(-.18,-.22),(-.29,-.13)],-.40,-.31,'primary','torso')
+plate('Chest inset',[(-.23,.30),(.23,.30),(.17,-.08),(.10,-.13),(-.10,-.13),(-.17,-.08)],-.425,-.40,'secondary','torso',.012)
+box('Pelvis',(0,0,-.38),(.70,.54,.30),'secondary','root',.06)
+plate('Center skirt',[(-.17,-.33),(.17,-.33),(.19,-.69),(.12,-.75),(-.12,-.75),(-.19,-.69)],-.37,-.24,'primary','root')
+for s in [-1,1]:
+    side='arm.L' if s>0 else 'arm.R'; leg='leg.L' if s>0 else 'leg.R'
+    box('Chest vent',(s*.44,-.35,.09),(.17,.07,.25),'accent','torso',.015)
+    for z in [0,.08,.16]: box('Chest vent slat',(s*.44,-.395,z),(.12,.02,.018),'secondary','torso',.004)
+    sphere('Shoulder joint',(s*.65,0,.35),(.22,.23,.22),'accent',side)
+    box('Upper arm',(s*.78,0,.03),(.34,.39,.44),'secondary',side,.05)
+    box('Shoulder cap',(s*.75,0,.42),(.62,.66,.30),'primary',side,.07,rot=(0,s*.10,s*-.16))
+    box('Shoulder lower rim',(s*.75,.01,.29),(.59,.62,.14),'secondary',side,.035,rot=(0,s*.10,s*-.16))
+    box('Shoulder inset',(s*.80,-.34,.42),(.37,.035,.16),'secondary',side,.025,rot=(0,0,s*-.16))
+    box('Gauntlet',(s*.87,-.01,-.29),(.51,.53,.48),'primary',side,.065)
+    box('Gauntlet cuff',(s*.87,-.01,-.51),(.48,.50,.14),'secondary',side,.035)
+    box('Gauntlet panel',(s*.87,-.29,-.24),(.28,.04,.22),'secondary',side,.02)
+    sphere('Fist',(s*.87,-.03,-.62),(.21,.22,.17),'accent',side)
+    for dx in [-.11,0,.11]: box('Knuckle',(s*.87+dx,-.22,-.60),(.09,.10,.12),'secondary',side,.025)
+    box('Hip skirt',(s*.37,-.23,-.48),(.34,.29,.34),'primary','root',.04,rot=(0,s*.12,0))
+    box('Hip inset',(s*.37,-.39,-.50),(.20,.04,.15),'accent','root',.015)
+    box('Thigh',(s*.38,0,-.70),(.43,.47,.40),'secondary',leg,.055)
+    box('Knee guard',(s*.39,-.27,-.84),(.40,.18,.30),'primary',leg,.035)
+    box('Knee inset',(s*.39,-.37,-.85),(.21,.025,.15),'accent',leg,.012)
+    box('Shin',(s*.40,0,-1.10),(.54,.55,.41),'primary',leg,.085)
+    box('Shin side plate',(s*.64,-.01,-1.09),(.17,.50,.30),'secondary',leg,.045)
+    box('Ankle',(s*.40,-.03,-1.29),(.48,.52,.16),'secondary',leg,.025)
+    box('Foot',(s*.40,-.13,-1.40),(.62,.80,.20),'secondary',leg,.06)
+    box('Toe armor',(s*.40,-.38,-1.37),(.50,.32,.16),'primary',leg,.035)
+    box('Toe vent',(s*.40,-.55,-1.39),(.29,.025,.08),'accent',leg,.01)
+# Compact pack and two short round nozzles.
+box('Backpack',(0,.41,.20),(.68,.31,.52),'secondary','torso',.055)
+box('Backpack upper',(0,.59,.32),(.57,.08,.19),'primary','torso',.025)
+box('Backpack vent',(0,.64,.35),(.34,.02,.07),'accent','torso',.008)
+for s in [-1,1]:
+    cyl('Thruster rim',(s*.17,.61,.02),.145,.13,'secondary','torso')
+    cyl('Thruster recess',(s*.17,.69,.02),.105,.04,'accent','torso')
+    cyl('Thruster light',(s*.17,.716,.02),.075,.018,'glow','torso')
+# Existing clip names and armature are preserved.
+exec(source[source.index("# animations as NLA tracks"):source.index("# Transparent stills")])
+# Place the approved source board on three reference planes, excluded from export.
+for name,loc,rotation in [('front',(0,1.5,0),(math.pi/2,0,0)),('side',(-2,0,0),(math.pi/2,0,math.pi/2)),('back',(0,-1.5,0),(math.pi/2,0,math.pi))]:
+    img=bpy.data.images.load(os.path.join(out,'default-reference-'+name+'-v3.png'),check_existing=True)
+    bpy.ops.object.empty_add(type='IMAGE',location=loc,rotation=rotation)
+    ref=bpy.context.object; ref.name=name.title()+' reference'; ref.data=img
+    ref.empty_display_size=3.1; ref.color[3]=.5; ref.hide_render=True
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech_default-draft-v3.blend'))
+exec(source[source.index("# Transparent stills"):].replace("('chase',(0,28,6))","('rearquarter',(6,8,1))").replace("variant+'-'+name+'-v1.png'","variant+'-'+name+'.png'").replace("(0,-8,1)","(0,-8,0)").replace("(8,0,1)","(8,0,0)").replace("(0,8,1)","(0,8,0)").replace("(6,-8,3)","(-6,-8,0)").replace("(6,8,1)","(6,8,0)"))
