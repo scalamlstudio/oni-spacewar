@@ -134,14 +134,24 @@ contract goes back to Art (§ Who fixes art).
 | animation clip names | ship: `idle`, `fly`, `dash`, `fire`, `hit`, `down`; elites / roles: `idle`, `move`, `windup`, `attack`, `death`; trash: none required (rigid) |
 | budgets | trash ≤ 1.5 k triangles, unskinned, 1 material; roles and elites ≤ 8 k; Guardian ≤ 40 k; ship ≤ 30 k skinned |
 
-| model | hit radius | approx. size |
-|---|---:|---|
-| ship (mech) | ~1.5 m | ~3 m |
-| trash / Swarmer, shooter / Spitter | 1.3 m | ~2.6 m |
-| elite (any role) | 2.2 m | ~4.4 m |
-| Hunter | 3.5 m | ~7 m |
-| Warden (gold ring) | 8 m | ~16 m |
-| Guardian | to be set in M6 | ~30–40 m |
+Hit radius per model (the sim's normal, non-elite radius; the model's
+bounding sphere about the pivot must be within ±20% of it, checked by
+`crates/content/tests/void_contract.rs`). Trash (Swarmer) and shooters
+(Spitter) have exactly 1 material.
+
+| model | class | hit radius (±20%) | approx. size |
+|---|---|---:|---|
+| ship (mech) | ship | ~1.5 m | ~3 m |
+| Swarmer | trash, 1 material | 1.3 m | ~2.6 m |
+| Spitter | shooter, 1 material | 1.3 m | ~2.6 m |
+| Lancer | role | 1.6 m | ~3.2 m |
+| Bloater | role | 2.1 m | ~4.2 m |
+| Brood | role | 2.6 m | ~5.2 m |
+| Warden | role | 2.0 m | ~4 m |
+| Hunter | role | 3.5 m | ~7 m |
+| Warden (gold ring) | role | 8.0 m | ~16 m |
+| elite (any role) | elite | 2.2 m | ~4.4 m |
+| Guardian | boss | to be set in M6 | ~30–40 m |
 
 How the client plays the ship clips (TAKOAI-167): `down` from hull 0 (held
 on its last pose); otherwise `hit` on damage, `dash` on a dash, `fire` on a
