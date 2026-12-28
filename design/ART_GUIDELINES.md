@@ -150,7 +150,7 @@ bounding sphere about the pivot must be within ±20% of it, checked by
 | Warden | role | 2.0 m | ~4 m |
 | Hunter | role | 3.5 m | ~7 m |
 | Warden (gold ring) | role | 8.0 m | ~16 m |
-| elite (any role) | elite | 2.2 m | ~4.4 m |
+| elite | its role's radius × `ELITE_SIZE_PCT` (140%) | its role's radius × 1.4 | its role's size × 1.4 |
 | Guardian | boss | to be set in M6 | ~30–40 m |
 
 How the client plays the ship clips (TAKOAI-167): `down` from hull 0 (held
