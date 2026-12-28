@@ -57,21 +57,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // 3D models (design/BATTLE_3D_PLAN.md § 6): copied and hashed, not
-    // zstd-bundled until patching needs it (`compressed` stays empty). The
-    // client loads the processed `.glb` with Bevy's glTF loader.
-    for file in discover(&assets_root.join("source/core"), "glb")? {
-        let bytes = fs::read(assets_root.join(&file.source))?;
-        write_bytes(&assets_root.join(&file.processed), &bytes)?;
-        assets.push(ContentAsset {
-            id: file.id,
-            kind: "model/gltf-binary".into(),
-            source: file.source,
-            processed: file.processed,
-            compressed: String::new(),
-            hash: sha256_hex(&bytes),
-            gameplay_affecting: false,
-        });
+    // 3D models (design/BATTLE_3D_PLAN.md § 6) live in the `oni-models`
+    // crate (TAKOAI-191), not the content pack: copy each catalogued
+    // model's Art source (`design/art/<art>`) to `crates/models/assets/
+    // <file>` byte for byte. The client loads them from `models://`.
+    let repo = assets_root.parent().unwrap_or(Path::new("."));
+    for m in &oni_models::catalogue().models {
+        let (Some(art), Some(file)) = (&m.art, &m.file) else {
+            continue;
+        };
+        let bytes = fs::read(repo.join("design/art").join(art))?;
+        write_bytes(&repo.join("crates/models/assets").join(file), &bytes)?;
+        println!(
+            "model {}: design/art/{art} -> crates/models/assets/{file}",
+            m.id
+        );
     }
 
     assets.sort_by(|a, b| a.id.cmp(&b.id));

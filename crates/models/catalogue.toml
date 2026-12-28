@@ -1,0 +1,215 @@
+# The battle 3D model catalogue (TAKOAI-191): every model the game and the
+# gallery know, by stable content ID. Data only: add a category or a model
+# here (and its `.glb` under `assets/`) and the gallery shows it with no code
+# change. ARCHITECTURE.md § Models crate, TESTING.md § Model gallery.
+#
+# [[category]]   id, name, note (optional). Listed in gallery order; a
+#                category with no models yet still shows (as "planned").
+# [[model]]      id        stable content ID (`core.battle.model.<name>`)
+#                file      the shipped `.glb` under `assets/` (omit: no model
+#                          ships yet, the placeholder primitive is drawn)
+#                art       Art's source under `design/art/`; `content-pipeline`
+#                          copies it to `file` byte for byte
+#                name      display name
+#                category  a [[category]] id
+#                sub       sub-category (free text)
+#                hit_radius the sim's hit radius in metres (the hit sphere;
+#                          omit for projectiles, which hit by distance)
+#                clips     the clips the `.glb` carries (checked by the tests)
+#                contract  ART_GUIDELINES § 3D models check: mech, trash,
+#                          role, aura (omit: not checked)
+#                tint      true: drawn with a per-player tint (the mechs)
+
+[[category]]
+id = "mechs"
+name = "Mechs"
+note = "Player ships"
+
+[[category]]
+id = "characters"
+name = "Characters"
+note = "Pilot and crew cats (TAKOAI-163)"
+
+[[category]]
+id = "void.swarm"
+name = "Void: swarm"
+note = "Trash"
+
+[[category]]
+id = "void.shooters"
+name = "Void: shooters"
+
+[[category]]
+id = "void.roles"
+name = "Void: roles"
+
+[[category]]
+id = "void.priority"
+name = "Void: priority / bosses"
+note = "The Guardian joins later"
+
+[[category]]
+id = "void.fish"
+name = "Void: fish-like"
+note = "From Art's next creature issue"
+
+[[category]]
+id = "void.bird"
+name = "Void: bird-like"
+note = "From Art's next creature issue"
+
+[[category]]
+id = "effects"
+name = "Effects"
+
+[[category]]
+id = "projectiles"
+name = "Projectiles"
+note = "Placeholders until Art ships them"
+
+# --- Mechs ------------------------------------------------------------------
+
+[[model]]
+id = "core.battle.model.mech"
+file = "mech.glb"
+art = "battleship-mech-sd-3d/mech_default.glb"
+name = "Default"
+category = "mechs"
+sub = "Player ship"
+hit_radius = 1.5
+clips = ["idle", "fly", "dash", "fire", "hit", "down"]
+contract = "mech"
+tint = true
+
+[[model]]
+id = "core.battle.model.mech_slab"
+file = "mech_slab.glb"
+art = "battleship-mech-sd-3d/mech_slab.glb"
+name = "Slab shield"
+category = "mechs"
+sub = "Player ship"
+hit_radius = 1.5
+clips = ["idle", "fly", "dash", "fire", "hit", "down"]
+contract = "mech"
+tint = true
+
+# --- Void -------------------------------------------------------------------
+# Hit radii are the sim's normal ones (`SpaceEnemyKind::radius`,
+# `roles::*_RADIUS`).
+
+[[model]]
+id = "core.battle.model.swarmer"
+file = "swarmer.glb"
+art = "void-3d/swarmer.glb"
+name = "Swarmer"
+category = "void.swarm"
+sub = "Trash"
+hit_radius = 1.3
+clips = []
+contract = "trash"
+
+[[model]]
+id = "core.battle.model.spitter"
+file = "spitter.glb"
+art = "void-3d/spitter.glb"
+name = "Spitter"
+category = "void.shooters"
+sub = "Trash shooter"
+hit_radius = 1.3
+clips = []
+contract = "trash"
+
+[[model]]
+id = "core.battle.model.lancer"
+file = "lancer.glb"
+art = "void-3d/lancer.glb"
+name = "Lancer"
+category = "void.roles"
+sub = "Charger"
+hit_radius = 1.6
+clips = ["idle", "move", "windup", "attack", "death"]
+contract = "role"
+
+[[model]]
+id = "core.battle.model.bloater"
+file = "bloater.glb"
+art = "void-3d/bloater.glb"
+name = "Bloater"
+category = "void.roles"
+sub = "Area denial"
+hit_radius = 2.1
+clips = ["idle", "move", "windup", "attack", "death"]
+contract = "role"
+
+[[model]]
+id = "core.battle.model.brood"
+file = "brood.glb"
+art = "void-3d/brood.glb"
+name = "Brood"
+category = "void.roles"
+sub = "Spawner"
+hit_radius = 2.6
+clips = ["idle", "move", "windup", "attack", "death"]
+contract = "role"
+
+[[model]]
+id = "core.battle.model.warden"
+file = "warden.glb"
+art = "void-3d/warden.glb"
+name = "Warden"
+category = "void.roles"
+sub = "Shield buffer"
+hit_radius = 2.0
+clips = ["idle", "move", "windup", "attack", "death"]
+contract = "role"
+
+[[model]]
+id = "core.battle.model.hunter"
+file = "hunter.glb"
+art = "void-3d/hunter.glb"
+name = "Hunter"
+category = "void.priority"
+sub = "Priority target"
+hit_radius = 3.5
+clips = ["idle", "move", "windup", "attack", "death"]
+contract = "role"
+
+[[model]]
+id = "core.battle.model.gold_warden"
+file = "gold_warden.glb"
+art = "void-3d/gold_warden.glb"
+name = "Gold-ring Warden"
+category = "void.priority"
+sub = "Priority target"
+hit_radius = 8.0
+clips = ["idle", "move", "windup", "attack", "death"]
+contract = "role"
+
+# --- Effects ----------------------------------------------------------------
+
+[[model]]
+id = "core.battle.model.elite_aura"
+file = "elite_aura.glb"
+art = "void-3d/elite_aura.glb"
+name = "Elite aura"
+category = "effects"
+sub = "Drawn at unit radius, scaled to each elite"
+hit_radius = 1.0
+clips = []
+contract = "aura"
+
+# --- Projectiles (no model yet: the placeholder primitive) -----------------
+
+[[model]]
+id = "core.battle.model.missile"
+name = "Missile"
+category = "projectiles"
+sub = "Player"
+clips = []
+
+[[model]]
+id = "core.battle.model.enemy_shot"
+name = "Enemy shot"
+category = "projectiles"
+sub = "Void"
+clips = []

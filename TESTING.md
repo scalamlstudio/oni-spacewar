@@ -22,8 +22,8 @@ turns that scan off for processes it starts.
 
 `ci/check.sh [scope...]`; no scope = the whole workspace in one cargo call
 (per-package `-p` lists resolve Bevy's features differently and rebuild it).
-Scopes: `lint`, `sim`, `client`, `content`, `galaxy`, `proto_flight`. Each CI
-workflow calls its own scopes: `determinism.yml` → `sim client`,
+Scopes: `lint`, `sim`, `client`, `content`, `galaxy`, `models`, `proto_flight`.
+Each CI workflow calls its own scopes: `determinism.yml` → `sim client models`,
 `content.yml` → `content`, `galaxy.yml` → `galaxy`.
 
 | step | covers | time |
@@ -111,6 +111,43 @@ issue asks for FPS, run a release build in real time, e.g.
 resimulation, the cost of a local game; `--fps` puts a counter on screen),
 and read the run report's frame-time line. For video, use the offscreen
 capture above, not a screen recording; GIFs are for still-like shots.
+
+## Model gallery
+
+    cargo run -p oni-models --bin gallery [-- --model lancer --sky --lineup ...]
+
+Every battle 3D model in `crates/models/catalogue.toml`, grouped by
+category in a sidebar (empty categories show as "planned"). No game, no sim.
+Pick a model to put it on a turntable: drag to orbit, wheel to zoom; the bar
+under the view switches auto-rotate, the background (neutral grey or the
+battle's dark sky with stars), the hit sphere, the line-up (the whole
+category side by side at true scale), the clip speed (1x / 0.5x) and loop /
+once, and plays any of the model's clips (or the rest pose). Mechs get a
+player-tint picker (P1–P4, the game's tints). The right panel shows the
+catalogue entry (ID, category, hit radius, file, Art source), the `.glb`'s
+size, bounding radius, triangles, materials and clips, and the contract
+result (PASS, or each failure). Keys: Up/Down model, R rotate, B background,
+H hit sphere, L line-up, S speed, O loop, Space replay, T tint, 0–9 clip.
+
+Flags: `--model ID|name`, `--clip NAME|rest`, `--sky`, `--hit-sphere`,
+`--lineup`, `--no-rotate`, `--tint 1-4`. `--offscreen OUT.png [--frames N]`
+renders one 1280×720 still with no window (like the client's
+`--offscreen`, works with the screen locked) once the models are loaded
+(at least N frames, default 150) and quits; use it for captures. Note that
+`cargo run -p oni-models` resolves Bevy's features on its own and can
+rebuild Bevy once; `cargo build --workspace` then running
+`$CARGO_TARGET_DIR/debug/gallery` avoids that.
+
+**Adding a model.** Art commits the `.glb` under `design/art/`. Add a
+`[[model]]` to `catalogue.toml` (`id`, `file`, `art`, `name`, `category`,
+`sub`, `hit_radius`, `clips`, `contract`, `tint`), run
+`cargo run --bin content-pipeline -- .` (copies `design/art/<art>` to
+`crates/models/assets/<file>`), and `ci/check.sh models`: the tests fail
+until the file is byte for byte Art's, its clips match the list and it meets
+its contract class. If the game draws it, add its ID to `oni_models::ids`
+(and a placeholder to `placeholder.rs`); the gallery needs no code.
+**Adding a category:** a `[[category]]` (`id`, `name`, optional `note`) in
+the order the sidebar shows it.
 
 ## Knobs
 

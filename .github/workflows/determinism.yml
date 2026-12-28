@@ -7,6 +7,9 @@ on:
     paths:
       - "crates/sim/**"
       - "crates/client/**"
+      - "crates/models/**"
+      - "design/art/battleship-mech-sd-3d/**"
+      - "design/art/void-3d/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "ci/determinism-gate.sh"
@@ -17,6 +20,9 @@ on:
     paths:
       - "crates/sim/**"
       - "crates/client/**"
+      - "crates/models/**"
+      - "design/art/battleship-mech-sd-3d/**"
+      - "design/art/void-3d/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "ci/determinism-gate.sh"
@@ -49,4 +55,4 @@ jobs:
       # ci/full-check.sh, run on request.
       - name: Check
         timeout-minutes: 3
-        run: ci/check.sh sim client
+        run: ci/check.sh sim client models

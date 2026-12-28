@@ -489,13 +489,8 @@ const SHIP_FIN: (f32, f32) = (1.8, 1.4);
 const SHIP_FIN_Z: f32 = 1.2;
 
 /// Player tints for the grayscale mech's `primary` material (§ 6) and the
-/// placeholder cone.
-const TINTS: [LinearRgba; 4] = [
-    LinearRgba::rgb(0.3, 0.8, 1.0),
-    LinearRgba::rgb(1.0, 0.75, 0.2),
-    LinearRgba::rgb(0.4, 1.0, 0.4),
-    LinearRgba::rgb(1.0, 0.4, 0.9),
-];
+/// placeholder cone (`oni_models`, shared with the gallery's tint picker).
+const TINTS: [LinearRgba; 4] = models::PLAYER_TINTS;
 
 #[derive(Resource)]
 struct Kit {
@@ -691,7 +686,6 @@ impl ModelStores<'_> {
     fn look(&mut self, id: &'static str) -> Look {
         self.models.look(
             id,
-            &mut self.art,
             self.server.as_deref(),
             &mut self.meshes,
             &mut self.mats,
@@ -1343,17 +1337,7 @@ fn ship_model_ready(
         return;
     };
     let tint = TINTS[view.0 % TINTS.len()];
-    let tinted = |k: f32| {
-        let c = base.base_color.to_linear();
-        StandardMaterial {
-            base_color: Color::from(LinearRgba::rgb(
-                c.red * tint.red * k,
-                c.green * tint.green * k,
-                c.blue * tint.blue * k,
-            )),
-            ..base.clone()
-        }
-    };
+    let tinted = |k: f32| oni_models::placeholder::tinted(&base, tint, k);
     let live = mats.add(tinted(1.0));
     let down = mats.add(tinted(0.25));
     for &p in &parts {

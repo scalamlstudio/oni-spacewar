@@ -9,6 +9,7 @@ on:
     paths:
       - "assets/**"
       - "crates/content/**"
+      - "crates/models/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/content.yml"
@@ -18,6 +19,7 @@ on:
     paths:
       - "assets/**"
       - "crates/content/**"
+      - "crates/models/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/content.yml"

@@ -66,7 +66,8 @@ crates/
     tests/asset_crop.rs crop check: no opaque pixel of a cut-out under assets/source/core/ touches its canvas edge
     tests/character_frames.rs  8-direction frame contract (canvas, feet baseline, visible height, margin) + processed == source
     tests/carrier_tiles.rs     Revision 3 carrier art: batch A IDs resolve, tiles are one cell, mask-picked walls join seamlessly
-    src/bin/content_pipeline.rs        source -> processed asset + zstd bundle + manifest
+    (the 3D model contract tests moved to `crates/models`, TAKOAI-191)
+    src/bin/content_pipeline.rs        source -> processed asset + zstd bundle + manifest; copies Art's 3D models into crates/models (from its catalogue)
     src/bin/content_manifest_diff.rs   compare manifests and list packs/assets a patch needs
     src/cutouts.rs                     background keying, sheet slicing, single-sprite crop, row-of-items cutout (extract_row_items, or at given columns: extract_row_items_at), resize
     src/bin/sprite_sheet_cutouts.rs    expression sheets -> portraits
@@ -74,6 +75,16 @@ crates/
     src/bin/enemy_art_import.rs        design/art/enemies (TAKOAI-114 Lancer / Bloater / Brood / Warden / Fissure Guardian and elite affix / effect source sheets) -> battle/enemy, battle/pose, battle/fx, battle/elite sources
     src/bin/carrier_tile_import.rs     design/art/carrier-furniture catalogues (batches A/B, patches, hull edge, berth floor) -> carrier/tile, carrier/item, carrier/berth, scaffold, front marker sources
     hull-wall/build-hull-wall-extra.py every reachable hull-edge case Art's catalogue lacks, drawn by Art's generator -> hull-wall/extra-v1/ (PNGs + catalogue)
+  models/             package `oni-models` — the battle 3D models, apart from the game (TAKOAI-191); see § Models crate
+    catalogue.toml      one entry per model: content ID, file, Art source, display name, category, sub-category, hit radius, clips, contract class, tint; the categories (data only)
+    assets/*.glb        the shipped models: Art's files from design/art/, byte for byte (content-pipeline copies them)
+    src/lib.rs          model IDs (`ids`), clip names, asset dir / `models://` path / bytes by ID (`shipped`, `asset_path`, `read`)
+    src/catalogue.rs    catalogue.toml parser (toml_edit) + validation; compiled in (`catalogue()`)
+    src/glb.rs          small .glb reader: JSON/BIN chunks, clip index, node transforms, positions, triangles, `stats`
+    src/contract.rs     ART_GUIDELINES § 3D models checks (mech; void trash / role / aura) -> Report (shared by the tests and the gallery)
+    src/placeholder.rs  feature `bevy`: placeholder registry (primitive per ID), MODEL_FACING, PLAYER_TINTS + `tinted`, `models://` asset source
+    src/bin/gallery.rs  feature `bevy`: the model gallery (categories sidebar, turntable, clips, info panel, tint, line-up, `--offscreen` still)
+    tests/contract.rs   contract (with KNOWN), byte-for-byte vs design/art, catalogue clips vs files, game IDs / files vs catalogue
   client/             package `oni-client`, bin `oni-spacewar` — everything else
     src/main.rs         CLI (synctest / p2p modes), app + GGRS session setup, ICE (STUN/TURN) config
     src/art.rs          ContentImages: shipped images and fonts by stable content ID (manifest -> processed file), cached; linear sampler + CPU mip chain
@@ -92,7 +103,7 @@ crates/
     src/space.rs        3D battle client (`--battle 3d`, M1–M3): mouse-look / keyboard / bot / `--autopilot` → NetInput with absolute aim, the autoplay pilot, the 3D view built while a SpaceWorld exists (models by content ID via `models`, the ship's mech per player (`models::ShipMechs`; placeholder cone + nose marker when no model ships) with its clips driven from ship state (`next_ship_clip`: down / hit / dash / fire one-shots, else fly / idle, crossfaded) and per-player `primary` tint, shots, fissure, chase camera at the sim's virtual eye (`--chase M` moves it for captures, negative = front view), gizmo crosshair + lock-cone ring + lock diamonds, end banners, FX from fx::SpaceEvents: Art's strips as camera-facing billboards, splash spheres, burst rings; `--shots` capture from `--shots-from S`, `--hit-spheres` debug overlay, `--reckless` capture pilot that goes down; view-only capture knobs (TAKOAI-169): `--cam-yaw DEG` orbits the chase camera about the ship, `--frame-all` frames every ship, `--clean` hides enemies / shots / FX / HUD, `--clip-tour` plays fly / dash / fire / hit / down at half speed with a held last pose and a clip label (`clip_tour_at`); `--fps` (TAKOAI-171) shows an FPS / frame-time counter for real-time captures)
     src/space_roles.rs  3D role telegraphs + elite labels (M5): Lancer charge line, Bloater blast sphere, Brood pulse, Warden shield sphere + tethers, Warding shimmer, Blink mark, burning spheres, chill ring (world-space gizmos); elite name + affix labels
     src/space_hud.rs    3D battle readability + HUD (M3, plan § 3): per-type priority markers (Hunter brackets, gold-ring Warden double chevron, elite crown), distance-sized off-screen pointers (trash capped to the nearest N by `(distance, id)`), always-on HP bars on screen and on pointers, fissure pointer, edge glow (24 sectors, 1/d² + wind-up boost; Settings picks glow vs arrows), goal line + hull / missile / burst / dash bars, damage numbers; every size and cap a named const
-    src/models.rs       3D models by stable content ID (`core.battle.model.<name>`, plan § 6): shipped `.glb` loaded with Bevy's glTF loader as-is, else a placeholder primitive from the registry
+    src/models.rs       3D models by stable content ID (`core.battle.model.<name>`, plan § 6), asked of `oni_models` by ID only: shipped `.glb` loaded from `models://` with Bevy's glTF loader as-is, else `oni_models`' placeholder primitive; Mech / ShipMechs (per-player mech pick)
     src/fx.rs           battle hit / kill feedback from sim events: EventLog<E> (dedupe by frame + key; BattleEvents for 2D, SpaceEvents for 3D), hit flash, Art's spark / burst / impact strips and the role death / Bloater explosion key poses, damage numbers, screen shake, render-only hit-stop, full-screen flash (Guardian phase change / death)
     src/audio.rs        placeholder CC0 battle sound: effects from sim events (2D `SimEvent`s and, via SpaceAudioPlugin, 3D `SpaceEvent`s), looping battle music for either battle, volumes from settings
     src/input.rs        mouse + keyboard / bot → NetInput (ReadInputs)
@@ -105,7 +116,9 @@ crates/
 ```
 
 Dependency direction is one-way for gameplay: `client → sim`, while content
-tooling is a sibling crate used only by the client and tools. `sim` depends only
+tooling is a sibling crate used only by the client and tools. `client →
+models` for the 3D models; `content → models` without its `bevy` feature
+(catalogue only), so the content crate stays Bevy-free. `sim` depends only
 on `serde`, so it cannot reach assets, the engine, the clock, the renderer or
 the network.
 
@@ -214,46 +227,70 @@ The target shipped formats are:
   Vorbis sound the same way (`audio/sfx/hit.ogg` -> `core.audio.sfx.hit`,
   kind `audio/ogg`; sources and licences in `audio/CREDITS.md`) plus the
   HUD text, and writes the zstd bundles and manifest. Images ship as PNG for now.
-  3D models (`.glb`, kind `model/gltf-binary`; e.g. `battle/model/mech.glb` ->
-  `core.battle.model.mech`) are copied and hashed but not zstd-bundled
-  (`compressed` is empty) until patching needs it (design/BATTLE_3D_PLAN.md
-  § 6). The client loads them with Bevy's glTF loader from the manifest's
-  processed path; the asset server's root is set to the working
-  directory's `assets/`, the same one `ContentImages` reads. Art's files
-  are imported byte for byte (`cp` from `design/art/...`). The ship has
-  two mechs (TAKOAI-178), both from `design/art/battleship-mech-sd-3d/`:
-  `mech_default.glb` as `core.battle.model.mech` (the default) and
-  `mech_slab.glb` as `core.battle.model.mech_slab` (the slab shield).
-  Each player's pick (`models::Mech`: Settings › Battle › Mech, or
-  `--mech default|slab[,...]`, which wins) travels in the launch config
-  (`mission::ShipLoadout::mech`, serde default `default`) and reaches the
-  view as `models::ShipMechs` by player handle, so peers draw each other's
-  mech. It is cosmetic: the sim never sees it. In the CLI SyncTest / p2p
-  runs there is no config exchange yet, so `--mech` takes a list by handle
-  that every peer passes the same, like `--players` and `--seed`.
-  `content/tests/mech_contract.rs` checks both files against
-  ART_GUIDELINES § 3D models (size ≈ 3 m ±20%, pivot at the bounds centre
-  within 0.3 m, +Z front by the visor and thrusters, the four materials,
-  the six clips, ≤ 30 k triangles, skinned); a failure goes to Art, never
-  into code. The only transform the client
-  applies is the § 6 contract's half turn from glTF +Z front to the sim's
-  -Z forward, plus the per-player tint of the `primary` material.
-  The void roster (TAKOAI-182) ships the same way: Art's nine
-  `design/art/void-3d/*.glb` (`swarmer`, `spitter`, `lancer`, `bloater`,
-  `brood`, `warden`, `hunter`, `gold_warden`, `elite_aura`) are copied byte
-  for byte to `battle/model/<name>.glb` (`models::tests::the_void_roster_ships_as_is`).
-  `content/tests/void_contract.rs` checks them against the same section:
-  every vertex goes through its node chain (the roster's parts sit under
-  transformed nodes), then bounding radius about the pivot = the sim's
-  normal hit radius for the kind ±20%, bounds centre within 20% of that
-  radius, `head` (else `glow`) on +Z, trash ≤ 1.5 k triangles / 1 material
-  / unskinned, roles and the aura ≤ 8 k, material names from the four, the
-  five role clips. It prints the table (`-- --nocapture`); failures found at
-  import are listed in its `KNOWN` (Art fixes) and the test fails on a new
-  failure or on a listed one that no longer fails.
-  TAKOAI-184 re-imported Art's TAKOAI-183 fixes (spitter, lancer, bloater,
-  brood). TAKOAI-188 re-imported Art's `7e7c67a` (Lancer `head` mesh moved
-  forward to z +0.137), so `KNOWN` is empty and all nine models pass.
+  3D models are not in the content pack since TAKOAI-191: they live in the
+  `oni-models` crate (§ Models crate), and the pipeline copies each
+  catalogued model's Art source into it.
+
+### Models crate (`crates/models`, TAKOAI-191)
+
+The battle 3D models live apart from the game. `crates/models/catalogue.toml`
+lists every model (content ID `core.battle.model.<name>`, `.glb` file, Art
+source under `design/art/`, display name, category, sub-category, the sim's
+hit radius, clips, contract class, per-player tint) and the categories the
+gallery groups them by, in order. It is data only: a model or category is
+added there with no code (TESTING.md § Model gallery). Categories today:
+Mechs (Default, Slab shield), Characters (planned, TAKOAI-163), Void: swarm
+(Swarmer), Void: shooters (Spitter), Void: roles (Lancer, Bloater, Brood,
+Warden), Void: priority / bosses (Hunter, Gold-ring Warden), Void: fish-like
+and Void: bird-like (planned), Effects (Elite aura), Projectiles (Missile,
+Enemy shot: placeholders, no model yet).
+
+- **Files.** The shipped `.glb`s are `crates/models/assets/<file>`, Art's
+  files byte for byte. `content-pipeline` copies them from `design/art/`
+  (the catalogue's `art`); there is no other copy (the old
+  `assets/source/core/battle/model/` and `assets/packs/.../battle/model/`
+  are gone, and the manifest has no model entries). The mechs come from
+  `design/art/battleship-mech-sd-3d/` (`mech_default.glb` as
+  `core.battle.model.mech`, `mech_slab.glb` as `core.battle.model.mech_slab`,
+  TAKOAI-178), the void roster from `design/art/void-3d/` (TAKOAI-182).
+- **Loading.** The client asks by ID only: `oni_models::asset_path(id)`
+  (`models://mech.glb`) and `read(id)` (bytes, for the clip indices).
+  `models://` is a Bevy asset source registered before `AssetPlugin`
+  (`placeholder::register_asset_source`), rooted at `oni_models::asset_dir()`:
+  `$ONI_MODELS_DIR` if set, else the crate's `assets/` (compile-time path;
+  there is no packaged build yet). An ID with no `file` (or no asset server,
+  in tests) gets its placeholder primitive (`placeholder::placeholder`), so
+  a model drops in with no code change.
+- **Transform.** The only transform the client applies is the § 6 contract's
+  half turn from glTF +Z front to the sim's -Z forward (`MODEL_FACING`),
+  plus the per-player tint of a mech's `primary` material
+  (`PLAYER_TINTS`, `tinted`). Each player's mech (`models::Mech`: Settings ›
+  Battle › Mech, or `--mech default|slab[,...]`, which wins) travels in the
+  launch config (`mission::ShipLoadout::mech`) and reaches the view as
+  `models::ShipMechs` by player handle; cosmetic, the sim never sees it.
+- **Contract** (`oni_models::contract`, tested in `tests/contract.rs`; was
+  `content/tests/mech_contract.rs` and `void_contract.rs`). Mech: largest
+  extent 2 × hit radius (3 m) ±20%, pivot at the bounds centre within 20% of
+  the hit radius, +Z front by the visor and thrusters, the four materials,
+  the six ship clips, ≤ 30 k triangles, skinned. Void: every vertex through
+  its node chain; bounding radius about the pivot = hit radius ±20%, bounds
+  centre within 20%, `head` (else `glow`) on +Z, trash ≤ 1.5 k triangles /
+  1 material / rigid, roles and the aura ≤ 8 k, material names from the
+  four, the five role clips. `cargo test -p oni-models -- --nocapture` prints
+  the table; failures found at import go in `KNOWN` (Art fixes) and the
+  test fails on a new failure or a listed one that no longer fails. `KNOWN`
+  is empty (TAKOAI-188): all eleven models pass. A failure goes to Art,
+  never into code. The same tests check every shipped file against its
+  `design/art/` source byte for byte, the catalogue's clip lists against
+  the files, and the game's `ids::ALL` and the `assets/` files against the
+  catalogue.
+- **Features.** `bevy` (default) adds the placeholder registry, the asset
+  source and the `gallery` binary; without it the crate is the catalogue,
+  `.glb` reader and contract only, which `content-pipeline` uses. The
+  workspace dependency turns default features off; the client asks for
+  `bevy`.
+- **Gallery.** `cargo run -p oni-models --bin gallery` (TESTING.md § Model
+  gallery): no game, no sim; reads the catalogue and the files at startup.
 
 Run the current pipeline after editing pack source files:
 
