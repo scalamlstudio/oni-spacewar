@@ -65,8 +65,12 @@ for side in (-1,1):
 
 # Scale all geometry and pivots about the hit-sphere centre.
 bpy.context.view_layer.update()
+points=[o.matrix_world @ v.co for o in parts for v in o.data.vertices]
+center=Vector(tuple((min(p[i] for p in points)+max(p[i] for p in points))/2 for i in range(3))) if kind=='lancer' else Vector((0,0,0))
+for o in parts: o.location-=center
+bpy.context.view_layer.update()
 radius=max((o.matrix_world @ v.co).length for o in parts for v in o.data.vertices)
-factor=1.55/radius
+factor={'lancer':1.6, 'bloater':2.1, 'brood':2.6}[kind]/radius
 for o in parts:
     o.location*=factor; o.scale*=factor
 bpy.ops.object.empty_add(type='PLAIN_AXES',location=(0,0,0)); root=bpy.context.object; root.name=kind
@@ -102,9 +106,10 @@ tris=sum(sum(len(p.vertices)-2 for p in o.data.polygons) for o in parts)
 print('MODEL_CHECK',kind,'triangles',tris,'radius',radius*factor,'clips',list(clips))
 
 # One transparent turnaround image, three views of the same static pose.
-root.animation_data_clear(); root.location=(-3.1,0,0); root.rotation_euler=(0,0,0); root.scale=(1,1,1)
+spacing=4.7 if kind=='brood' else 3.8 if kind=='bloater' else 3.1
+root.animation_data_clear(); root.location=(-spacing,0,0); root.rotation_euler=(0,0,0); root.scale=(1,1,1)
 for o in pulse: o.animation_data_clear()
-for x,angle in ((0,math.pi/2),(3.1,math.pi)):
+for x,angle in ((0,math.pi/2),(spacing,math.pi)):
     rotation=Matrix.Rotation(angle,3,'Z')
     for o in parts:
         c=o.copy(); c.data=o.data; bpy.context.collection.objects.link(c); c.parent=None
@@ -115,5 +120,5 @@ scene.render.film_transparent=True; scene.render.image_settings.file_format='PNG
 def light(loc,energy,size):
     bpy.ops.object.light_add(type='AREA',location=loc); o=bpy.context.object; o.data.energy=energy; o.data.shape='DISK'; o.data.size=size; o.rotation_euler=(Vector((0,0,0))-o.location).to_track_quat('-Z','Y').to_euler()
 light((0,-5,7),1100,7); light((2,4,5),900,6)
-bpy.ops.object.camera_add(location=(0,-11,5)); cam=bpy.context.object; cam.rotation_euler=(Vector((0,0,0))-cam.location).to_track_quat('-Z','Y').to_euler(); cam.data.type='ORTHO'; cam.data.ortho_scale=10; scene.camera=cam
+bpy.ops.object.camera_add(location=(0,-11,5)); cam=bpy.context.object; cam.rotation_euler=(Vector((0,0,0))-cam.location).to_track_quat('-Z','Y').to_euler(); cam.data.type='ORTHO'; cam.data.ortho_scale=15 if kind=='brood' else 12.5 if kind=='bloater' else 10; scene.camera=cam
 scene.render.filepath=os.path.join(OUT,kind+'-turnaround-v1.png'); bpy.ops.render.render(write_still=True)

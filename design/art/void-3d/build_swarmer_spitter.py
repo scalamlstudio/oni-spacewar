@@ -50,6 +50,21 @@ if kind=='spitter':
         tapered('sac rib',(side*.15,.57,.29),(side*.18,1.14,.19),.026,.008,primary)
     ellipsoid('muzzle glow',(0,-.73,-.08),(.08,.055,.08),glow,10,6)
 
+# Preserve Spitter's material color zones as vertex colors in one shared material.
+if kind=='spitter':
+    primary.name='source primary'
+    shared=bpy.data.materials.new('primary'); shared.use_nodes=True
+    nodes=shared.node_tree.nodes; shader=nodes.get('Principled BSDF')
+    shader.inputs['Roughness'].default_value=.36
+    color=nodes.new('ShaderNodeVertexColor'); color.layer_name='Color'
+    shared.node_tree.links.new(color.outputs['Color'],shader.inputs['Base Color'])
+    for part in list(bpy.context.scene.objects):
+        if part.type!='MESH': continue
+        original=part.data.materials[0]
+        layer=part.data.color_attributes.new(name='Color',type='BYTE_COLOR',domain='CORNER')
+        for loop in layer.data: loop.color=original.diffuse_color
+        part.data.materials.clear(); part.data.materials.append(shared)
+
 # Join to one pivot-centred mesh, then scale the full silhouette to 2.6m.
 bpy.ops.object.select_all(action='SELECT'); bpy.context.view_layer.objects.active=bpy.context.selected_objects[0]; bpy.ops.object.join(); obj=bpy.context.object; obj.name=kind
 bpy.ops.object.transform_apply(location=False,rotation=True,scale=True)
