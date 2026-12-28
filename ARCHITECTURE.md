@@ -238,6 +238,19 @@ The target shipped formats are:
   into code. The only transform the client
   applies is the § 6 contract's half turn from glTF +Z front to the sim's
   -Z forward, plus the per-player tint of the `primary` material.
+  The void roster (TAKOAI-182) ships the same way: Art's nine
+  `design/art/void-3d/*.glb` (`swarmer`, `spitter`, `lancer`, `bloater`,
+  `brood`, `warden`, `hunter`, `gold_warden`, `elite_aura`) are copied byte
+  for byte to `battle/model/<name>.glb` (`models::tests::the_void_roster_ships_as_is`).
+  `content/tests/void_contract.rs` checks them against the same section:
+  every vertex goes through its node chain (the roster's parts sit under
+  transformed nodes), then bounding radius about the pivot = the sim's
+  normal hit radius for the kind ±20%, bounds centre within 20% of that
+  radius, `head` (else `glow`) on +Z, trash ≤ 1.5 k triangles / 1 material
+  / unskinned, roles and the aura ≤ 8 k, material names from the four, the
+  five role clips. It prints the table (`-- --nocapture`); failures found at
+  import are listed in its `KNOWN` (Art fixes) and the test fails on a new
+  failure or on a listed one that no longer fails.
 
 Run the current pipeline after editing pack source files:
 
@@ -1325,12 +1338,27 @@ curve: tiers 1–5, an in-mission ramp, pack pulses and multiplayer scaling.
   down).
 - **Roles and elites in the client (M5).** Every kind has its model ID
   (`core.battle.model.<swarmer|spitter|lancer|bloater|brood|warden|hunter|gold_warden>`,
-  the shield Warden is `warden`, the gold ring `gold_warden`) with a
-  distinct placeholder primitive (Lancer orange spear cone, Bloater green
-  sphere, Brood violet capsule, Warden teal tumbling cube) until Art's
-  TAKOAI-176 models are imported as-is. An elite is drawn at its sim radius
-  (140%) with a child `core.battle.model.elite_aura` (placeholder: an
-  additive orange shell). `space_roles` draws the telegraphs as
+  the shield Warden is `warden`, the gold ring `gold_warden`), drawn as
+  Art's TAKOAI-176 model since TAKOAI-182 (the distinct placeholder
+  primitives stay in `models::placeholder` for unshipped IDs). Every
+  instance of a role shares that model's mesh and material handles, so
+  Bevy batches each (mesh, material) pair across all enemies; nothing is
+  cloned per enemy. Models fly along their velocity (the placeholders'
+  spins only apply to primitives). The clipped roles (Lancer, Bloater,
+  Brood, Warden, Hunter, gold ring) play `idle` / `move` / `windup` /
+  `attack` / `death` from sim state in `space::animate_roles`
+  (`next_role_clip`, `RoleCue`): `windup` while `windup > 0` (Lancer charge
+  line, Brood pulse) or a Blinking mark is up, `attack` once at the
+  telegraph's end, during a Lancer dash and on each `ShotFired`, then
+  `move` above 2 m/s, else `idle`; 0.15 s crossfades. A killed role
+  model (a `Killed` event) stays as a corpse (`Pool::corpses`, `Dying`)
+  playing `death`, despawned when it ends (≤ 3 s) or at once if a rollback
+  brings the enemy back; a recalled one just goes. It is view only, read
+  from the rolled-back state and deduplicated events. Swarmer and Spitter
+  are rigid. An elite is drawn at its sim radius (140%) with a child
+  `core.battle.model.elite_aura`: Art's unit-radius shell scaled by code to
+  `AURA_SCALE` × the hit radius (§ 6 allows scaling the aura, never the
+  creature). `space_roles` draws the telegraphs as
   world-space gizmos from sim state (charge line from `aim` while
   `windup`, blast sphere swelling with `Blast::progress_256`, Brood pulse,
   Warden range sphere + tether to every `shield_by` ally, Warding shimmer,
