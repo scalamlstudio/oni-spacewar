@@ -1,0 +1,121 @@
+import bpy, math, os
+from mathutils import Vector
+out=os.path.dirname(os.path.abspath(__file__)); variant='default-draft-v7'
+source=open(os.path.join(out,'build.py')).read()
+# Reuse the established rig and skinning helpers.
+exec(source[source.index("bpy.ops.object.select_all"):source.index("# body")])
+def plate(n, points, front, back, zone, bone, bevel=.025):
+    verts=[(x,front,z) for x,z in points]+[(x,back,z) for x,z in points]
+    k=len(points); faces=[tuple(reversed(range(k))),tuple(range(k,2*k))]
+    faces += [(i,(i+1)%k,(i+1)%k+k,i+k) for i in range(k)]
+    mesh=bpy.data.meshes.new(n); mesh.from_pydata(verts,[],faces); mesh.update()
+    ob=bpy.data.objects.new(n,mesh); bpy.context.collection.objects.link(ob)
+    if bevel:
+        bpy.context.view_layer.objects.active=ob; ob.select_set(True)
+        mod=ob.modifiers.new('Edge bevel','BEVEL'); mod.width=bevel; mod.segments=2
+        bpy.ops.object.modifier_apply(modifier=mod.name); ob.select_set(False)
+    return finish(ob,n,zone,bone)
+# Helmet: large angular shell, framed luminous chevron and cat ears.
+shell=sphere('Helmet shell',(0,.05,.91),(.58,.43,.46),'secondary','head')
+for poly in shell.data.polygons: poly.use_smooth=True
+plate('Brow',[(-.56,1.00),(-.48,1.17),(-.27,1.30),(.27,1.30),(.48,1.17),(.56,1.00),(.43,.89),(0,.78),(-.43,.89)],-.42,-.34,'primary','head',.045)
+plate('Visor frame',[(-.46,.93),(0,.76),(.46,.93),(.43,.70),(.24,.57),(-.24,.57),(-.43,.70)],-.423,-.35,'accent','head',.015)
+plate('Visor light',[(-.39,.87),(0,.72),(.39,.87),(.36,.74),(.20,.64),(-.20,.64),(-.36,.74)],-.442,-.42,'glow','head',.008)
+plate('Jaw',[(-.42,.70),(-.22,.58),(.22,.58),(.42,.70),(.36,.54),(.20,.48),(-.20,.48),(-.36,.54)],-.41,-.26,'secondary','head')
+box('Chin',(0,-.45,.53),(.20,.12,.14),'primary','head',.025)
+box('Crown ridge',(0,-.05,1.31),(.20,.65,.11),'primary','head',.025)
+plate('Central crown',[(-.11,1.35),(.11,1.35),(.14,1.15),(.09,1.09),(-.09,1.09),(-.14,1.15)],-.405,-.32,'secondary','head',.02)
+for s in [-1,1]:
+    # Sculpt a tapered, softly bevelled ear shell with an inset inner triangle.
+    points=[(s*.19,1.08),(s*.21,1.43),(s*.26,1.51),(s*.32,1.48),(s*.53,1.27),(s*.55,1.07)]
+    plate('Cat ear shell',points,-.13,.14,'primary','head',.035)
+    plate('Cat ear inner',[(s*.25,1.17),(s*.26,1.39),(s*.31,1.42),(s*.47,1.25),(s*.48,1.15)],-.151,-.13,'accent','head',.012)
+    box('Helmet side',(s*.53,0,.76),(.20,.48,.30),'secondary','head',.045)
+    box('Helmet side inset',(s*.64,-.03,.77),(.025,.27,.16),'accent','head',.01)
+# Raised rear helmet band and side cheek plates follow the turnaround.
+box('Rear crown band',(0,.405,1.02),(.20,.10,.50),'primary','head',.04)
+for s in [-1,1]:
+    box('Cheek armor',(s*.44,-.345,.66),(.22,.18,.22),'secondary','head',.045)
+    cyl('Cheek stud',(s*.43,-.445,.62),.045,.025,'accent','head')
+# Trapezoid torso, stacked chest and skirt.
+plate('Chest core',[(-.63,.45),(.63,.45),(.52,-.16),(.33,-.30),(-.33,-.30),(-.52,-.16)],-.38,.39,'secondary','torso',.045)
+plate('Chest plate',[(-.38,.39),(.38,.39),(.29,-.13),(.18,-.22),(-.18,-.22),(-.29,-.13)],-.40,-.31,'primary','torso')
+plate('Chest inset',[(-.23,.30),(.23,.30),(.17,-.08),(.10,-.13),(-.10,-.13),(-.17,-.08)],-.425,-.40,'secondary','torso',.012)
+box('Pelvis',(0,0,-.38),(.70,.54,.30),'secondary','root',.06)
+plate('Center skirt',[(-.17,-.33),(.17,-.33),(.19,-.69),(.12,-.75),(-.12,-.75),(-.19,-.69)],-.37,-.24,'primary','root')
+for s in [-1,1]:
+    side='arm.L' if s>0 else 'arm.R'; leg='leg.L' if s>0 else 'leg.R'
+    box('Chest vent',(s*.44,-.35,.09),(.17,.07,.25),'accent','torso',.015)
+    for z in [0,.08,.16]: box('Chest vent slat',(s*.44,-.395,z),(.12,.02,.018),'secondary','torso',.004)
+    sphere('Shoulder joint',(s*.65,0,.35),(.22,.23,.22),'accent',side)
+    box('Upper arm',(s*.78,0,.03),(.42,.55,.44),'secondary',side,.05)
+    plate('Shoulder cap',[(s*.48,.41),(s*.54,.57),(s*.72,.65),(s*1.00,.57),(s*1.12,.39),(s*1.04,.34),(s*.78,.43),(s*.58,.32)],-.35,.30,'primary',side,.045)
+    box('Shoulder lower rim',(s*.75,.01,.29),(.59,.62,.14),'secondary',side,.035,rot=(0,s*.10,s*-.16))
+    plate('Shoulder fascia',[(s*.56,.43),(s*.62,.54),(s*.75,.59),(s*.96,.53),(s*1.02,.44),(s*.80,.49),(s*.62,.38)],-.39,-.35,'primary',side,.012)
+    plate('Gauntlet',[(s*.62,-.12),(s*.70,-.02),(s*.98,-.04),(s*1.12,-.18),(s*1.12,-.43),(s*1.02,-.53),(s*.72,-.50),(s*.61,-.40)],-.30,.27,'primary',side,.045)
+    box('Gauntlet cuff',(s*.87,-.01,-.51),(.48,.50,.14),'secondary',side,.035)
+    plate('Gauntlet armor',[(s*.67,-.14),(s*.74,-.08),(s*.96,-.09),(s*1.06,-.19),(s*1.05,-.32),(s*.72,-.34),(s*.66,-.28)],-.34,-.30,'primary',side,.015)
+    box('Gauntlet inset',(s*.87,-.36,-.21),(.20,.025,.14),'secondary',side,.012)
+    sphere('Fist',(s*.87,-.03,-.62),(.21,.22,.17),'accent',side)
+    for dx in [-.11,0,.11]: box('Knuckle',(s*.87+dx,-.22,-.60),(.09,.10,.12),'secondary',side,.025)
+    box('Hip skirt',(s*.37,-.23,-.48),(.34,.29,.34),'primary','root',.04,rot=(0,s*.12,0))
+    box('Hip inset',(s*.37,-.39,-.50),(.20,.04,.15),'accent','root',.015)
+    box('Thigh',(s*.38,0,-.70),(.51,.63,.40),'secondary',leg,.055)
+    box('Knee guard',(s*.39,-.27,-.84),(.40,.18,.30),'primary',leg,.035)
+    box('Knee inset',(s*.39,-.37,-.85),(.21,.025,.15),'accent',leg,.012)
+    plate('Shin armor',[(s*.16,-.93),(s*.25,-.86),(s*.53,-.87),(s*.65,-.99),(s*.65,-1.22),(s*.55,-1.29),(s*.20,-1.29),(s*.13,-1.19)],-.30,.27,'primary',leg,.05)
+    box('Shin side plate',(s*.64,-.01,-1.09),(.17,.50,.30),'secondary',leg,.045)
+    box('Ankle',(s*.40,-.03,-1.29),(.48,.52,.16),'secondary',leg,.025)
+    plate('Foot',[(s*.08,-1.48),(s*.12,-1.31),(s*.22,-1.25),(s*.55,-1.25),(s*.67,-1.32),(s*.71,-1.48)],-.54,.25,'secondary',leg,.035)
+    plate('Toe armor',[(s*.11,-1.46),(s*.16,-1.34),(s*.25,-1.29),(s*.53,-1.29),(s*.63,-1.35),(s*.67,-1.46)],-.57,-.38,'primary',leg,.025)
+    box('Toe vent',(s*.40,-.55,-1.39),(.29,.025,.08),'accent',leg,.01)
+# Fitted overlapping rear hip and calf plates.
+for side in [-1,1]:
+    leg='leg.L' if side>0 else 'leg.R'
+    plate('Rear upper hip armor',[(side*.18,-.33),(side*.46,-.31),(side*.53,-.46),(side*.43,-.52),(side*.20,-.48)],.43,.34,'secondary','root',.025)
+    plate('Rear calf overlay',[(side*.20,-.91),(side*.51,-.91),(side*.58,-1.07),(side*.53,-1.18),(side*.21,-1.18)],.39,.30,'secondary',leg,.035)
+# Overlapping rear skirt plates and calf shells add depth to the rear silhouette.
+for s in [-1,1]:
+    leg='leg.L' if s>0 else 'leg.R'
+    plate('Rear skirt panel',[(s*.18,-.34),(s*.48,-.32),(s*.58,-.58),(s*.46,-.68),(s*.20,-.62)],.38,.25,'primary','root',.025)
+    box('Rear skirt inset',(s*.37,.405,-.52),(.20,.04,.12),'secondary','root',.012)
+    box('Rear calf shell',(s*.40,.26,-1.06),(.46,.20,.41),'primary',leg,.06)
+    box('Rear heel',(s*.40,.24,-1.38),(.53,.28,.20),'secondary',leg,.045)
+    box('Front toe inset',(s*.40,-.592,-1.39),(.22,.025,.045),'secondary',leg,.006)
+    for z in [-1.38,-1.40]:
+        box('Toe vent slat',(s*.40,-.61,z),(.19,.012,.009),'accent',leg,.002)
+# Compact pack and two short round nozzles.
+box('Rear waist armor',(0,.30,-.43),(.55,.16,.35),'primary','root',.045)
+box('Backpack',(0,.45,.20),(.68,.39,.52),'secondary','torso',.055)
+box('Backpack upper',(0,.59,.32),(.57,.08,.19),'primary','torso',.025)
+box('Backpack vent',(0,.64,.35),(.34,.02,.07),'accent','torso',.008)
+for s in [-1,1]:
+    cyl('Thruster rim',(s*.17,.61,.02),.145,.13,'secondary','torso')
+    cyl('Thruster recess',(s*.17,.69,.02),.105,.04,'accent','torso')
+    cyl('Thruster light',(s*.17,.716,.02),.075,.018,'glow','torso')
+# Splay the armour around the shoulder and hip pivots to match the wide stance.
+from mathutils import Matrix
+for s in [-1, 1]:
+    for group, pivot, angle in [
+        ('arm.L' if s > 0 else 'arm.R', (s*.62, 0, .45), -s*.12),
+        ('leg.L' if s > 0 else 'leg.R', (s*.34, 0, -.32), -s*.09),
+    ]:
+        pivot = Vector(pivot)
+        transform = Matrix.Translation(pivot) @ Matrix.Rotation(angle, 4, 'Y') @ Matrix.Translation(-pivot)
+        for obj in list(rig.children):
+            if obj.type == 'MESH' and group in obj.vertex_groups:
+                if obj.name.startswith(('Foot', 'Toe', 'Front toe')):
+                    center = sum((obj.matrix_world @ v.co for v in obj.data.vertices), Vector()) / len(obj.data.vertices)
+                    obj.matrix_world = Matrix.Translation((transform @ center) - center) @ obj.matrix_world
+                else:
+                    obj.matrix_world = transform @ obj.matrix_world
+# Existing clip names and armature are preserved.
+exec(source[source.index("# animations as NLA tracks"):source.index("# Transparent stills")])
+# Place the approved source board on three reference planes, excluded from export.
+for name,loc,rotation in [('front',(0,1.5,0),(math.pi/2,0,0)),('side',(-2,0,0),(math.pi/2,0,math.pi/2)),('back',(0,-1.5,0),(math.pi/2,0,math.pi))]:
+    img=bpy.data.images.load(os.path.join(out,'default-reference-'+name+'-v3.png'),check_existing=True)
+    bpy.ops.object.empty_add(type='IMAGE',location=loc,rotation=rotation)
+    ref=bpy.context.object; ref.name=name.title()+' reference'; ref.data=img
+    ref.empty_display_size=3.1*img.size[0]/img.size[1]; ref.color[3]=.5; ref.hide_render=True
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech_default-draft-v7.blend'))
+exec(source[source.index("# Transparent stills"):].replace("('chase',(0,28,6))","('rearquarter',(6,8,1))").replace("variant+'-'+name+'-v1.png'","variant+'-'+name+'.png'").replace("(0,-8,1)","(0,-8,0)").replace("(8,0,1)","(8,0,0)").replace("(0,8,1)","(0,8,0)").replace("(6,-8,3)","(-6,-8,0)").replace("(6,8,1)","(6,8,0)"))
