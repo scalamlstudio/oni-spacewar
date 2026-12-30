@@ -1,0 +1,149 @@
+import bpy, os, math
+from mathutils import Vector
+out=os.path.dirname(os.path.abspath(__file__))
+bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
+bpy.ops.import_scene.fbx(filepath=os.path.join(out,'mech_default_meshy_v1.fbx'))
+meshes=[o for o in bpy.context.scene.objects if o.type=='MESH']
+print('MESHES',[(o.name,tuple(o.dimensions),tuple(o.location)) for o in meshes])
+for o in meshes:
+    bpy.context.view_layer.objects.active=o
+    o.select_set(True)
+    bpy.ops.object.transform_apply(location=False,rotation=True,scale=True)
+    o.select_set(False)
+points=[o.matrix_world @ Vector(v) for o in meshes for v in o.bound_box]
+lo=Vector(tuple(min(p[i] for p in points) for i in range(3))); hi=Vector(tuple(max(p[i] for p in points) for i in range(3)))
+center=(lo+hi)*.5; scale=3/(hi.z-lo.z)
+for o in meshes:
+    o.location=(o.location-center)*scale; o.scale*=scale
+bpy.context.view_layer.update()
+def material(name,color,emission=0):
+    m=bpy.data.materials.new(name); m.diffuse_color=(*color,1); m.use_nodes=True
+    node=m.node_tree.nodes.get('Principled BSDF'); node.inputs['Base Color'].default_value=(*color,1)
+    if emission:
+        node.inputs['Emission Color'].default_value=(*color,1); node.inputs['Emission Strength'].default_value=emission
+    return m
+mat=material('primary',(.32,.35,.37)); secondary=material('secondary',(.12,.14,.16)); accent=material('accent',(.06,.075,.085)); glow=material('glow',(.20,.8,1),2.0)
+for o in meshes:
+    o.data.materials.clear(); o.data.materials.append(mat)
+    for p in o.data.polygons: p.use_smooth=True
+scene=bpy.context.scene
+scene.render.engine='CYCLES'; scene.cycles.samples=24
+scene.render.resolution_x=640; scene.render.resolution_y=640; scene.render.resolution_percentage=100
+scene.render.image_settings.file_format='PNG'; scene.render.film_transparent=True
+scene.world.color=(.22,.22,.22)
+def area(loc,power,size):
+    bpy.ops.object.light_add(type='AREA', location=loc); o=bpy.context.object; o.data.energy=power; o.data.shape='DISK'; o.data.size=size; o.rotation_euler=(Vector((0,0,0))-o.location).to_track_quat('-Z','Y').to_euler()
+area((4,-6,7),350,5); area((-5,-3,3),200,5); area((2,5,4),350,4)
+bpy.ops.object.camera_add(); cam=bpy.context.object; cam.data.type='ORTHO'; cam.data.ortho_scale=4.1; scene.camera=cam
+def render(name,loc):
+    cam.location=loc; cam.rotation_euler=(-cam.location).to_track_quat('-Z','Y').to_euler(); scene.render.filepath=os.path.join(out,name+'.png'); bpy.ops.render.render(write_still=True)
+# The raw source preview from v1 is retained unchanged.
+for o in meshes:
+    bpy.context.view_layer.objects.active=o
+    mod=o.modifiers.new('Silhouette-preserving reduction','DECIMATE'); mod.ratio=.05
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    planar=o.modifiers.new('Dissolve nearly planar faces','DECIMATE'); planar.decimate_type='DISSOLVE'; planar.angle_limit=math.radians(4)
+    bpy.ops.object.modifier_apply(modifier=planar.name)
+    # Mirror the positive-X half around the world centre, with a welded centre seam.
+    bpy.ops.object.transform_apply(location=True,rotation=True,scale=True)
+    mirror=o.modifiers.new('Symmetry across X','MIRROR'); mirror.use_axis[0]=True
+    mirror.use_bisect_axis[0]=True; mirror.use_clip=True; mirror.use_mirror_merge=True
+    bpy.ops.object.modifier_apply(modifier=mirror.name)
+    print('SYMMETRICAL REDUCED',o.name,len(o.data.polygons))
+# Cut the generated tail from behind the waist, then close the cut with an exact boolean.
+for o in meshes:
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(0,1.0,-.40)); cutter=bpy.context.object
+    cutter.dimensions=(.58,1.70,.94); bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
+    bpy.context.view_layer.objects.active=o
+    mod=o.modifiers.new('Remove generated tail','BOOLEAN'); mod.operation='DIFFERENCE'; mod.solver='EXACT'; mod.object=cutter
+    bpy.ops.object.modifier_apply(modifier=mod.name); bpy.data.objects.remove(cutter,do_unlink=True)
+    print('TAIL CUT TRIANGLES',len(o.data.polygons))
+# Smooth only the rough lower-leg surface, preserving the overall silhouette.
+for o in meshes:
+    vg=o.vertex_groups.new(name='Lower leg smoothing')
+    for v in o.data.vertices:
+        q=o.matrix_world @ v.co
+        if q.z < -.65: vg.add([v.index], min(1.0, max(0.0, (-q.z-.65)*3)), 'REPLACE')
+    mod=o.modifiers.new('Soften lower leg artifacts','SMOOTH'); mod.vertex_group=vg.name; mod.factor=.45; mod.iterations=3
+    bpy.context.view_layer.objects.active=o; bpy.ops.object.modifier_apply(modifier=mod.name)
+    # Darker recessed regions are separate tint-independent material zones.
+    o.data.materials.append(secondary); o.data.materials.append(accent)
+    for face in o.data.polygons:
+        q=o.matrix_world @ (sum((o.data.vertices[i].co for i in face.vertices), Vector()) / len(face.vertices))
+        if -.53 < q.z < -.36 and abs(q.x)<.49: face.material_index=1
+        elif q.z < -1.13 and abs(q.x) > .22 and q.y < -.29: face.material_index=2
+# Compact rear pack and paired short nozzles, inspired by the approved board.
+def box(name,loc,size):
+    bpy.ops.mesh.primitive_cube_add(size=1, location=loc); o=bpy.context.object; o.name=name; o.dimensions=size
+    bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
+    bevel=o.modifiers.new('Soft armor edges','BEVEL'); bevel.width=.045; bevel.segments=3
+    bpy.context.view_layer.objects.active=o; bpy.ops.object.modifier_apply(modifier=bevel.name)
+    o.data.materials.append(mat); return o
+box('Backpack',(0,.36,.30),(.68,.20,.52))
+for x in (-.19,.19):
+    bpy.ops.mesh.primitive_cylinder_add(vertices=24,radius=.13,depth=.14,location=(x,.51,.19),rotation=(math.pi/2,0,0))
+    o=bpy.context.object; o.name='Thruster housing'; o.data.materials.append(accent)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=24,radius=.085,depth=.015,location=(x,.59,.19),rotation=(math.pi/2,0,0))
+    o=bpy.context.object; o.name='Thruster luminous inset'; o.data.materials.append(glow)
+# Conform a V-shaped luminous visor to the generated face surface.
+body=meshes[0]; bpy.context.view_layer.update(); dep=bpy.context.evaluated_depsgraph_get(); ev=body.evaluated_get(dep); inv=ev.matrix_world.inverted()
+verts=[]
+for x in (-.34,-.27,-.18,-.09,0,.09,.18,.27,.34):
+    for z in (.70+abs(x)*.28,.79+abs(x)*.28):
+        hit,loc,norm,idx=ev.ray_cast(inv @ Vector((x,-3,z)),(inv.to_3x3() @ Vector((0,1,0))).normalized())
+        if not hit: raise RuntimeError('Visor ray missed mesh')
+        q=ev.matrix_world @ loc; verts.append((x,q.y-.012,z))
+faces=[(2*i,2*i+1,2*i+3,2*i+2) for i in range(8)]
+mesh=bpy.data.meshes.new('Conforming visor'); mesh.from_pydata(verts,[],faces); mesh.update()
+visor=bpy.data.objects.new('V visor draft',mesh); bpy.context.collection.objects.link(visor); visor.data.materials.append(glow)
+# The existing shared bone names and clips are used for this first skinning draft.
+arm=bpy.data.armatures.new('MechRig'); rig=bpy.data.objects.new('MechRig',arm); bpy.context.collection.objects.link(rig)
+bpy.ops.object.select_all(action='DESELECT'); rig.select_set(True); bpy.context.view_layer.objects.active=rig; bpy.ops.object.mode_set(mode='EDIT')
+for name,head,tail,parent in [('root',(0,0,0),(0,0,.25),None),('torso',(0,0,0),(0,0,.55),'root'),('head',(0,0,.55),(0,0,1.25),'torso'),('arm.L',(.62,0,.45),(.83,0,-.25),'torso'),('arm.R',(-.62,0,.45),(-.83,0,-.25),'torso'),('leg.L',(.34,0,-.32),(.37,0,-1.25),'root'),('leg.R',(-.34,0,-.32),(-.37,0,-1.25),'root')]:
+    b=arm.edit_bones.new(name); b.head=head; b.tail=tail
+    if parent: b.parent=arm.edit_bones[parent]
+bpy.ops.object.mode_set(mode='OBJECT'); rig.select_set(False)
+def bind(o,group=None):
+    names=['root','torso','head','arm.L','arm.R','leg.L','leg.R']; groups={n:o.vertex_groups.new(name=n) for n in names}
+    for v in o.data.vertices:
+        q=o.matrix_world @ v.co
+        if group: groups[group].add([v.index],1.0,'REPLACE'); continue
+        def ramp(x,a,b): return max(0.,min(1.,(x-a)/(b-a)))
+        pelvis=(1-ramp(abs(q.x),.12,.28))*ramp(-q.z,.20,.42)*(1-ramp(-q.z,.54,.72))
+        leg=ramp(-q.z,.28,.52)*(1-pelvis); arm=ramp(abs(q.x),.47,.72)*(1-leg); head=ramp(q.z,.42,.70)*(1-arm)*(1-leg)
+        weights={'head':head,'arm.L' if q.x>0 else 'arm.R':arm,'leg.L' if q.x>0 else 'leg.R':leg}
+        weights['root']=pelvis
+        weights['torso']=max(0.,1-sum(weights.values()))
+        total=sum(weights.values())
+        for n,w in weights.items():
+            if w>0.0001: groups[n].add([v.index],w/total,'REPLACE')
+    world=o.matrix_world.copy(); o.parent=rig; o.matrix_world=world
+    m=o.modifiers.new('Draft skin','ARMATURE'); m.object=rig
+for obj in [body,visor]+[o for o in bpy.context.scene.objects if o.type=='MESH' and o.name.startswith(('Backpack','Thruster','Rear waist'))]: bind(obj,'head' if obj==visor else 'torso' if obj!=body else None)
+source=open(os.path.join(os.path.dirname(out),'build.py')).read()
+exec(source[source.index('# animations as NLA tracks'):source.index('# Export only rig')])
+bpy.ops.object.select_all(action='DESELECT'); rig.select_set(True)
+for obj in rig.children: obj.select_set(True)
+bpy.context.view_layer.objects.active=rig
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech_default_meshy_draft_v8.glb'),export_format='GLB',use_selection=True,export_animations=True,export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech_default_meshy_draft_v8.blend'))
+for name,loc in [('front',(0,-8,.15)),('threequarter',(-6,-8,1.2)),('side',(8,0,.15)),('back',(0,8,.15)),('rearquarter',(6,8,1.2))]: render('meshy-draft-v8-'+name,loc)
+
+# Inspect each isolated animation at its keyed pose, without altering the saved rest scene.
+for track in rig.animation_data.nla_tracks: track.mute=True
+for track in rig.animation_data.nla_tracks:
+    track.mute=False
+    for frame in (1,12,24):
+        scene.frame_set(frame)
+        render('meshy-animation-v8-'+track.name+'-'+str(frame),(-6,-8,1.2))
+    track.mute=True
+
+# Render a thin dark wire overlay for topology inspection.
+scene.frame_set(1)
+rig.data.pose_position='REST'
+wiremat=material('wire preview',(.012,.014,.016))
+wire=body.copy(); wire.data=body.data.copy(); bpy.context.collection.objects.link(wire)
+wire.name='Topology preview'; wire.data.materials.clear(); wire.data.materials.append(wiremat)
+for face in wire.data.polygons: face.material_index=0
+m=wire.modifiers.new('Visible topology','WIREFRAME'); m.thickness=.002; m.use_replace=True
+render('meshy-wireframe-v8',(-6,-8,1.2))
