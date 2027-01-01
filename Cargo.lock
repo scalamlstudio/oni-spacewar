@@ -5042,6 +5042,8 @@ version = "0.1.0"
 dependencies = [
  "image",
  "libm",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

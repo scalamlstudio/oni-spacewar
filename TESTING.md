@@ -33,14 +33,26 @@ Each CI workflow calls its own scopes: `determinism.yml` → `sim client models`
 | `cargo test --workspace --all-targets` | every non-ignored unit and integration test (no doctests: there are none) | ~7.5 s |
 | `ci/determinism-gate.sh`, 3D only | 3D SyncTest, 4 players, 500 enemies, 10 sim-seconds (600 frames) on the debug binary, 0 mismatches; the 3D `--inject-desync` negative control must be caught; then the same SyncTest at density tiers 1 and 5 (`--tier N --no-goal`, M4) | ~7 s |
 
-The slowest tests left are the galaxy universe tests (~3.5 s) and the client
-loading/art tests (~2 s together).
+The slowest tests left are the client loading/art tests (~2 s together).
+
+**Galaxy budget (TAKOAI-196): every `oni-galaxy` test together ≤ 1 s wall**
+(dev build, warm; measured 0.70–0.77 s on the M-series laptop). That covers
+the whole universe (20 galaxies), every galaxy's notable systems, the
+seam / determinism checks and the golden system-id test. To stay inside it:
+all galaxy integration tests live in one binary (`tests/galaxy_tests/`, so
+they run side by side instead of one binary after another) and share one
+computed `Atlas` (`shared_atlas()`); the statistical tests use small samples
+(the TAKOAI-150 distribution tests use 4–8× smaller volumes than before, still
+far inside their tolerances). A new galaxy test must keep the whole binary
+under 1 s; check with
+`/usr/bin/time -p $CARGO_TARGET_DIR/debug/deps/galaxy_tests-<hash> -q`.
 
 **Dev-profile optimisation.** `Cargo.toml` builds `oni-sim`, `oni-galaxy`
 and `libm` with `opt-level = 3` in the dev profile (debug assertions and
 overflow checks stay on). That makes the debug test build and the debug
 SyncTest fast enough that the default run needs no separate `--release`
-build: the galaxy tests went from ~30 s to ~3.5 s, the 3D SyncTest from
+build: the galaxy tests went from ~30 s to ~3.5 s (then < 1 s with the
+smaller universe, TAKOAI-196), the 3D SyncTest from
 ~7.5 ms to ~4 ms per frame.
 
 ## Moved to the opt-in run: `ci/full-check.sh`
@@ -53,7 +65,7 @@ Runs `ci/check.sh`, then:
 | doctests | the workspace has none; rustdoc took ~5 s to find that out | ~5 s |
 | release build + `space_bench --gate` (tier 5 and a fixed 500 × 4 players, p99 ≤ 1 ms) | needs a release build (~25 s); a performance budget, not a correctness check, and the sim's step p99 is ~85 µs, far under the gate | ~0.5 s + build |
 | full `ci/determinism-gate.sh`: 2D and 3D SyncTest, 4 players, 2 sim-minutes, both negative controls (release binary) | the 2D battle is frozen until M10 and has passed every run; the 3D one keeps a 10 s SyncTest and its negative control in the default run | ~14 s |
-| galaxy tests in release with `--nocapture` (histograms) | the same tests run in the default run; this is for reading the statistics | ~5 s |
+| galaxy tests in release with `--nocapture` (histograms) | the same tests run in the default run; this is for reading the statistics | ~2 s |
 | 3D P2P soak (M4): `ci/p2p-soak.sh`, 4 peers, 5 min, 50 ms ± 5 + 2% loss, `--battle 3d --tier 5 --no-goal`, 0 desyncs | real time; needs `matchbox_server` (PATH or `~/.cargo/bin`). `SOAK=0` skips it, `SOAK_MINUTES` shortens it | ~5 min |
 
 The 2D carrier tests are ignored, not fixed or deleted: if one fails or

@@ -1,4 +1,4 @@
-//! Notable star systems (TAKOAI-155): the ~100 stars per galaxy that carry
+//! Notable star systems (TAKOAI-155): the [`NOTABLE_COUNT`] (40) stars per galaxy that carry
 //! gameplay (lore slots, travel targets) and are drawn as glowing systems.
 //!
 //! They are picked from the galaxy's own generated population, so each one is
@@ -22,8 +22,9 @@ use crate::model::{Kind, KINDS};
 use crate::rng::{hash, Rng};
 use crate::Galaxy;
 
-/// Notable systems per galaxy (tuning constant).
-pub const NOTABLE_COUNT: usize = 100;
+/// Notable systems per galaxy (tuning constant; 100 before TAKOAI-196).
+/// Changing it changes every designation: bump `GENERATOR_VERSION`.
+pub const NOTABLE_COUNT: usize = 40;
 /// Luminosity weight exponent when choosing among the neighbours (0 = uniform pick).
 pub const NOTABLE_LUM_BIAS: f64 = 0.3;
 /// Positions are drawn ∝ Σ_kind density × mean_flux^NOTABLE_LIGHT_POWER:
@@ -80,22 +81,37 @@ impl Galaxy {
 
     /// `n` positions drawn ∝ the light-weighted density (exact rejection sampling).
     pub fn sample_light(&self, n: usize, stream: u64) -> Vec<[f64; 3]> {
+        self.sample_light_on(n, stream, default_threads())
+    }
+
+    /// [`Galaxy::sample_light`] on `threads` threads (same result for any count).
+    pub fn sample_light_on(&self, n: usize, stream: u64, threads: usize) -> Vec<[f64; 3]> {
         let [r, z] = self.model.p.extent;
         let xs = radial_edges(r, 40);
         let zs = vertical_edges(z);
         let w = self.light_weights();
-        let mut cells: Vec<([f64; 3], [f64; 3], f64)> = Vec::new();
-        for ix in 0..xs.len() - 1 {
-            for iy in 0..xs.len() - 1 {
-                for iz in 0..zs.len() - 1 {
-                    let lo = [xs[ix], xs[iy], zs[iz]];
-                    let hi = [xs[ix + 1], xs[iy + 1], zs[iz + 1]];
-                    let vol = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
-                    let b = self.light_bound(lo, hi, &w);
-                    cells.push((lo, hi, b * vol));
-                }
+        // cell bounds in a fixed order; rows of the grid are split over the
+        // cores (each cell is independent, so the thread count never matters)
+        let (nx, nz) = (xs.len() - 1, zs.len() - 1);
+        let mut cells: Vec<([f64; 3], [f64; 3], f64)> =
+            vec![([0.0; 3], [0.0; 3], 0.0); nx * nx * nz];
+        let threads = threads.max(1);
+        let chunk = cells.len().div_ceil(threads).max(1);
+        std::thread::scope(|sc| {
+            for (ci, part) in cells.chunks_mut(chunk).enumerate() {
+                let (xs, zs, w) = (&xs, &zs, &w);
+                sc.spawn(move || {
+                    for (k, cell) in part.iter_mut().enumerate() {
+                        let i = ci * chunk + k;
+                        let (ix, iy, iz) = (i / (nx * nz), (i / nz) % nx, i % nz);
+                        let lo = [xs[ix], xs[iy], zs[iz]];
+                        let hi = [xs[ix + 1], xs[iy + 1], zs[iz + 1]];
+                        let vol = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
+                        *cell = (lo, hi, self.light_bound(lo, hi, w) * vol);
+                    }
+                });
             }
-        }
+        });
         let mut cdf = Vec::with_capacity(cells.len());
         let mut acc = 0.0;
         for c in &cells {
@@ -123,12 +139,19 @@ impl Galaxy {
     /// Neighbourhoods are gathered on all cores; each sample has its own RNG
     /// stream, so the result does not depend on the thread count.
     pub fn notable_systems(&self, n: usize) -> Vec<Star> {
+        self.notable_systems_on(n, default_threads())
+    }
+
+    /// [`Galaxy::notable_systems`] on `threads` worker threads (1 = this
+    /// thread only, for callers that already run many galaxies in parallel).
+    /// The result is the same for any thread count.
+    pub fn notable_systems_on(&self, n: usize, threads: usize) -> Vec<Star> {
         let mut out: Vec<Star> = Vec::with_capacity(n);
         let mut stream = 0;
         while out.len() < n && stream < 8 {
             let need = n - out.len();
-            let pts = self.sample_light(need + need / 8 + 2, stream);
-            let picks = self.pick_near_all(&pts, stream);
+            let pts = self.sample_light_on(need + need / 8 + 2, stream, threads);
+            let picks = self.pick_near_all(&pts, stream, threads);
             for s in picks.into_iter().flatten() {
                 if out.len() < n && out.iter().all(|o| o.id != s.id) {
                     out.push(s);
@@ -139,11 +162,10 @@ impl Galaxy {
         out
     }
 
-    fn pick_near_all(&self, pts: &[[f64; 3]], stream: u64) -> Vec<Option<Star>> {
+    fn pick_near_all(&self, pts: &[[f64; 3]], stream: u64, threads: usize) -> Vec<Option<Star>> {
         let mut res: Vec<Option<Star>> = vec![None; pts.len()];
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
+        let cache = crate::catalog::ClusterCache::default();
+        let threads = threads.max(1);
         let next = std::sync::atomic::AtomicUsize::new(0);
         let done: Vec<Vec<(usize, Option<Star>)>> = std::thread::scope(|sc| {
             let hs: Vec<_> = (0..threads)
@@ -155,7 +177,7 @@ impl Galaxy {
                             if i >= pts.len() {
                                 break;
                             }
-                            local.push((i, self.pick_near(pts[i], stream, i as u64)));
+                            local.push((i, self.pick_near(pts[i], stream, i as u64, &cache)));
                         }
                         local
                     })
@@ -172,13 +194,19 @@ impl Galaxy {
     }
 
     /// One star near `p`, chosen ∝ luminosity^NOTABLE_LUM_BIAS.
-    fn pick_near(&self, p: [f64; 3], stream: u64, i: u64) -> Option<Star> {
+    fn pick_near(
+        &self,
+        p: [f64; 3],
+        stream: u64,
+        i: u64,
+        cache: &crate::catalog::ClusterCache,
+    ) -> Option<Star> {
         let mut rng = Rng::new(hash(&[self.seed, 0x4E07_AB1E, stream, i]));
         let rho = self.model.total_density(p).max(1e-9);
         let mut h = (0.5 * libm::cbrt(NOTABLE_NEIGHBOURS / rho)).clamp(1.0, 150.0);
         let mut stars = Vec::new();
         for _ in 0..6 {
-            stars = self.stars_in_box(p.map(|v| v - h), p.map(|v| v + h));
+            stars = self.stars_in_box_cached(p.map(|v| v - h), p.map(|v| v + h), Some(cache));
             if !stars.is_empty() {
                 break;
             }
@@ -203,6 +231,12 @@ impl Galaxy {
         }
         Some(stars.swap_remove(pick))
     }
+}
+
+fn default_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
 }
 
 /// Share of each kind in a list of stars (reports and tests).

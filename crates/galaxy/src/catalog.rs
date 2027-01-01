@@ -12,13 +12,17 @@
 use crate::model::{mag_to_flux, sample_mag, Kind, Model, Spectral, KINDS};
 use crate::rng::{hash, Rng};
 use crate::Galaxy;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Grid id of the cluster/association grid (field kinds use `Kind as u8`).
 pub const CLUSTER_GRID: u8 = 10;
 
 /// Stable star id: which grid, which sector, which candidate. For cluster
 /// members `index = cluster_index << 16 | member`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct StarId {
     pub grid: u8,
     pub sector: [i32; 3],
@@ -242,6 +246,37 @@ impl Galaxy {
         out
     }
 
+    /// The field stars of one kind in one sector that lie inside `[lo, hi)`.
+    /// Same stars as filtering [`Galaxy::field_sector`], but the (cheap)
+    /// position draw is checked against the box before the (costly) density
+    /// acceptance test, so a small box in a big, dense sector stays cheap.
+    pub fn field_sector_in_box(
+        &self,
+        kind: Kind,
+        s: [i32; 3],
+        lo: [f64; 3],
+        hi: [f64; 3],
+    ) -> Vec<Star> {
+        let (n, bound) = self.field_sector_count(kind, s);
+        let size = kind.info().sector_pc;
+        let mut out = Vec::new();
+        for i in 0..n {
+            let d = self.draws(kind as u8, s, i, size);
+            if !(0..3).all(|k| d.pos[k] >= lo[k] && d.pos[k] < hi[k]) {
+                continue;
+            }
+            if d.u_accept * bound < self.model.density(kind, d.pos) {
+                let id = StarId {
+                    grid: kind as u8,
+                    sector: s,
+                    index: i,
+                };
+                out.push(self.make_star(id, kind, d.pos, d.u_mag, d.u_temp, d.u_bin));
+            }
+        }
+        out
+    }
+
     /// Sector of a kind containing `p`.
     pub fn sector_of(kind: Kind, p: [f64; 3]) -> [i32; 3] {
         let s = kind.info().sector_pc;
@@ -267,27 +302,57 @@ impl Galaxy {
 
     /// Clusters/associations whose centre lies in cluster sector `s`.
     pub fn clusters_in_sector(&self, s: [i32; 3]) -> Vec<Cluster> {
+        self.clusters_in_sector_if(s, |_, _| true)
+    }
+
+    /// The clusters of sector `s` whose members can reach into `[lo, hi)`
+    /// (centre within 4 radii of the box). Same clusters as filtering
+    /// [`Galaxy::clusters_in_sector`], but the reach is checked before the
+    /// (costly) density acceptance test.
+    pub fn clusters_near_box(&self, s: [i32; 3], lo: [f64; 3], hi: [f64; 3]) -> Vec<Cluster> {
+        self.clusters_in_sector_if(s, |c, r| {
+            (0..3).all(|i| c[i] + 4.0 * r >= lo[i] && c[i] - 4.0 * r < hi[i])
+        })
+    }
+
+    /// The clusters of sector `s` whose (centre, radius) pass `keep`.
+    fn clusters_in_sector_if(
+        &self,
+        s: [i32; 3],
+        keep: impl Fn([f64; 3], f64) -> bool,
+    ) -> Vec<Cluster> {
         let (n, bound) = self.cluster_sector_count(s);
         let size = self.model.p.cluster_sector_pc;
         let mut out = Vec::new();
         for i in 0..n.min(0xFFFF) {
             let d = self.draws(CLUSTER_GRID, s, i << 16 | 0xFFFF, size);
+            let association = d.u_bin < self.model.p.association_fraction;
+            // cheap reach test with the largest radius of the class first,
+            // then the density acceptance, then the exact radius
+            if !keep(d.pos, if association { 50.0 } else { 5.0 }) {
+                continue;
+            }
             if d.u_accept * bound >= self.model.cluster_density(d.pos) {
                 continue;
             }
-            let association = d.u_bin < self.model.p.association_fraction;
             let lerp_log = |a: f64, b: f64, u: f64| a * libm::pow(b / a, u);
-            let (age_myr, members, radius_pc) = if association {
+            let radius_pc = if association {
+                lerp_log(15.0, 50.0, d.u_mag)
+            } else {
+                lerp_log(1.0, 5.0, d.u_mag)
+            };
+            if !keep(d.pos, radius_pc) {
+                continue;
+            }
+            let (age_myr, members) = if association {
                 (
                     lerp_log(1.0, 20.0, d.u_temp),
                     lerp_log(300.0, 3000.0, d.u_mag),
-                    lerp_log(15.0, 50.0, d.u_mag),
                 )
             } else {
                 (
                     lerp_log(1.0, 3000.0, d.u_temp),
                     lerp_log(50.0, 1500.0, d.u_mag * d.u_mag),
-                    lerp_log(1.0, 5.0, d.u_mag),
                 )
             };
             out.push(Cluster {
@@ -366,22 +431,37 @@ impl Galaxy {
     }
 
     fn cluster_member_of(&self, c: &Cluster, j: u32, kind: Kind) -> Star {
-        let k = self.sector_key(CLUSTER_GRID, c.id.sector);
+        let key = self.sector_key(CLUSTER_GRID, c.id.sector);
+        self.cluster_member_if(c, &key, j, kind, |_, _| true)
+            .expect("no filter")
+    }
+
+    /// Member `j` of `c`, or `None` when a coordinate fails `keep(axis, value)`.
+    /// The position is drawn first, axis by axis, so a rejected member costs
+    /// only the coordinates up to the first one that fails.
+    fn cluster_member_if(
+        &self,
+        c: &Cluster,
+        k: &[u64; 5],
+        j: u32,
+        kind: Kind,
+        keep: impl Fn(usize, f64) -> bool,
+    ) -> Option<Star> {
         let cluster_index = c.id.index >> 16;
         let index = cluster_index << 16 | j;
         let mut r = Rng::new(hash(&[k[0], k[1], k[2], k[3], k[4], index as u64]));
         let flat = if c.association { 0.6 } else { 1.0 };
         let lim = 4.0 * c.radius_pc;
-        let off = [
-            (r.normal() * c.radius_pc).clamp(-lim, lim),
-            (r.normal() * c.radius_pc).clamp(-lim, lim),
-            (r.normal() * c.radius_pc * flat).clamp(-lim, lim),
-        ];
-        let pos = [
-            c.center[0] + off[0],
-            c.center[1] + off[1],
-            c.center[2] + off[2],
-        ];
+        // one axis at a time, so a member outside the box costs one normal
+        // (same operation order as before the split: normal × radius × flat)
+        let flat = [1.0, 1.0, flat];
+        let mut pos = [0.0; 3];
+        for a in 0..3 {
+            pos[a] = c.center[a] + (r.normal() * c.radius_pc * flat[a]).clamp(-lim, lim);
+            if !keep(a, pos[a]) {
+                return None;
+            }
+        }
         let (um, ut, ub) = (r.f64(), r.f64(), r.f64());
         let id = StarId {
             grid: CLUSTER_GRID,
@@ -390,16 +470,23 @@ impl Galaxy {
         };
         let mut s = self.make_star(id, kind, pos, um, ut, ub);
         s.cluster = Some(c.id);
-        s
+        Some(s)
     }
 
     /// All members of a cluster, in index order.
     pub fn cluster_members(&self, c: &Cluster) -> Vec<Star> {
+        self.cluster_members_in_box(c, [f64::NEG_INFINITY; 3], [f64::INFINITY; 3])
+    }
+
+    /// The members of a cluster inside `[lo, hi)`, in index order.
+    pub fn cluster_members_in_box(&self, c: &Cluster, lo: [f64; 3], hi: [f64; 3]) -> Vec<Star> {
         let ranges = self.cluster_kind_ranges(c);
-        let mut out = Vec::with_capacity(c.members as usize);
+        let key = self.sector_key(CLUSTER_GRID, c.id.sector);
+        let inside = |a: usize, v: f64| v >= lo[a] && v < hi[a];
+        let mut out = Vec::new();
         for (i, &(a, b)) in ranges.iter().enumerate() {
             for j in a..b {
-                out.push(self.cluster_member_of(c, j, Kind::from_idx(i)));
+                out.extend(self.cluster_member_if(c, &key, j, Kind::from_idx(i), inside));
             }
         }
         out
@@ -431,7 +518,19 @@ impl Galaxy {
 
     /// Every star (field and cluster members) inside the box `[lo, hi)`, sorted by id.
     pub fn stars_in_box(&self, lo: [f64; 3], hi: [f64; 3]) -> Vec<Star> {
-        let inside = |p: [f64; 3]| (0..3).all(|i| p[i] >= lo[i] && p[i] < hi[i]);
+        self.stars_in_box_cached(lo, hi, None)
+    }
+
+    /// [`Galaxy::stars_in_box`] with an optional cache of whole cluster
+    /// sectors, for many queries in one region (the notable-system picks).
+    /// The cache only memoises a pure function of the sector, so the result
+    /// is the same with or without it, on any thread.
+    pub fn stars_in_box_cached(
+        &self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        cache: Option<&ClusterCache>,
+    ) -> Vec<Star> {
         let mut out = Vec::new();
         for kind in Kind::ALL {
             let a = Self::sector_of(kind, lo);
@@ -439,11 +538,7 @@ impl Galaxy {
             for sx in a[0]..=b[0] {
                 for sy in a[1]..=b[1] {
                     for sz in a[2]..=b[2] {
-                        out.extend(
-                            self.field_sector(kind, [sx, sy, sz])
-                                .into_iter()
-                                .filter(|s| inside(s.pos)),
-                        );
+                        out.extend(self.field_sector_in_box(kind, [sx, sy, sz], lo, hi));
                     }
                 }
             }
@@ -456,18 +551,23 @@ impl Galaxy {
         for sx in a[0]..=b[0] {
             for sy in a[1]..=b[1] {
                 for sz in a[2]..=b[2] {
-                    for c in self.clusters_in_sector([sx, sy, sz]) {
-                        let reach = 4.0 * c.radius_pc;
-                        if (0..3)
-                            .any(|i| c.center[i] + reach < lo[i] || c.center[i] - reach >= hi[i])
-                        {
-                            continue;
-                        }
-                        out.extend(
-                            self.cluster_members(&c)
-                                .into_iter()
-                                .filter(|m| inside(m.pos)),
-                        );
+                    let near = |c: &Cluster| {
+                        let r = 4.0 * c.radius_pc;
+                        (0..3).all(|i| c.center[i] + r >= lo[i] && c.center[i] - r < hi[i])
+                    };
+                    let clusters = match cache {
+                        Some(cache) => cache
+                            .get(self, [sx, sy, sz])
+                            .get()
+                            .expect("computed")
+                            .iter()
+                            .filter(|c| near(c))
+                            .cloned()
+                            .collect(),
+                        None => self.clusters_near_box([sx, sy, sz], lo, hi),
+                    };
+                    for c in clusters {
+                        out.extend(self.cluster_members_in_box(&c, lo, hi));
                     }
                 }
             }
@@ -724,4 +824,29 @@ pub fn expected_count(
         }
     }
     sum * d[0] * d[1] * d[2]
+}
+
+/// Memo of [`Galaxy::clusters_in_sector`] shared by the threads of one batch
+/// of box queries. Only ever holds values of a pure function of the sector;
+/// each sector is computed once (other threads wait for it).
+#[derive(Default)]
+pub struct ClusterCache {
+    map: Mutex<HashMap<[i32; 3], SectorClusters>>,
+}
+
+/// One cluster sector's clusters, computed once.
+type SectorClusters = Arc<OnceLock<Vec<Cluster>>>;
+
+impl ClusterCache {
+    fn get(&self, g: &Galaxy, s: [i32; 3]) -> SectorClusters {
+        let cell = self
+            .map
+            .lock()
+            .expect("cluster cache")
+            .entry(s)
+            .or_default()
+            .clone();
+        cell.get_or_init(|| g.clusters_in_sector(s));
+        cell
+    }
 }

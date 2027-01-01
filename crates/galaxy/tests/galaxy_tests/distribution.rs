@@ -1,5 +1,4 @@
-//! TAKOAI-150 acceptance tests for the galaxy generator. Run with
-//! `cargo test -p oni-galaxy --release -- --nocapture` to see the histograms.
+//! TAKOAI-150 acceptance tests for the galaxy generator.
 
 use galaxy::model::{Kind, MS_TARGET};
 use galaxy::{positions, Galaxy, GalaxyParams, Star};
@@ -42,11 +41,12 @@ fn bar(frac: f64, width: usize) -> String {
 
 #[test]
 fn same_seed_gives_the_same_stars() {
-    let (lo, hi) = around(positions::SUN_LIKE, [40.0, 40.0, 40.0]);
+    // (TAKOAI-196: samples below are shrunk to fit the 1 s galaxy budget)
+    let (lo, hi) = around(positions::SUN_LIKE, [25.0, 25.0, 25.0]);
     let a = galaxy(42).stars_in_box(lo, hi);
     let b = galaxy(42).stars_in_box(lo, hi);
     let c = galaxy(43).stars_in_box(lo, hi);
-    assert!(a.len() > 10_000, "{} stars", a.len());
+    assert!(a.len() > 5_000, "{} stars", a.len());
     assert_eq!(a, b, "same seed must give identical stars");
     assert_ne!(a, c, "a different seed must give a different sky");
     // any star regenerates from its id alone
@@ -66,7 +66,7 @@ fn same_seed_gives_the_same_stars() {
         assert_eq!(g.star(v.star.id).as_ref(), Some(&v.star));
     }
     println!(
-        "seed 42: {} stars in an 80 pc cube; {} brighter than m=5",
+        "seed 42: {} stars in a 50 pc cube; {} brighter than m=5",
         a.len(),
         v1.len()
     );
@@ -96,7 +96,7 @@ fn sector_boundaries_are_seamless() {
     }
     // positions folded onto the sector grid are flat: no pile-up or gap at edges
     for (kind, size) in [(Kind::M, 10.0), (Kind::K, 20.0)] {
-        let (lo, hi) = around(positions::SUN_LIKE, [100.0, 100.0, 20.0]);
+        let (lo, hi) = around(positions::SUN_LIKE, [50.0, 50.0, 10.0]);
         let stars = field(&g, &[kind], lo, hi);
         let bins = 10;
         let mut h = vec![0usize; bins];
@@ -130,14 +130,14 @@ fn sector_boundaries_are_seamless() {
 #[test]
 fn spectral_mix_matches_the_targets() {
     let g = galaxy(11);
-    let (lo, hi) = around(positions::SUN_LIKE, [150.0, 150.0, 25.0]);
+    let (lo, hi) = around(positions::SUN_LIKE, [75.0, 75.0, 25.0]);
     let stars = field(&g, &Kind::ALL, lo, hi);
     let mut n = [0usize; 10];
     for s in &stars {
         n[s.kind.idx()] += 1;
     }
     let ms: usize = Kind::MAIN_SEQUENCE.iter().map(|k| n[k.idx()]).sum();
-    let vol = 300.0 * 300.0 * 50.0;
+    let vol = 150.0 * 150.0 * 50.0;
     println!(
         "local field stars: {} in {vol:.0} pc³ = {:.4}/pc³ (target 0.1)",
         stars.len(),
@@ -189,10 +189,10 @@ fn vertical_profile_is_exponential_with_300pc_scale_height() {
     let [sx, sy, _] = positions::SUN_LIKE;
     let bins: Vec<f64> = (0..10).map(|i| i as f64 * 100.0).collect();
     let mut counts: Vec<f64> = Vec::new();
-    println!("M dwarfs per 100 pc slab above the Sun-like position (60 x 60 pc column):");
+    println!("M dwarfs per 100 pc slab above the Sun-like position (30 x 30 pc column):");
     for &z in &bins {
-        let lo = [sx - 30.0, sy - 30.0, z];
-        let hi = [sx + 30.0, sy + 30.0, z + 100.0];
+        let lo = [sx - 15.0, sy - 15.0, z];
+        let hi = [sx + 15.0, sy + 15.0, z + 100.0];
         let n = field(&g, &[Kind::M], lo, hi).len();
         let expect = galaxy::catalog::expected_count(&g.model, Kind::M, lo, hi, 8);
         println!(
@@ -226,7 +226,7 @@ fn radial_profile_is_exponential_with_2_6kpc_scale_length() {
     let g = galaxy(9);
     let radii = [6000.0, 7000.0, 8000.0, 9000.0, 10000.0, 11000.0, 12000.0];
     let mut pts = Vec::new();
-    println!("M dwarfs in the plane, eight 40 pc cubes around each radius:");
+    println!("M dwarfs in the plane, eight 20 pc cubes around each radius:");
     let mut first = None;
     for &r in &radii {
         let mut n = 0usize;
@@ -234,7 +234,7 @@ fn radial_profile_is_exponential_with_2_6kpc_scale_length() {
         for a in 0..8 {
             let t = a as f64 * core::f64::consts::TAU / 8.0 + 0.3;
             let c = [r * t.cos(), r * t.sin(), 0.0];
-            let (lo, hi) = around(c, [20.0, 20.0, 20.0]);
+            let (lo, hi) = around(c, [10.0, 10.0, 10.0]);
             n += field(&g, &[Kind::M], lo, hi).len();
             expect += galaxy::catalog::expected_count(&g.model, Kind::M, lo, hi, 6);
         }

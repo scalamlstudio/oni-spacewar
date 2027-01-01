@@ -1,4 +1,4 @@
-//! The universe layer (TAKOAI-155): about 100 galaxies in a small cosmic web.
+//! The universe layer (TAKOAI-155): 20 galaxies (TAKOAI-196; 100 before) in a small cosmic web.
 //!
 //! Large-scale structure, built from one seed:
 //! * **Nodes** (groups and one or two rich clusters) are spread through a cube
@@ -11,6 +11,10 @@
 //!   and in the field.
 //! * **Dwarfs** are satellites of the major galaxies (picked ∝ host mass),
 //!   30–300 kpc out, so groups look like the Local Group.
+//! * **Every type at least once** (TAKOAI-196): a universe this small can
+//!   miss a type by chance, so a missing type replaces the best-placed
+//!   galaxy of a type that occurs more than once (early types in the richest
+//!   nodes, the others on filaments; dE near old hosts, dIrr far out).
 //!
 //! Units: parsecs, universe frame. Each galaxy has its own orientation: its
 //! galactic frame (x, y, z = spin axis) in universe coordinates.
@@ -25,7 +29,9 @@ use crate::Galaxy;
 use std::sync::OnceLock;
 
 /// Stable galaxy id (index into `Universe::galaxies`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct GalaxyId(pub u16);
 
 impl GalaxyId {
@@ -117,10 +123,10 @@ pub struct UniverseParams {
 impl Default for UniverseParams {
     fn default() -> Self {
         UniverseParams {
-            galaxies: 100,
-            box_pc: 12.0e6,
-            nodes: 7,
-            node_spacing: 3.0e6,
+            galaxies: 20,
+            box_pc: 8.0e6,
+            nodes: 4,
+            node_spacing: 2.5e6,
             richness_sigma: 0.6,
             node_radius: 0.35e6,
             filament_links: 2,
@@ -294,6 +300,56 @@ const FILAMENT: [(T, f64); 5] = [
     (T::Irregular, 0.15),
 ];
 
+/// The major and dwarf types every universe holds at least once (when it has
+/// enough galaxies), in the order they are filled in.
+const MAJOR_TYPES: [T; 5] = [
+    T::Elliptical,
+    T::Lenticular,
+    T::Spiral,
+    T::BarredSpiral,
+    T::Irregular,
+];
+const DWARF_TYPES: [T; 2] = [T::DwarfElliptical, T::DwarfIrregular];
+
+/// How well a major galaxy's place suits each type (index by
+/// `GalaxyType::ALL`): early types want rich node cores, the others the
+/// filaments and the field.
+fn major_fit(g: &GalaxyRecord, nodes: &[Node]) -> [f64; 7] {
+    let dense = match g.env {
+        Environment::Node { node, core } => {
+            nodes[node as usize].richness + if core { 10.0 } else { 0.0 }
+        }
+        Environment::Filament { .. } => 0.5,
+        _ => 0.0,
+    };
+    let mut f = [0.0; 7];
+    for (i, t) in GalaxyType::ALL.iter().enumerate() {
+        f[i] = match t {
+            T::Elliptical | T::Lenticular => dense,
+            _ => -dense,
+        };
+    }
+    f
+}
+
+/// Dwarf ellipticals suit old and close hosts, dwarf irregulars far ones.
+fn dwarf_fit(g: &GalaxyRecord, majors: &[GalaxyRecord]) -> [f64; 7] {
+    let Environment::Satellite { host } = g.env else {
+        return [0.0; 7];
+    };
+    let h = &majors[host.0 as usize];
+    let near = -dist(g.pos, h.pos) / 1.0e5
+        + if matches!(h.kind, T::Elliptical | T::Lenticular) {
+            10.0
+        } else {
+            0.0
+        };
+    let mut f = [0.0; 7];
+    f[5] = near;
+    f[6] = -near;
+    f
+}
+
 impl Universe {
     pub fn new(seed: u64, params: UniverseParams) -> Universe {
         let mut r = Rng::new(hash(&[seed, 0x0C05_A1C0]));
@@ -403,6 +459,7 @@ impl Universe {
             };
             galaxies.push(Self::record(seed, id, kind, pos, env, &mut g));
         }
+        Self::cover_types(seed, &mut galaxies, &MAJOR_TYPES, |g| major_fit(g, &nodes));
         // dwarf satellites of the majors, hosts ∝ mass
         let host_w: Vec<f64> = galaxies.iter().map(|g| g.stars).collect();
         for i in n_major..n_total {
@@ -430,6 +487,10 @@ impl Universe {
             let env = Environment::Satellite { host: host.id };
             galaxies.push(Self::record(seed, id, kind, pos, env, &mut g));
         }
+        if n_dwarf >= DWARF_TYPES.len() {
+            let (majors, dwarfs) = galaxies.split_at_mut(n_major);
+            Self::cover_types(seed, dwarfs, &DWARF_TYPES, |g| dwarf_fit(g, majors));
+        }
         Universe {
             seed,
             params,
@@ -437,6 +498,37 @@ impl Universe {
             filaments,
             galaxies,
             face_on: OnceLock::new(),
+        }
+    }
+
+    /// A small universe can miss a type by chance. For each type of `types`
+    /// that is missing, the galaxy that suits it best (`fit(galaxy)[type]`,
+    /// higher is better; ties to the lowest id) among the galaxies whose type
+    /// occurs more than once becomes that type, with its record redrawn from
+    /// its own RNG stream. The home galaxy never changes. Deterministic.
+    fn cover_types(
+        seed: u64,
+        galaxies: &mut [GalaxyRecord],
+        types: &[GalaxyType],
+        fit: impl Fn(&GalaxyRecord) -> [f64; 7],
+    ) {
+        for &t in types {
+            if galaxies.iter().any(|g| g.kind == t) {
+                continue;
+            }
+            let ti = GalaxyType::ALL.iter().position(|x| *x == t).expect("type");
+            let count =
+                |k: GalaxyType, gs: &[GalaxyRecord]| gs.iter().filter(|g| g.kind == k).count();
+            let best = galaxies
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.id != GalaxyId::HOME && count(g.kind, galaxies) > 1)
+                .max_by(|(_, a), (_, b)| fit(a)[ti].total_cmp(&fit(b)[ti]).then(b.id.cmp(&a.id)))
+                .map(|(i, _)| i);
+            let Some(i) = best else { continue };
+            let g = &galaxies[i];
+            let mut r = Rng::new(hash(&[seed, 0x6A1A, g.id.0 as u64, 0xC0DE]));
+            galaxies[i] = Self::record(seed, g.id, t, g.pos, g.env, &mut r);
         }
     }
 

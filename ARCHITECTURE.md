@@ -14,7 +14,7 @@ is commit `b92126c`, its results are recorded on TAKOAI-18).
 | `.github/workflows/`, `ci/` | CI and checks: `ci/check.sh` (the default run, ≤ 30 s), `ci/full-check.sh` (opt-in), determinism gate, local P2P soak script | see `TESTING.md`, § Verifying determinism, § Netcode |
 | `design/` | design docs, art guidelines and concept art | source of truth for gameplay and art direction |
 | `crates/proto_flight/` | THROWAWAY 3D space-flight battle prototype (TAKOAI-146) | isolated experiment; see § Prototypes |
-| `crates/galaxy/` | procedural universe (~100 galaxies, TAKOAI-155) + galaxy (TAKOAI-150) + per-mission skybox build | see § Procedural galaxy |
+| `crates/galaxy/` | procedural universe (20 galaxies × 40 systems, TAKOAI-155/196) + galaxy (TAKOAI-150) + `Atlas` query API and stable `SystemId`s (TAKOAI-196) + per-mission skybox build | see § Procedural galaxy |
 
 ## Rust workspace
 
@@ -48,7 +48,7 @@ crates/
     src/fissure.rs      3D void fissure (TAKOAI-154/160): ribbon sheets under one scaled tear node, expanding rings, mood params, haze/debris, orbit camera
     shaders/            fissure.wgsl (ragged rim, seam, portal cubemap), fissure_lens.wgsl (screen-space bending)
     fissure.params      example params file for Art (`--fissure-params`, T reloads)
-  galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies (TAKOAI-150/155), NO Bevy; see § Procedural galaxy
+  galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies + atlas (TAKOAI-150/155/196), NO Bevy; see § Procedural galaxy
     src/universe.rs     universe layer: cosmic web (nodes, filaments), GalaxyId / GalaxyRecord, satellites, face-on looks, outside views
     src/presets.rs      GalaxyType (barred/unbarred spiral, S0, E, Irr, dE, dIrr) → GalaxyParams ranges
     src/mood.rs         per-galaxy sky moods (TAKOAI-152 palettes)
@@ -1661,6 +1661,12 @@ the centre, grouped by kind in index ranges so a distant cluster only
 generates its bright kinds. `StarId { grid, sector, index }` is stable and
 `Galaxy::star(id)` regenerates the record. `Lore` holds empty slots (name,
 faction, threat, resources) for later travel designs.
+Box queries (`stars_in_box`, TAKOAI-196) test each candidate's position
+against the box before its density test, skip clusters whose reach (4 radii)
+misses the box before theirs, and draw a member's coordinates axis by axis,
+stopping at the first one outside; a batch of queries can share a
+`ClusterCache` of whole cluster sectors. All of this gives exactly the stars
+of the plain filter (checked bit for bit against the old code), only faster.
 
 **Sky build** (`sky.rs`, at mission load, outside any rollback schedule).
 1. `visible_stars`: per kind, only sectors within the distance where the
@@ -1715,9 +1721,10 @@ data, they read it at mission setup from these deterministic functions.
 ### Universe, galaxy types, notable systems, moods (TAKOAI-155)
 
 **Universe** (`universe.rs`, units pc, universe frame). `Universe::new(seed,
-UniverseParams)` builds about 100 galaxies in a small cosmic web: 7 nodes
-(groups and rich clusters, minimum spacing 3 Mpc in a 12 Mpc cube, lognormal
-richness) joined by filaments (each node to its 2 nearest). Major galaxies
+UniverseParams)` builds 20 galaxies (TAKOAI-196; 100 before) in a small
+cosmic web: 4 nodes (groups and rich clusters, minimum spacing 2.5 Mpc in an
+8 Mpc cube, lognormal richness) joined by filaments (each node to its 2
+nearest; 4–5 filaments). Major galaxies
 (55 %) sit Gaussian around a node, along a filament (transverse σ 200 kpc) or
 in the field; their type follows the morphology–density relation (ellipticals
 and lenticulars in rich node cores, spirals and irregulars on filaments). The
@@ -1727,8 +1734,14 @@ orientation axes, size scale, radius, star count, own seed, `MoodId`,
 environment, `GalaxyParams`, empty `GalaxyLore` slots). Galaxy 0 is home: the
 TAKOAI-150 Milky-Way preset with the universe seed as its galaxy seed, so
 universe seed 1 reproduces the TAKOAI-150 galaxy exactly. With 5 seeds the
-Clark–Evans ratio (mean nearest-neighbour distance / uniform) is 0.22–0.31
-and ξ(<0.5 Mpc) is 33–81: strongly clustered.
+Clark–Evans ratio (mean nearest-neighbour distance / uniform) is 0.33–0.46
+and ξ(<0.5 Mpc) is 11–51: still clearly clustered. **Every type at least
+once:** 20 galaxies can miss a type by chance (seed 1 drew no elliptical), so
+for each missing major type the best-placed galaxy of a type that occurs more
+than once takes it (early types: the richest node core; others: filaments and
+field), and the same for dE / dIrr among the dwarfs (dE near old or close
+hosts); the record is redrawn from its own RNG stream, home never changes.
+Seed 1: 7 SB, 1 S, 1 S0, 1 E, 1 Irr, 7 dE, 2 dIrr.
 
 **Galaxy types** (`presets.rs`). One parameterised model; a type draws its
 `GalaxyParams` from ranges with the galaxy's RNG: size scale `s` on every
@@ -1744,15 +1757,17 @@ lenticulars have no young stars at all. `GalaxyParams::default()` is unchanged
 bit-identical.
 
 **Notable systems** (`notable.rs`). `Galaxy::notable_systems(NOTABLE_COUNT)`
-picks 100 real generated stars per galaxy: positions are drawn exactly ∝
+picks 40 real generated stars per galaxy (TAKOAI-196; 100 before):
+positions are drawn exactly ∝
 `Σ density × mean_flux^0.35 × arm_factor(0.8)` (rejection over a cell grid
 with the per-kind density bounds), then one star in a small box around the
 point (≈ 40 neighbours) is chosen ∝ `luminosity^0.3`. Result: they follow the
 bulge and the arms (mean arm profile 3 at disk positions), G/K/M stay the
 majority with F/A/giants over-represented, ellipticals have no O/B. Each
 carries its `StarId` and the `Lore` slots. Deterministic: every sample has
-its own RNG stream, neighbourhoods are gathered on all cores (≈ 0.2 s for a
-spiral, < 1 s for the densest dwarfs; done once per galaxy).
+its own RNG stream, neighbourhoods are gathered on all cores (dev build:
+5–50 ms per galaxy, all 20 galaxies ≈ 0.35 s; done once per galaxy).
+The sampling grid's cell bounds are also split over the cores.
 
 **Sky from inside a galaxy** (`Galaxy::build_sky_scene(obs, params, Scene)`):
 1. background stars: the brightest `background_stars` (tuning constant,
@@ -1769,7 +1784,7 @@ spiral, < 1 s for the densest dwarfs; done once per galaxy).
    sub-1.5-pixel galaxies are points with their total flux;
 4. notable systems: core + halo + wide glow Gaussians; apparent magnitudes
    past `notable_soft_mag` are compressed and capped at `notable_faint_mag`
-   so all 100 read as glowing systems, brighter ones bigger;
+   so all of them read as glowing systems, brighter ones bigger;
 5. the mood's background floor.
 `build_sky(obs, p)` is the same with an empty scene and the raw mood.
 
@@ -1782,14 +1797,14 @@ Universe tuning constants (`UniverseParams::default()`, `notable.rs`, `SkyParams
 
 | constant | value | meaning |
 |---|---|---|
-| `galaxies` / `dwarf_share` | 100 / 45 % | galaxy count; dwarf satellites |
-| `box_pc` / `nodes` / `node_spacing` | 12 Mpc / 7 / 3 Mpc | node placement |
+| `galaxies` / `dwarf_share` | 20 / 45 % (11 majors, 9 dwarfs) | galaxy count; dwarf satellites (TAKOAI-196: 100 before) |
+| `box_pc` / `nodes` / `node_spacing` | 8 Mpc / 4 / 2.5 Mpc | node placement (TAKOAI-196: 12 / 7 / 3 before) |
 | `richness_sigma` / `node_radius` | 0.6 / 350 kpc × richness^⅓ | node size |
 | `filament_links` / `filament_width` | 2 / 200 kpc | filaments |
 | `node_share` / `filament_share` | 55 % / 37 % of majors (rest field) | environments |
 | `satellite_range` | 30–300 kpc × √scale | dwarf distances |
 | type mix by environment | rich core E 45 S0 30 SB 10 S 10 Irr 5; group 15/20/30/25/10; filament+field 5/10/40/30/15 % | morphology–density |
-| `NOTABLE_COUNT` / `NOTABLE_LIGHT_POWER` / `NOTABLE_ARM_BOOST` / `NOTABLE_LUM_BIAS` / `NOTABLE_NEIGHBOURS` | 100 / 0.35 / 0.8 / 0.3 / 40 | notable systems |
+| `NOTABLE_COUNT` / `NOTABLE_LIGHT_POWER` / `NOTABLE_ARM_BOOST` / `NOTABLE_LUM_BIAS` / `NOTABLE_NEIGHBOURS` | 40 / 0.35 / 0.8 / 0.3 / 40 | notable systems (TAKOAI-196: 100 before); 20 × 40 = **800 travel targets** |
 | `background_stars` (`BACKGROUND_STARS`) / `BACKGROUND_PRESETS` | 500 / 0, 500, 2000 | resolved background stars |
 | `gather_mag_start` / `mag_limit` / `glow_floor_mag` | 4.5 / 7.5 / 6.5 | gather depth, glow floor |
 | `notable_soft_mag` / `notable_compress` / `notable_faint_mag` / `notable_gain` | 1.5 / 0.1 / 2.5 / 1 | notable brightness (look) |
@@ -1802,9 +1817,40 @@ Tools: `cargo run -p oni-galaxy --release --bin galaxy_tool -- universe OUT.png`
 notable systems), `-- sky OUT.png --galaxy G --pos P --bg N` (panorama; P 0–2
 named, 3+ notable systems), `-- sky-at OUT.png X Y Z --galaxy G`, `-- bench`
 (build times per background setting and galaxy type). Tests:
+every `oni-galaxy` test is in one binary (`tests/galaxy_tests/`: `distribution`,
+`universe`, `atlas`) so they run side by side and share one computed atlas;
+all of them together take ≤ 1 s wall in the dev build (TAKOAI-196, TESTING.md),
+including every galaxy's notable systems and the golden id test.
 `cargo test -p oni-galaxy --release -- --nocapture` prints the histograms and
 the universe statistics (part of `ci/full-check.sh`). The default run uses the
 dev profile, where `oni-galaxy` and `libm` are built with `opt-level = 3`.
+
+### Atlas and stable system ids (TAKOAI-196, star system plan G1)
+
+`atlas.rs` is the query API the game, tools and the later telescope use
+(`design/STAR_SYSTEM_PLAN.md` § 1.3). A **system** is one of a galaxy's
+notable stars, `SystemId { galaxy: GalaxyId, star: StarId }` (`Ord`, `Hash`,
+serde: saves store it). `Atlas::new(seed)` / `Atlas::shared()`
+(`UNIVERSE_SEED` = 1, one universe for every player, plan D3) holds the
+universe and, per galaxy, its systems in a `OnceLock`: `systems(g)` computes
+one galaxy on first use, `warm(&[g])` / `warm_all()` compute many on all
+cores (≈ 0.35 s for the whole universe in the dev build). Queries:
+`star`, `rank`, `designation` (`G{galaxy:02}-{rank:03}`, a label only) and
+`by_designation`, `home()` (the home galaxy's system nearest the Sun-like
+position, plan § 4.1), `position` / `distance` (universe frame; same galaxy =
+galactic distance), `search(&Filter)` (galaxies, spectral classes, kinds,
+binary, designation substring; player-state and G2 attribute filters come
+later), `nearest(from, n, max_pc, Scope::Galaxy | Universe)`,
+`galaxies_near`, `visible_from(at)` (the host's other systems with the
+magnitudes the sky draws, plus every other galaxy: what a telescope can pick)
+and `sky(at, &SkyParams)` (the cubemap from the system; its own star is left
+out by `min_star_distance`). Every result is sorted by a stable key
+(`SystemId`, `GalaxyId`, or distance then id), so nothing depends on thread
+or hash order. **Stability:** `GENERATOR_VERSION` = 1; the golden test
+(`tests/galaxy_tests/atlas.rs`) pins the galaxy-record hash, the hash of every
+galaxy's system ids in designation order and the home system's `StarId`. A
+generator change that moves them must bump the version, add a save migration
+(nearest system in the same galaxy, plan § 2.4) and update the golden values.
 
 ## Prototypes
 

@@ -13,15 +13,20 @@
 //!   own sector grid and a sector's stars are generated when asked for.
 //! * **Stable ids.** [`StarId`] regenerates its [`Star`] via [`Galaxy::star`].
 //!
-//! TAKOAI-155 adds the universe around it ([`universe`]): about 100 galaxies
-//! of different types ([`presets`]) in a cosmic web, each with its own seed,
-//! mood ([`mood`]) and ~100 notable systems ([`notable`]); the sky from inside
-//! one galaxy shows its notable systems with halos over its glow, and the
-//! other galaxies at their true direction, size and brightness.
+//! TAKOAI-155 adds the universe around it ([`universe`]): 20 galaxies
+//! (TAKOAI-196; 100 before) of different types ([`presets`]) in a cosmic
+//! web, each with its own seed, mood ([`mood`]) and 40 notable systems
+//! ([`notable`]); the sky from inside one galaxy shows its notable systems
+//! with halos over its glow, and the other galaxies at their true direction,
+//! size and brightness.
+//!
+//! TAKOAI-196 (star system plan G1) adds the [`Atlas`]: the query API over
+//! the universe and its systems, addressed by a stable [`SystemId`].
 //!
 //! The skybox build ([`Galaxy::build_sky_scene`]) is presentation, not mission
 //! simulation: it runs at mission load, outside any rollback schedule.
 
+pub mod atlas;
 pub mod catalog;
 pub mod map;
 pub mod model;
@@ -32,6 +37,9 @@ pub mod rng;
 pub mod sky;
 pub mod universe;
 
+pub use atlas::{
+    Atlas, Filter, Scope, SkyTarget, SkyView, SystemId, GENERATOR_VERSION, UNIVERSE_SEED,
+};
 pub use catalog::{Cluster, Lore, Star, StarId, Visible, CLUSTER_GRID};
 pub use model::{GalaxyParams, Kind, Model, Spectral};
 pub use mood::{Mood, MoodId, MOODS};
