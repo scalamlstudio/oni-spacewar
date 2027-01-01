@@ -20,8 +20,9 @@ use crate::catalog::{Star, Visible};
 use crate::model::{Kind, Spectral};
 use crate::notable::NOTABLE_COUNT;
 use crate::sky::{Scene, SkyCube, SkyParams};
+use crate::system::{self, FactionId, ResourceId, System};
 use crate::universe::{dist, Distant, GalaxyId, GalaxyRecord, Universe, UniverseParams};
-use crate::StarId;
+use crate::{Galaxy, StarId};
 use std::sync::OnceLock;
 
 /// Version of everything that decides which systems exist and their ids
@@ -52,8 +53,9 @@ pub enum Scope {
 }
 
 /// Search filter over generated values; `None` = no constraint. Filters on
-/// player state (observation level, visited) arrive with the `StarChart` (G4)
-/// and the system attributes (faction, threat, bodies) with G2.
+/// player state (observation level, visited) arrive with the `StarChart` (G4).
+/// The record filters (faction onward, TAKOAI-197) generate each candidate's
+/// [`System`].
 #[derive(Clone, Debug, Default)]
 pub struct Filter {
     pub galaxies: Option<Vec<GalaxyId>>,
@@ -62,6 +64,44 @@ pub struct Filter {
     pub binary: Option<bool>,
     /// Case-insensitive substring of the designation (`"G03-"`).
     pub designation: Option<String>,
+    /// `Some(None)` = unclaimed space.
+    pub faction: Option<Option<FactionId>>,
+    /// Inclusive threat range.
+    pub threat: Option<(u8, u8)>,
+    pub min_fissure_activity: Option<u8>,
+    pub has_planets: Option<bool>,
+    pub has_belts: Option<bool>,
+    pub has_stations: Option<bool>,
+    pub resource: Option<ResourceId>,
+}
+
+impl Filter {
+    fn needs_record(&self) -> bool {
+        self.faction.is_some()
+            || self.threat.is_some()
+            || self.min_fissure_activity.is_some()
+            || self.has_planets.is_some()
+            || self.has_belts.is_some()
+            || self.has_stations.is_some()
+            || self.resource.is_some()
+    }
+
+    fn accepts(&self, s: &System) -> bool {
+        let (t, b) = (&s.traits, &s.bodies);
+        self.faction.is_none_or(|f| f == t.faction)
+            && self
+                .threat
+                .is_none_or(|(lo, hi)| (lo..=hi).contains(&t.threat))
+            && self
+                .min_fissure_activity
+                .is_none_or(|m| t.fissure_activity >= m)
+            && self.has_planets.is_none_or(|h| h != b.planets.is_empty())
+            && self.has_belts.is_none_or(|h| h != b.belts.is_empty())
+            && self.has_stations.is_none_or(|h| h != b.stations.is_empty())
+            && self
+                .resource
+                .is_none_or(|r| t.resources.iter().any(|x| x.0 == r))
+    }
 }
 
 /// A system as seen from an observer (host galactic frame).
@@ -83,6 +123,7 @@ pub struct SkyView {
 pub struct Atlas {
     universe: Universe,
     systems: Vec<OnceLock<Vec<Star>>>,
+    galaxies: Vec<OnceLock<Galaxy>>,
 }
 
 impl Atlas {
@@ -96,10 +137,12 @@ impl Atlas {
     }
 
     pub fn from_universe(universe: Universe) -> Atlas {
-        let systems = (0..universe.galaxies.len())
-            .map(|_| OnceLock::new())
-            .collect();
-        Atlas { universe, systems }
+        let n = universe.galaxies.len();
+        Atlas {
+            universe,
+            systems: (0..n).map(|_| OnceLock::new()).collect(),
+            galaxies: (0..n).map(|_| OnceLock::new()).collect(),
+        }
     }
 
     pub fn universe(&self) -> &Universe {
@@ -126,7 +169,39 @@ impl Atlas {
     }
 
     fn compute(&self, g: GalaxyId) -> Vec<Star> {
-        self.universe.galaxy(g).notable_systems(NOTABLE_COUNT)
+        self.galaxy_model(g).notable_systems(NOTABLE_COUNT)
+    }
+
+    /// The galaxy instance (seed + density model), built once.
+    pub fn galaxy_model(&self, g: GalaxyId) -> &Galaxy {
+        self.galaxies[g.0 as usize].get_or_init(|| self.universe.galaxy(g))
+    }
+
+    /// The full generated record of a system (plan § 2, TAKOAI-197), or
+    /// `None` if `id` is not a system. Pure: the same id always gives the same
+    /// record; nothing is cached or stored.
+    pub fn system(&self, id: SystemId) -> Option<System> {
+        let rank = self.rank(id)?;
+        let star = &self.systems(id.galaxy)[rank];
+        let home = self.home();
+        let cluster_age_myr = star.cluster.and_then(|c| {
+            self.galaxy_model(id.galaxy)
+                .clusters_in_sector(c.sector)
+                .into_iter()
+                .find(|x| x.id == c)
+                .map(|x| x.age_myr)
+        });
+        let ctx = system::Context {
+            universe_seed: self.universe.seed,
+            galaxy: self.galaxy(id.galaxy),
+            id,
+            designation: format!("{}-{:03}", galaxy_designation(id.galaxy), rank),
+            star,
+            cluster_age_myr,
+            home_distance_pc: self.distance(home, id)?,
+            home_galaxy: id.galaxy == home.galaxy,
+        };
+        Some(system::generate(&ctx))
     }
 
     /// Compute the systems of `galaxies` on all cores (already computed ones
@@ -268,6 +343,7 @@ impl Atlas {
         };
         self.warm(&galaxies);
         let needle = f.designation.as_ref().map(|d| d.to_ascii_uppercase());
+        let records = f.needs_record();
         let mut out = Vec::new();
         for g in galaxies {
             for (rank, s) in self.systems(g).iter().enumerate() {
@@ -277,11 +353,12 @@ impl Atlas {
                     && needle.as_ref().is_none_or(|n| {
                         format!("{}-{:03}", galaxy_designation(g), rank).contains(n.as_str())
                     });
-                if ok {
-                    out.push(SystemId {
-                        galaxy: g,
-                        star: s.id,
-                    });
+                let id = SystemId {
+                    galaxy: g,
+                    star: s.id,
+                };
+                if ok && (!records || self.system(id).is_some_and(|r| f.accepts(&r))) {
+                    out.push(id);
                 }
             }
         }
