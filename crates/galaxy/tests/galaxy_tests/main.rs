@@ -6,6 +6,7 @@
 
 mod atlas;
 mod distribution;
+mod system;
 mod universe;
 
 use galaxy::Atlas;

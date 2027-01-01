@@ -9,6 +9,10 @@
 //!       above, 3+ = notable system P-3), with N background stars
 //!   galaxy_tool sky-at OUT.png X Y Z [--galaxy G] [--bg N] [--width W]
 //!       the same at an explicit position (pc, galaxy frame)
+//!   galaxy_tool systems OUT.csv [--galaxy G] [--seed S]
+//!       every attribute of every system record (TAKOAI-197), one row per
+//!       system in designation order; all 800 systems unless --galaxy is given
+//!       (OUT.csv = `-` writes to stdout)
 //!   galaxy_tool bench [--seed S]
 //!       sky build time per background setting and galaxy type (release build!)
 
@@ -177,6 +181,109 @@ fn main() {
             }
             let _ = FaceOn::RES;
         }
-        _ => eprintln!("usage: galaxy_tool universe OUT.png | map OUT.png [--galaxy G] | sky OUT.png [--galaxy G] [--pos P] [--bg N] | sky-at OUT.png X Y Z | bench  [--seed S]"),
+        Some("systems") => {
+            let out = args.get(2).map(String::as_str).unwrap_or("-");
+            let t = std::time::Instant::now();
+            let atlas = galaxy::Atlas::from_universe(u);
+            let galaxies: Vec<GalaxyId> = if args.iter().any(|a| a == "--galaxy") {
+                vec![gid]
+            } else {
+                atlas.galaxy_ids().collect()
+            };
+            atlas.warm(&galaxies);
+            let mut csv = String::from(SYSTEMS_HEADER);
+            csv.push('\n');
+            let mut n = 0;
+            for g in galaxies {
+                for s in atlas.systems(g) {
+                    let id = galaxy::SystemId { galaxy: g, star: s.id };
+                    let rec = atlas.system(id).expect("a system");
+                    csv.push_str(&systems_row(&rec));
+                    csv.push('\n');
+                    n += 1;
+                }
+            }
+            if out == "-" {
+                print!("{csv}");
+            } else {
+                std::fs::write(out, csv).expect("write csv");
+                eprintln!("{n} systems -> {out} ({} ms)", t.elapsed().as_millis());
+            }
+        }
+        _ => eprintln!("usage: galaxy_tool universe OUT.png | map OUT.png [--galaxy G] | sky OUT.png [--galaxy G] [--pos P] [--bg N] | sky-at OUT.png X Y Z | systems OUT.csv [--galaxy G] | bench  [--seed S]"),
     }
+}
+
+const SYSTEMS_HEADER: &str = "designation,galaxy,grid,sector_x,sector_y,sector_z,index,name,kind,spectral,temperature_k,luminosity_v,luminosity_bol,mass_sun,radius_sun,age_myr,metallicity,companion_spectral,companion_mass_sun,companion_sep_au,hz_inner_au,hz_outer_au,snow_line_au,planets,planet_classes,planet_orbits_au,belts,belt_kinds,stations,station_roles,faction,threat,fissure_activity,resources,x_pc,y_pc,z_pc";
+
+/// One CSV row (no commas inside fields: lists use `;`).
+fn systems_row(r: &galaxy::System) -> String {
+    let s = &r.star;
+    let p = &r.physics;
+    let b = &r.bodies;
+    let t = &r.traits;
+    let (cs, cm, ca) = match &p.companion {
+        Some(c) => (
+            format!("{:?}", c.spectral),
+            format!("{:.3}", c.mass_sun),
+            format!("{:.3}", c.separation_au),
+        ),
+        None => (String::new(), String::new(), String::new()),
+    };
+    let join = |v: Vec<String>| v.join(";");
+    [
+        r.designation.clone(),
+        r.id.galaxy.0.to_string(),
+        r.id.star.grid.to_string(),
+        r.id.star.sector[0].to_string(),
+        r.id.star.sector[1].to_string(),
+        r.id.star.sector[2].to_string(),
+        r.id.star.index.to_string(),
+        r.name.clone().unwrap_or_default(),
+        format!("{:?}", s.kind),
+        format!("{:?}", s.spectral),
+        format!("{:.0}", s.temperature),
+        format!("{:.5}", s.luminosity),
+        format!("{:.5}", p.luminosity_bol),
+        format!("{:.3}", p.mass_sun),
+        format!("{:.4}", p.radius_sun),
+        format!("{:.1}", p.age_myr),
+        format!("{:.2}", p.metallicity),
+        cs,
+        cm,
+        ca,
+        format!("{:.4}", p.habitable_au[0]),
+        format!("{:.4}", p.habitable_au[1]),
+        format!("{:.4}", p.snow_line_au),
+        b.planets.len().to_string(),
+        r.planet_codes(),
+        join(
+            b.planets
+                .iter()
+                .map(|x| format!("{:.3}", x.orbit_au))
+                .collect(),
+        ),
+        b.belts.len().to_string(),
+        join(b.belts.iter().map(|x| x.kind.name().to_string()).collect()),
+        b.stations.len().to_string(),
+        join(
+            b.stations
+                .iter()
+                .map(|x| x.role.name().to_string())
+                .collect(),
+        ),
+        t.faction.map(|f| f.0.to_string()).unwrap_or_default(),
+        t.threat.to_string(),
+        t.fissure_activity.to_string(),
+        join(
+            t.resources
+                .iter()
+                .map(|(id, n)| format!("{}:{n}", id.trim_start_matches("core.resource.")))
+                .collect(),
+        ),
+        format!("{:.1}", s.pos[0]),
+        format!("{:.1}", s.pos[1]),
+        format!("{:.1}", s.pos[2]),
+    ]
+    .join(",")
 }

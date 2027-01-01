@@ -14,7 +14,7 @@ is commit `b92126c`, its results are recorded on TAKOAI-18).
 | `.github/workflows/`, `ci/` | CI and checks: `ci/check.sh` (the default run, ≤ 30 s), `ci/full-check.sh` (opt-in), determinism gate, local P2P soak script | see `TESTING.md`, § Verifying determinism, § Netcode |
 | `design/` | design docs, art guidelines and concept art | source of truth for gameplay and art direction |
 | `crates/proto_flight/` | THROWAWAY 3D space-flight battle prototype (TAKOAI-146) | isolated experiment; see § Prototypes |
-| `crates/galaxy/` | procedural universe (20 galaxies × 40 systems, TAKOAI-155/196) + galaxy (TAKOAI-150) + `Atlas` query API and stable `SystemId`s (TAKOAI-196) + per-mission skybox build | see § Procedural galaxy |
+| `crates/galaxy/` | procedural universe (20 galaxies × 40 systems, TAKOAI-155/196) + galaxy (TAKOAI-150) + `Atlas` query API and stable `SystemId`s (TAKOAI-196) + generated `System` records (TAKOAI-197) + per-mission skybox build | see § Procedural galaxy |
 
 ## Rust workspace
 
@@ -48,17 +48,20 @@ crates/
     src/fissure.rs      3D void fissure (TAKOAI-154/160): ribbon sheets under one scaled tear node, expanding rings, mood params, haze/debris, orbit camera
     shaders/            fissure.wgsl (ragged rim, seam, portal cubemap), fissure_lens.wgsl (screen-space bending)
     fissure.params      example params file for Art (`--fissure-params`, T reloads)
-  galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies + atlas (TAKOAI-150/155/196), NO Bevy; see § Procedural galaxy
+  galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies + atlas + system records (TAKOAI-150/155/196/197), NO Bevy; see § Procedural galaxy
     src/universe.rs     universe layer: cosmic web (nodes, filaments), GalaxyId / GalaxyRecord, satellites, face-on looks, outside views
     src/presets.rs      GalaxyType (barred/unbarred spiral, S0, E, Irr, dE, dIrr) → GalaxyParams ranges
     src/mood.rs         per-galaxy sky moods (TAKOAI-152 palettes)
-    src/notable.rs      ~100 notable star systems per galaxy, picked from the generated population
+    src/notable.rs      40 notable star systems per galaxy, picked from the generated population
+    src/atlas.rs        Atlas: SystemId, lazy per-galaxy systems, designations, home, search / nearest / visible_from / sky, system(id) records
+    src/system.rs       System records (TAKOAI-197): physics, planets, belts, stations, traits, names; per-group RNG streams; validate()
     src/model.rs        star kinds (spectral mix, magnitudes, temperatures), GalaxyParams (tuning), density model, dust, clumps
     src/catalog.rs      per-sector star generation, StarId / Star / Lore, clusters, box and sky queries
     src/sky.rs          skybox build: notable systems with halos, background stars, diffuse glow, other galaxies, mood → cubemap; panorama export
     src/map.rs          top-down galaxy map (with notable systems) and universe map renders
     src/rng.rs          splitmix64 hash + RNG, Poisson
-    src/bin/galaxy_tool.rs  universe map / galaxy map / sky panorama / build-time bench
+    src/bin/galaxy_tool.rs  universe map / galaxy map / sky panorama / systems CSV / build-time bench
+    tests/galaxy_tests/     one test binary: distribution, universe, atlas (golden ids), system (golden records, validity, rules)
     tests/distribution.rs   same seed, seamless sectors, spectral mix, radial + vertical profiles, band
     tests/universe.rs       determinism, type mix, clustering (Clark–Evans, ξ), N notable systems following the density, sky scene
   content/            package `oni-content`, lib `content` — content manifests, stable IDs, patch diffing
@@ -1816,11 +1819,14 @@ Tools: `cargo run -p oni-galaxy --release --bin galaxy_tool -- universe OUT.png`
 (universe map + galaxy table), `-- map OUT.png --galaxy G` (top-down map with
 notable systems), `-- sky OUT.png --galaxy G --pos P --bg N` (panorama; P 0–2
 named, 3+ notable systems), `-- sky-at OUT.png X Y Z --galaxy G`, `-- bench`
-(build times per background setting and galaxy type). Tests:
+(build times per background setting and galaxy type), `-- systems OUT.csv
+[--galaxy G]` (every attribute of every system record, TAKOAI-197; `-` =
+stdout). Tests:
 every `oni-galaxy` test is in one binary (`tests/galaxy_tests/`: `distribution`,
-`universe`, `atlas`) so they run side by side and share one computed atlas;
+`universe`, `atlas`, `system`) so they run side by side and share one computed atlas;
 all of them together take ≤ 1 s wall in the dev build (TAKOAI-196, TESTING.md),
-including every galaxy's notable systems and the golden id test.
+including every galaxy's notable systems, the golden id test and the records
+of all 800 systems (0.72–0.75 s, TAKOAI-197).
 `cargo test -p oni-galaxy --release -- --nocapture` prints the histograms and
 the universe statistics (part of `ci/full-check.sh`). The default run uses the
 dev profile, where `oni-galaxy` and `libm` are built with `opt-level = 3`.
@@ -1839,8 +1845,9 @@ cores (≈ 0.35 s for the whole universe in the dev build). Queries:
 `by_designation`, `home()` (the home galaxy's system nearest the Sun-like
 position, plan § 4.1), `position` / `distance` (universe frame; same galaxy =
 galactic distance), `search(&Filter)` (galaxies, spectral classes, kinds,
-binary, designation substring; player-state and G2 attribute filters come
-later), `nearest(from, n, max_pc, Scope::Galaxy | Universe)`,
+binary, designation substring; G2 record filters: faction, threat range,
+minimum fissure activity, has planets / belts / stations, resource; player-state
+filters come with the `StarChart`), `nearest(from, n, max_pc, Scope::Galaxy | Universe)`,
 `galaxies_near`, `visible_from(at)` (the host's other systems with the
 magnitudes the sky draws, plus every other galaxy: what a telescope can pick)
 and `sky(at, &SkyParams)` (the cubemap from the system; its own star is left
@@ -1851,6 +1858,51 @@ or hash order. **Stability:** `GENERATOR_VERSION` = 1; the golden test
 galaxy's system ids in designation order and the home system's `StarId`. A
 generator change that moves them must bump the version, add a save migration
 (nearest system in the same galaxy, plan § 2.4) and update the golden values.
+
+### System records (TAKOAI-197, star system plan G2)
+
+`Atlas::system(id) -> Option<System>` generates the full record of a system
+from the universe seed and its `SystemId` (`system.rs`, plan § 2). Nothing is
+cached or stored: the save will keep only ids. A record is `designation`,
+an optional generated `name`, the `Star`, and:
+
+- **`Physics`**: mass and radius (main sequence: `M = L_V^(1/3.5)` clamped to
+  the kind's mass range, `R = M^0.8`; giants / supergiants: seeded mass,
+  `R` from Stefan–Boltzmann; white dwarfs: 0.5–1 M☉, `R ∝ M^-1/3`),
+  bolometric luminosity `R² (T/5772)⁴`, age (cluster members: the cluster's
+  age; field stars: uniform up to min(12 Gyr, `10 Gyr × M^-2.5`),
+  ellipticals skew old), [Fe/H] (galaxy-type mean − 0.3 dex per galaxy
+  radius + scatter), the companion when `binary` (mass ratio 0.1–1,
+  separation log-uniform 0.1–1000 AU), habitable zone `sqrt(L / [1.1, 0.53])`
+  AU and snow line `2.7 sqrt(L)` AU.
+- **`Bodies`**: planets (Poisson count by kind, orbits geometric from an
+  inner edge ∝ `sqrt(L)`, pushed past a companion's unstable zone
+  `[0.3, 3.5] × separation`; class from the orbit: lava inside 0.4 × the HZ
+  edge, temperate in the HZ only around stars < 10 000 K and ≥ 1 Gyr old,
+  rocky otherwise inside the snow line, gas / ice giants and ice worlds
+  beyond it, a few hot giants), 0–2 belts (past the last rocky planet, past
+  the outermost planet; debris in young systems) and 0–3 stations (only with a
+  faction, fewer as threat rises).
+- **`Traits`**: fissure activity 0–3 (more near the bulge and in hazardous
+  galaxies), threat 0–5 (home galaxy: `log2(1 + d/2 kpc)` from home, max 3;
+  other galaxies: 1 + their seeded hazard; + elliptical cores, irregulars,
+  fissures, ±1 jitter), faction (nearest of 3 seeded regions per galaxy, one
+  of 6 placeholder `FactionId`s; none at threat ≥ 4) and resources
+  (`core.resource.*` content ids with richness 1–3 from the bodies, plus
+  stellar plasma around O/B/supergiants, degenerate matter at white dwarfs,
+  void crystal at fissure activity ≥ 2).
+
+Each value group draws from its own stream, `hash(universe seed, galaxy seed,
+StarId, system::stream::*)`, so changing one rule never reshuffles another.
+`libm` maths only. `System::validate()` checks every invariant (orbits
+ordered and outside the star and the unstable zone, classes where the rules
+put them, HZ inside the snow line and around 1 Earth flux, belts clear of
+planets and of each other, stations only with a faction, ranges). All
+tuning constants are at the top of `system.rs`. **Stability:**
+`SYSTEM_RULES_VERSION` = 1; `tests/galaxy_tests/system.rs` pins a golden
+hash of all 800 records. A rule change bumps it; it needs no save migration
+(saves store ids, `GENERATOR_VERSION` covers those). Authored names (by
+designation) and the per-system mission mapping come later (plan § 2.2, G9).
 
 ## Prototypes
 
