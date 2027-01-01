@@ -22,6 +22,8 @@
 //!
 //! TAKOAI-196 (star system plan G1) adds the [`Atlas`]: the query API over
 //! the universe and its systems, addressed by a stable [`SystemId`].
+//! TAKOAI-197 (G2) adds the generated [`System`] record of each one
+//! ([`system`]): physics, planets, belts, stations, traits and names.
 //!
 //! The skybox build ([`Galaxy::build_sky_scene`]) is presentation, not mission
 //! simulation: it runs at mission load, outside any rollback schedule.
@@ -35,6 +37,7 @@ pub mod notable;
 pub mod presets;
 pub mod rng;
 pub mod sky;
+pub mod system;
 pub mod universe;
 
 pub use atlas::{
@@ -49,6 +52,9 @@ pub use sky::{
     galaxy_lod, galaxy_radius_px, lod_points, lod_stars, GalaxyLod, NeighbourSystems, Scene,
     SkyCube, SkyParams, SkyStats, BACKGROUND_PRESETS, BACKGROUND_STARS, LOD_FULL_PC, LOD_MAX_STARS,
     LOD_POINT_PX, LOD_STARS_FULL_PX, LOD_STARS_MIN_PX, LOD_STAR_SHARE,
+};
+pub use system::{
+    BeltKind, FactionId, PlanetClass, ResourceId, StationRole, System, SYSTEM_RULES_VERSION,
 };
 pub use universe::{GalaxyId, GalaxyRecord, Universe, UniverseParams};
 

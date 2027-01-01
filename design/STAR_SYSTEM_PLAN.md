@@ -15,7 +15,9 @@ galaxies × 40 notable systems = **800 travel targets** (was 100 × 100 ≈
 10 000), so every galaxy and star-system check runs in the default check
 within **1 s** (measured 0.70–0.77 s). The numbers below are updated to
 match. G1 (the `Atlas` and stable `SystemId`s) is built; see ARCHITECTURE.md
-§ Procedural galaxy._
+§ Procedural galaxy. G2 (the `System` records, TAKOAI-197) is built; its
+tuning table is the constants at the top of `crates/galaxy/src/system.rs`,
+summarised in ARCHITECTURE.md § System records._
 
 ## 0. Summary
 
