@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sim", "crates/content", "crates/client", "crates/proto_flight", "crates/galaxy", "crates/models"]
+members = ["crates/sim", "crates/content", "crates/client", "crates/proto_flight", "crates/galaxy", "crates/models", "crates/starmap"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +22,7 @@ sim = { path = "crates/sim", package = "oni-sim" }
 galaxy = { path = "crates/galaxy", package = "oni-galaxy" }
 content = { path = "crates/content", package = "oni-content" }
 oni-models = { path = "crates/models", default-features = false }
+starmap = { path = "crates/starmap", package = "oni-starmap" }
 
 # Test speed (TAKOAI-161, TESTING.md): the sim and galaxy tests and the
 # headless SyncTest do heavy integer work, so these two leaf crates are

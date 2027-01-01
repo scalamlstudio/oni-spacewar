@@ -13,6 +13,7 @@ sim.workspace = true
 content.workspace = true
 oni-models = { workspace = true, features = ["bevy"] }
 bevy.workspace = true
+starmap.workspace = true
 bevy_ggrs.workspace = true
 ggrs.workspace = true
 matchbox_socket.workspace = true

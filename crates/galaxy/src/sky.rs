@@ -107,6 +107,69 @@ pub const BACKGROUND_STARS: usize = 500;
 /// The settings shown in the TAKOAI-155 report and cycled by proto_flight's B key.
 pub const BACKGROUND_PRESETS: [usize; 3] = [0, 500, 2000];
 
+// ---------------------------------------------------------------- far-galaxy LOD
+// design/STAR_SYSTEM_PLAN.md § 5.2 / § 5.3 (TAKOAI-198). Each other galaxy
+// is drawn by its apparent radius in cubemap pixels and its distance.
+
+/// Below this apparent radius (cubemap px) a galaxy is one point.
+pub const LOD_POINT_PX: f64 = 1.5;
+/// Stylised bright points on a far galaxy: none at `LOD_STARS_MIN_PX`,
+/// rising linearly to `LOD_MAX_STARS` at `LOD_STARS_FULL_PX` (cubemap px).
+pub const LOD_STARS_MIN_PX: f64 = 4.0;
+pub const LOD_STARS_FULL_PX: f64 = 64.0;
+pub const LOD_MAX_STARS: usize = 20;
+/// Galaxies closer than this (pc, observer to centre) get their real notable
+/// systems drawn (a satellite you are near), like the host galaxy.
+pub const LOD_FULL_PC: f64 = 50_000.0;
+/// Light of each stylised point, as a share of its galaxy's total light.
+pub const LOD_STAR_SHARE: f64 = 0.02;
+
+/// How one other galaxy is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GalaxyLod {
+    /// One point with the galaxy's total light.
+    Point,
+    /// The face-on glow shape plus `stars` stylised bright points sampled
+    /// from it (not real stars, not pickable; plan § 8 D10).
+    Glow { stars: usize },
+    /// Glow plus the galaxy's real notable systems (`Scene::neighbours`).
+    Full,
+}
+
+/// Stylised bright points for a galaxy of apparent radius `r_px`:
+/// `round(clamp((r_px − MIN) / (FULL − MIN), 0, 1) × LOD_MAX_STARS)`.
+pub fn lod_stars(r_px: f64) -> usize {
+    let t = ((r_px - LOD_STARS_MIN_PX) / (LOD_STARS_FULL_PX - LOD_STARS_MIN_PX)).clamp(0.0, 1.0);
+    libm::round(t * LOD_MAX_STARS as f64) as usize
+}
+
+/// The LOD rule (plan § 5.2): within `LOD_FULL_PC` full; else a point below
+/// `LOD_POINT_PX`; else the glow with [`lod_stars`] points.
+pub fn galaxy_lod(r_px: f64, dist_pc: f64) -> GalaxyLod {
+    if dist_pc < LOD_FULL_PC {
+        GalaxyLod::Full
+    } else if r_px < LOD_POINT_PX {
+        GalaxyLod::Point
+    } else {
+        GalaxyLod::Glow {
+            stars: lod_stars(r_px),
+        }
+    }
+}
+
+/// Apparent radius of a galaxy in cubemap pixels at `face_res`.
+pub fn galaxy_radius_px(d: &Distant, face_res: usize) -> f64 {
+    d.ang_radius / (2.0 / face_res as f64)
+}
+
+/// A near galaxy's notable systems with positions in the **host** galactic
+/// frame (pc), for [`GalaxyLod::Full`].
+#[derive(Clone, Debug)]
+pub struct NeighbourSystems {
+    pub galaxy: crate::GalaxyId,
+    pub stars: Vec<Star>,
+}
+
 /// What else is in the sky besides the host galaxy's own stars and glow.
 #[derive(Clone, Copy)]
 pub struct Scene<'a> {
@@ -116,6 +179,9 @@ pub struct Scene<'a> {
     pub distant: &'a [Distant],
     pub face_on: &'a [FaceOn],
     pub mood: &'a Mood,
+    /// Notable systems of the galaxies at [`GalaxyLod::Full`]. A full-LOD
+    /// galaxy missing here is drawn as [`GalaxyLod::Glow`] instead.
+    pub neighbours: &'a [NeighbourSystems],
 }
 
 impl Scene<'_> {
@@ -124,6 +190,7 @@ impl Scene<'_> {
         distant: &[],
         face_on: &[],
         mood: &RAW,
+        neighbours: &[],
     };
 }
 
@@ -135,6 +202,12 @@ pub struct SkyStats {
     pub galaxies_drawn: usize,
     /// Galaxies large enough to be drawn as a shape (the rest are points).
     pub galaxies_resolved: usize,
+    /// Galaxies per LOD: point, glow (+ stylised points), full.
+    pub galaxies_lod: [usize; 3],
+    /// Stylised bright points drawn on far galaxies.
+    pub lod_stars_drawn: usize,
+    /// Notable systems of full-LOD neighbour galaxies drawn.
+    pub neighbour_systems_drawn: usize,
     pub gather_ms: f64,
     pub glow_ms: f64,
     pub splat_ms: f64,
@@ -520,11 +593,24 @@ impl Galaxy {
         // 3. other galaxies (under the stars)
         let t3 = Instant::now();
         let mut resolved = 0;
+        let mut lod_count = [0usize; 3];
+        let mut lod_stars_drawn = 0;
         let ggain = exposure * p.glow_gain * p.galaxies_gain;
         for d in scene.distant {
             let Some(fo) = scene.face_on.get(d.id.0 as usize) else {
                 continue;
             };
+            let lod = match galaxy_lod(d.ang_radius / px_w, d.dist) {
+                GalaxyLod::Full if !scene.neighbours.iter().any(|n| n.galaxy == d.id) => {
+                    galaxy_lod(d.ang_radius / px_w, f64::INFINITY)
+                }
+                l => l,
+            };
+            lod_count[match lod {
+                GalaxyLod::Point => 0,
+                GalaxyLod::Glow { .. } => 1,
+                GalaxyLod::Full => 2,
+            }] += 1;
             let far = d.dir.map(|v| v * self.model.p.extent[0] * 2.0);
             let av = self
                 .model
@@ -532,7 +618,7 @@ impl Galaxy {
             let tr = [0, 1, 2].map(|c| libm::exp10(-0.4 * av * REDDEN[c]));
             let l = mul_t(&p.to_galaxy, d.dir);
             let r_px = d.ang_radius / px_w;
-            if r_px < 1.5 {
+            if r_px < LOD_POINT_PX {
                 let col = face_on_color(fo);
                 let flux = libm::exp10(-0.4 * d.app_mag) * ggain;
                 let sigma = p.star_sigma_px.max(0.5 * r_px);
@@ -547,6 +633,18 @@ impl Galaxy {
                 continue;
             }
             resolved += 1;
+            if let GalaxyLod::Glow { stars } = lod {
+                let col = face_on_color(fo);
+                let flux = libm::exp10(-0.4 * d.app_mag) * ggain * LOD_STAR_SHARE;
+                for dir in lod_points(d, fo, stars) {
+                    let l = mul_t(&p.to_galaxy, dir);
+                    let c = [0, 1, 2].map(|c| col[c] * tr[c]);
+                    let core = p.star_sigma_px * 1.5;
+                    splat(&mut faces, res, l, flux * 0.7, c, core);
+                    splat(&mut faces, res, l, flux * 0.3, c, p.notable_halo_px);
+                    lod_stars_drawn += 1;
+                }
+            }
             let ss = if r_px < 8.0 { 3 } else { 1 };
             let inv_q = 1.0 / d.q;
             for (f, face) in faces.iter_mut().enumerate() {
@@ -616,7 +714,10 @@ impl Galaxy {
         // 5. notable systems: core + halo + wide glow
         let t4 = Instant::now();
         let mut notables = Vec::new();
-        for st in scene.notables {
+        let mut neighbour_drawn = 0;
+        let host_count = scene.notables.len();
+        let neighbour_stars = scene.neighbours.iter().flat_map(|n| n.stars.iter());
+        for (i, st) in scene.notables.iter().chain(neighbour_stars).enumerate() {
             let dv = [st.pos[0] - obs[0], st.pos[1] - obs[1], st.pos[2] - obs[2]];
             let dist = libm::sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
             if dist < p.min_star_distance {
@@ -648,7 +749,11 @@ impl Galaxy {
             splat(&mut faces, res, l, flux * core_share, col, core);
             splat(&mut faces, res, l, flux * p.notable_halo_share, col, halo);
             splat(&mut faces, res, l, flux * p.notable_glow_share, col, wide);
-            notables.push(v);
+            if i < host_count {
+                notables.push(v);
+            } else {
+                neighbour_drawn += 1;
+            }
         }
         let t_not = t4.elapsed().as_secs_f64() * 1000.0;
 
@@ -663,6 +768,9 @@ impl Galaxy {
                 notables_drawn: notables.len(),
                 galaxies_drawn: scene.distant.len(),
                 galaxies_resolved: resolved,
+                galaxies_lod: lod_count,
+                lod_stars_drawn,
+                neighbour_systems_drawn: neighbour_drawn,
                 gather_ms: t_gather,
                 glow_ms: t_glow,
                 splat_ms: t_splat,
@@ -676,6 +784,45 @@ impl Galaxy {
             notables,
         }
     }
+}
+
+/// Directions (host galactic frame) of `n` stylised bright points on a far
+/// galaxy: face-on texels picked ∝ their brightness with the galaxy's seed,
+/// jittered inside the texel, then projected onto the sky like the glow.
+/// Deterministic; no stars are generated.
+pub fn lod_points(d: &Distant, fo: &FaceOn, n: usize) -> Vec<[f64; 3]> {
+    if n == 0 || fo.rad.is_empty() {
+        return Vec::new();
+    }
+    let mut cdf = Vec::with_capacity(fo.rad.len());
+    let mut total = 0.0;
+    for c in &fo.rad {
+        total += (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(0.0) as f64;
+        cdf.push(total);
+    }
+    if total <= 0.0 {
+        return Vec::new();
+    }
+    // (major, minor) sky offset → local (x, y) is `to_local`; invert it
+    let m = d.to_local;
+    let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+    if det.abs() < 1e-12 {
+        return Vec::new();
+    }
+    let mut rng = crate::rng::Rng::new(crate::rng::hash(&[d.seed, 0x10d5_7a25]));
+    let px = 2.0 * fo.half / fo.n as f64;
+    (0..n)
+        .map(|_| {
+            let u = rng.f64() * total;
+            let k = cdf.partition_point(|&c| c < u).min(cdf.len() - 1);
+            let (ix, iy) = (k % fo.n, k / fo.n);
+            let x = -fo.half + (ix as f64 + rng.f64()) * px;
+            let y = fo.half - (iy as f64 + rng.f64()) * px;
+            let a = (m[1][1] * x - m[0][1] * y) / det;
+            let b = (-m[1][0] * x + m[0][0] * y) / det;
+            norm([0, 1, 2].map(|c| d.dir[c] * d.dist + a * d.e_maj[c] + b * d.e_min[c]))
+        })
+        .collect()
 }
 
 /// Extinction beyond this many magnitudes no longer changes a star's colour.

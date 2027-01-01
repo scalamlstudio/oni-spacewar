@@ -5021,6 +5021,7 @@ dependencies = [
  "oni-content",
  "oni-models",
  "oni-sim",
+ "oni-starmap",
  "serde",
  "serde_json",
 ]
@@ -5060,6 +5061,15 @@ name = "oni-sim"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "oni-starmap"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "half",
+ "oni-galaxy",
 ]
 
 [[package]]
@@ -5452,6 +5462,7 @@ dependencies = [
  "half",
  "image",
  "oni-galaxy",
+ "oni-starmap",
 ]
 
 [[package]]

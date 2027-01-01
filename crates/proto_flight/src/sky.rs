@@ -8,27 +8,19 @@
 //! then the first notable systems), J = jump to the next galaxy, B = cycle the
 //! resolved background star count (`BACKGROUND_PRESETS`).
 //!
-//! Frames: galactic (x, y, z) pc, +z = north galactic pole, maps to Bevy
-//! world (x, z, -y), so the galactic plane is the world's horizontal plane.
-//! Bevy samples the cubemap at `world_dir * (1, 1, -1)`, hence `TO_GALAXY`.
+//! The frames and the cubemap upload live in `oni-starmap` (TAKOAI-198),
+//! shared with the game's battle sky.
 
-use bevy::asset::RenderAssetUsages;
 use bevy::light::Skybox;
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
-};
 use galaxy::{
     positions, Galaxy, GalaxyId, Scene, SkyParams, Star, Universe, UniverseParams,
     BACKGROUND_PRESETS, NOTABLE_COUNT,
 };
+pub use starmap::{SKY_BRIGHTNESS, TO_GALAXY};
 
-/// Cubemap lookup direction → galactic direction (rows: galactic x, y, z).
-pub const TO_GALAXY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
 /// Notable systems G visits after the three named positions.
 pub const NOTABLE_POSITIONS: usize = 3;
-/// Skybox brightness (cd/m² per unit of cube value; camera default exposure ≈ 1/1000).
-pub const SKY_BRIGHTNESS: f32 = 1000.0;
 
 #[derive(Resource)]
 pub struct Sky {
@@ -120,37 +112,12 @@ impl Sky {
             distant: &distant,
             face_on: self.universe.face_on(),
             mood: rec.mood.mood(),
+            neighbours: &[],
         };
         let cube = self.galaxy.build_sky_scene(self.pos, &params, &scene);
         let scene_ms = t.elapsed().as_secs_f64() * 1000.0 - cube.stats.total_ms;
         let t = std::time::Instant::now();
-        let res = cube.res;
-        let mut data = Vec::with_capacity(res * res * 6 * 8);
-        for face in &cube.faces {
-            for px in face {
-                for c in [px[0], px[1], px[2], 1.0] {
-                    data.extend_from_slice(&half::f16::from_f32(c.min(60000.0)).to_le_bytes());
-                }
-            }
-        }
-        let mut image = Image::new(
-            Extent3d {
-                width: res as u32,
-                height: (res * 6) as u32,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            data,
-            TextureFormat::Rgba16Float,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        image
-            .reinterpret_stacked_2d_as_array(6)
-            .expect("six stacked faces");
-        image.texture_view_descriptor = Some(TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::Cube),
-            ..default()
-        });
+        let image = starmap::cube_image(&cube);
         let s = &cube.stats;
         let pack_ms = t.elapsed().as_secs_f64() * 1000.0;
         self.info = format!(

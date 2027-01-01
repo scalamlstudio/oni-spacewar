@@ -45,7 +45,11 @@ pub use model::{GalaxyParams, Kind, Model, Spectral};
 pub use mood::{Mood, MoodId, MOODS};
 pub use notable::NOTABLE_COUNT;
 pub use presets::GalaxyType;
-pub use sky::{Scene, SkyCube, SkyParams, SkyStats, BACKGROUND_PRESETS, BACKGROUND_STARS};
+pub use sky::{
+    galaxy_lod, galaxy_radius_px, lod_points, lod_stars, GalaxyLod, NeighbourSystems, Scene,
+    SkyCube, SkyParams, SkyStats, BACKGROUND_PRESETS, BACKGROUND_STARS, LOD_FULL_PC, LOD_MAX_STARS,
+    LOD_POINT_PX, LOD_STARS_FULL_PX, LOD_STARS_MIN_PX, LOD_STAR_SHARE,
+};
 pub use universe::{GalaxyId, GalaxyRecord, Universe, UniverseParams};
 
 /// One galaxy: a seed plus the model derived from the tuning constants.

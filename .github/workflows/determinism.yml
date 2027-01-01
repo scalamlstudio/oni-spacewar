@@ -8,6 +8,8 @@ on:
       - "crates/sim/**"
       - "crates/client/**"
       - "crates/models/**"
+      - "crates/starmap/**"
+      - "crates/galaxy/**"
       - "design/art/battleship-mech-sd-3d/**"
       - "design/art/void-3d/**"
       - "Cargo.toml"
@@ -21,6 +23,8 @@ on:
       - "crates/sim/**"
       - "crates/client/**"
       - "crates/models/**"
+      - "crates/starmap/**"
+      - "crates/galaxy/**"
       - "design/art/battleship-mech-sd-3d/**"
       - "design/art/void-3d/**"
       - "Cargo.toml"
@@ -47,7 +51,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: |
-          cargo test --locked -p oni-sim -p oni-client --all-targets --no-run
+          cargo test --locked -p oni-sim -p oni-client -p oni-starmap --all-targets --no-run
           cargo build --locked -p oni-sim -p oni-client
       # ci/check.sh (TESTING.md): sim + client tests, then a 10 sim-second 3D
       # SyncTest (4 players, 500 enemies) and its negative control. ~10 s on
@@ -55,4 +59,4 @@ jobs:
       # ci/full-check.sh, run on request.
       - name: Check
         timeout-minutes: 3
-        run: ci/check.sh sim client models
+        run: ci/check.sh sim client models starmap

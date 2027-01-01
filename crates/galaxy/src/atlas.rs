@@ -19,7 +19,7 @@
 use crate::catalog::{Star, Visible};
 use crate::model::{Kind, Spectral};
 use crate::notable::NOTABLE_COUNT;
-use crate::sky::{Scene, SkyCube, SkyParams};
+use crate::sky::{NeighbourSystems, Scene, SkyCube, SkyParams, LOD_FULL_PC};
 use crate::universe::{dist, Distant, GalaxyId, GalaxyRecord, Universe, UniverseParams};
 use crate::StarId;
 use std::sync::OnceLock;
@@ -387,13 +387,45 @@ impl Atlas {
         let obs = self.star(at)?.pos;
         let g = self.universe.galaxy(at.galaxy);
         let distant = self.universe.distant_from(at.galaxy, obs);
+        let neighbours = self.neighbours(at.galaxy, &distant);
         let scene = Scene {
             notables: self.systems(at.galaxy),
             distant: &distant,
             face_on: self.universe.face_on(),
             mood: self.galaxy(at.galaxy).mood.mood(),
+            neighbours: &neighbours,
         };
         Some(g.build_sky_scene(obs, p, &scene))
+    }
+
+    /// The notable systems of every galaxy in `distant` closer than
+    /// [`LOD_FULL_PC`] (far-galaxy LOD "full", plan § 5.2), moved into the
+    /// host galaxy's frame. Sorted by `GalaxyId`, as `distant` is.
+    pub fn neighbours(&self, host: GalaxyId, distant: &[Distant]) -> Vec<NeighbourSystems> {
+        let near: Vec<GalaxyId> = distant
+            .iter()
+            .filter(|d| d.dist < LOD_FULL_PC && d.id != host)
+            .map(|d| d.id)
+            .collect();
+        self.warm(&near);
+        let origin = self.galaxy(host).pos;
+        near.into_iter()
+            .map(|g| NeighbourSystems {
+                galaxy: g,
+                stars: self
+                    .systems(g)
+                    .iter()
+                    .map(|s| {
+                        let u = self.universe.to_universe(g, s.pos);
+                        let v = [0, 1, 2].map(|c| u[c] - origin[c]);
+                        Star {
+                            pos: self.universe.vec_to_local(host, v),
+                            ..s.clone()
+                        }
+                    })
+                    .collect(),
+            })
+            .collect()
     }
 }
 

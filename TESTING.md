@@ -22,8 +22,9 @@ turns that scan off for processes it starts.
 
 `ci/check.sh [scope...]`; no scope = the whole workspace in one cargo call
 (per-package `-p` lists resolve Bevy's features differently and rebuild it).
-Scopes: `lint`, `sim`, `client`, `content`, `galaxy`, `models`, `proto_flight`.
-Each CI workflow calls its own scopes: `determinism.yml` → `sim client models`,
+Scopes: `lint`, `sim`, `client`, `content`, `galaxy`, `models`, `starmap`,
+`proto_flight`.
+Each CI workflow calls its own scopes: `determinism.yml` → `sim client models starmap`,
 `content.yml` → `content`, `galaxy.yml` → `galaxy`.
 
 | step | covers | time |

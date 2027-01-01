@@ -408,12 +408,14 @@ fn the_sky_scene_is_deterministic_and_shows_the_extras() {
             distant: &distant,
             face_on: u.face_on(),
             mood,
+            neighbours: &[],
         };
         let bare = Scene {
             notables: &[],
             distant: &[],
             face_on: &[],
             mood,
+            neighbours: &[],
         };
         g.build_sky_scene(obs, &p, if with_scene { &scene } else { &bare })
     };
