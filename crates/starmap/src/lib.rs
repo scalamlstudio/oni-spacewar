@@ -18,6 +18,7 @@
 
 pub mod sky;
 pub mod sun;
+pub mod viewer;
 
 use std::sync::OnceLock;
 use std::time::Instant;

@@ -70,6 +70,9 @@ crates/
     src/sky.rs          cubemap upload (moved from proto_flight): TO_GALAXY, SKY_BRIGHTNESS, sky_params, pack_faces / cube_image, galactic ↔ world directions
     src/sun.rs          the system's star as the sun: Sun (direction per SystemId, colour, stylised disc size), disc + glow billboard that follow the camera, SkyCamera / SunLight markers
     tests/starmap.rs    64² build, sun rules over the home galaxy, request → attach in a headless app; full-size timing (#[ignore])
+    src/viewer.rs       star_viewer's data side (TAKOAI-202, plan G6): attribute lines tagged with the observation level that reveals them (system_lines / galaxy_lines / visible), sidebar Filters → galaxy::Filter, ScratchChart (current system, JSON; stand-in until the StarChart, G4), GalaxyMap / UniverseMap (centre images with dots and rings, pick a dot from a pixel)
+    src/bin/star_viewer.rs  the star viewer tool: galaxies + filtered systems sidebar, Universe / Galaxy / Sky / Zoom centre, attribute panel with level 0–3 and reveal-all, scratch chart bar, --offscreen still; see TESTING.md § Star viewer
+    tests/viewer.rs     level reveal (no leaks, levels only add), filters against the records, chart round trip, map picking (small maps, ~0.2 s)
   content/            package `oni-content`, lib `content` — content manifests, stable IDs, patch diffing
     src/lib.rs          manifest types, hash validation, stable-ID resolution, manifest diff
     tests/asset_crop.rs crop check: no opaque pixel of a cut-out under assets/source/core/ touches its canvas edge
@@ -1970,6 +1973,34 @@ input, not in the rollback state; every peer builds its own sky.
 | `SUN_ANG_RADIUS_DEG` / `_CLAMP` | 1.2° / ×0.7–3 | starmap `sun.rs` | disc size for a Sun-sized star, × R^¼ |
 | `SUN_DISC_EMISSIVE` / `SUN_GLOW_EMISSIVE` / `SUN_GLOW_SCALE` | 25 / 3 / 14 | starmap `sun.rs` | disc and glow brightness, glow size in disc radii |
 | `SUN_DISTANCE` / `SUN_ILLUMINANCE` | 5 000 m / 4 000 lx | starmap `sun.rs` | sun placement from the camera, the light |
+
+### Star viewer (TAKOAI-202, star system plan G6)
+
+`cargo run -p oni-starmap --bin star_viewer`: a tool like the model gallery
+that browses the universe without the game (usage in `TESTING.md`). The Bevy
+binary is thin; what it shows comes from `starmap::viewer`, tested headless:
+
+- **Attributes per level.** `system_lines` / `galaxy_lines` list every
+  attribute once, each tagged with the level that reveals it (plan § 3.2
+  table; `DEV_LEVEL` = raw generator values no player level shows). The
+  level buttons filter them; reveal-all shows all, the hidden ones muted and
+  tagged `[L2]` / `[dev]`. The Zoom mode draws the zoom-in image at the same
+  level (reveal-all: 3).
+- **Maps.** Galaxy mode is `Galaxy::render_map` (720², 0.75 × extent, built
+  once per galaxy) with the systems drawn on top (filtered-out ones dim) and
+  rings on the selection (white) and the chart's current system (green).
+  Universe mode is `Universe::render_map`; its projection is now public
+  (`galaxy::map::UniverseProjection`, same pixels) so the viewer can ring
+  and pick galaxies.
+- **Sky mode** reuses `MissionSky` / `StarmapPlugin` at 512² faces on a
+  `SkyCamera` limited to the centre viewport (mouse look, wheel FOV), facing
+  the galactic centre on each new system. The telescope (picking, labels,
+  observing) is G7.
+- **Scratch chart.** `ScratchChart { universe_seed, generator, current }` in
+  JSON (default `~/Library/Caches/oni-spacewar/star_viewer_chart.json`, or
+  `--chart FILE`); refuses another universe or an unknown system. It is
+  replaced by the real `StarChart` once G4 lands; tunnels and routes (G8)
+  get the bar's free space.
 
 ### Zoom-in images (TAKOAI-199, star system plan G5)
 
