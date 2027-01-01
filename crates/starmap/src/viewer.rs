@@ -566,6 +566,26 @@ impl Canvas {
         }
     }
 
+    /// A line `w` px wide from `(x0, y0)` to `(x1, y1)`.
+    pub fn line(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, w: f64, c: [u8; 3]) {
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len = (dx * dx + dy * dy).sqrt();
+        let steps = (len * 2.0).ceil().max(1.0) as usize;
+        let r = (w * 0.5).max(0.5);
+        let ri = r.ceil() as i64;
+        for i in 0..=steps {
+            let f = i as f64 / steps as f64;
+            let (cx, cy) = (x0 + dx * f, y0 + dy * f);
+            for oy in -ri..=ri {
+                for ox in -ri..=ri {
+                    if ((ox * ox + oy * oy) as f64) <= r * r + 0.25 {
+                        self.put(cx.round() as i64 + ox, cy.round() as i64 + oy, c);
+                    }
+                }
+            }
+        }
+    }
+
     /// A ring of radius `r`, about 1.5 px wide.
     pub fn ring(&mut self, cx: f64, cy: f64, r: f64, c: [u8; 3]) {
         let ri = r as i64 + 2;
@@ -585,6 +605,12 @@ pub const SELECTED_RGB: [u8; 3] = [255, 255, 255];
 pub const CURRENT_RGB: [u8; 3] = [90, 255, 140];
 /// Systems the filters hide stay on the map, dim.
 pub const FILTERED_RGB: [u8; 3] = [70, 72, 80];
+/// The network overlay (G8, placeholder colours; Art designs the look):
+/// tunnels, starter links, the plotted route and a tunnel leaving the galaxy.
+pub const TUNNEL_RGB: [u8; 3] = [120, 170, 255];
+pub const STARTER_RGB: [u8; 3] = [150, 150, 190];
+pub const ROUTE_RGB: [u8; 3] = [90, 255, 140];
+pub const EXIT_RGB: [u8; 3] = [255, 120, 220];
 /// Click radius for picking a dot, px.
 pub const PICK_PX: f64 = 12.0;
 
@@ -644,6 +670,56 @@ impl GalaxyMap {
             if let Some(p) = id.filter(|i| i.galaxy == g).and_then(|i| atlas.star(i)) {
                 let (x, y) = self.px(p.pos);
                 c.ring(x, y, r, col);
+            }
+        }
+        c
+    }
+
+    /// [`GalaxyMap::draw`] plus the wormhole network (plan § 6): every link
+    /// of `chart` inside this galaxy as a line (starter links dimmer), a
+    /// ring on systems whose tunnel leaves the galaxy, and `route` on top.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_network(
+        &self,
+        atlas: &Atlas,
+        shown: &[SystemId],
+        selected: Option<SystemId>,
+        chart: &StarChart,
+        route: Option<&[SystemId]>,
+    ) -> Canvas {
+        let mut c = Canvas::from_rgb(self.size, self.size, &self.base);
+        let g = self.galaxy;
+        let at = |s: SystemId| -> Option<(f64, f64)> {
+            (s.galaxy == g).then(|| atlas.star(s).map(|p| self.px(p.pos)))?
+        };
+        let starters = galaxy::starter_links(atlas);
+        for l in chart.all_links(atlas) {
+            match (at(l.a), at(l.b)) {
+                (Some(p), Some(q)) => {
+                    let col = if starters.contains(&l) {
+                        STARTER_RGB
+                    } else {
+                        TUNNEL_RGB
+                    };
+                    c.line(p.0, p.1, q.0, q.1, 1.5, col);
+                }
+                (Some(p), None) | (None, Some(p)) => c.ring(p.0, p.1, 9.0, EXIT_RGB),
+                (None, None) => {}
+            }
+        }
+        if let Some(r) = route {
+            for w in r.windows(2) {
+                if let (Some(p), Some(q)) = (at(w[0]), at(w[1])) {
+                    c.line(p.0, p.1, q.0, q.1, 3.5, ROUTE_RGB);
+                }
+            }
+        }
+        let dots = self.draw(atlas, shown, selected, Some(chart.current));
+        // dots and rings over the lines: copy every pixel the plain draw
+        // changed from the base
+        for (i, px) in dots.rgba.chunks_exact(4).enumerate() {
+            if px[..3] != self.base[i * 3..i * 3 + 3] {
+                c.rgba[i * 4..i * 4 + 4].copy_from_slice(px);
             }
         }
         c

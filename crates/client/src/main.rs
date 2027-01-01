@@ -133,6 +133,8 @@ common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-des
                                          save's current system, else home; not saved)
         [--chart-current G04-000]        dev: move the saved star chart's current system
                                          there (stores the save; a new one if none)
+        [--engine-tier N]                dev: wormhole engine tier 1-4 for the telescope's
+                                         Open tunnel (default 1; not saved)
         [--enemies N]                    3D: fixed trash count instead (1-500)";
 
 #[derive(Clone, Debug)]
@@ -203,6 +205,10 @@ struct Args {
     /// chart's current system there before the run (the next missions fly
     /// there) and stores the save.
     chart_current: Option<starmap::SystemId>,
+    /// `--engine-tier N` (TAKOAI-205, dev): the wormhole engine tier the
+    /// telescope's Open tunnel uses (1-4; everyone is tier 1 until the
+    /// engine is a module or an upgrade).
+    engine_tier: Option<u8>,
     /// `--no-goal` (3D SyncTest / p2p): no priority targets, so the
     /// mission only ends when every ship is down (soaks and tier SyncTests
     /// that must not end early).
@@ -288,6 +294,7 @@ fn parse_args() -> Args {
         mech: None,
         system: None,
         chart_current: None,
+        engine_tier: None,
         no_goal: false,
         fleet: false,
         passive_last: false,
@@ -342,6 +349,13 @@ fn parse_args() -> Args {
             }
             "--system" => a.system = Some(system_arg(&flag, val(&flag, it))),
             "--chart-current" => a.chart_current = Some(system_arg(&flag, val(&flag, it))),
+            "--engine-tier" => {
+                let t: u8 = val(&flag, it);
+                if !(1..=starmap::wormhole::MAX_ENGINE_TIER).contains(&t) {
+                    usage_exit("--engine-tier takes 1-4\n");
+                }
+                a.engine_tier = Some(t);
+            }
             "--no-goal" => a.no_goal = true,
             "--fleet" => a.fleet = true,
             "--battle" => {
@@ -601,6 +615,10 @@ fn main() {
             .insert_resource(flow::DensityTier(args.tier))
             .insert_resource(flow::MechFlag(args.mech.as_ref().map(|m| m.get(0))))
             .insert_resource(flow::SystemFlag(args.system))
+            .insert_resource(telescope::EngineTier(
+                args.engine_tier
+                    .unwrap_or(starmap::wormhole::DEFAULT_ENGINE_TIER),
+            ))
             .insert_resource(KeyboardPlayer(!args.autoplay));
         if args.autoplay {
             if let Some(dir) = &args.shots {

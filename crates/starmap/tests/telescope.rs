@@ -283,3 +283,45 @@ fn labels_and_filters_show_only_what_the_level_allows() {
     assert!(all.len() >= shown.len());
     assert!(filtered(a, &fresh, &Filters::default(), &sky).is_none());
 }
+
+#[test]
+fn wormhole_buttons_follow_the_rules_from_the_carrier() {
+    use starmap::telescope::{route_button, tunnel_button};
+    use starmap::wormhole::Cost;
+    let a = atlas();
+    let home = a.home();
+    let mut chart = home_chart();
+    let l = starmap::starter_links(a)[0];
+    let hop = if l.a == home { l.b } else { l.a };
+    // a route along the starter link; none to home itself
+    assert_eq!(
+        route_button(a, &chart, home, Target::System(hop))
+            .unwrap()
+            .systems,
+        vec![home, hop]
+    );
+    assert!(route_button(a, &chart, home, Target::System(home)).is_err());
+    assert!(route_button(a, &chart, home, Target::Galaxy(GalaxyId(1))).is_err());
+    // the starter link is already there
+    assert_eq!(
+        tunnel_button(a, &chart, home, Target::System(hop), 1, Cost::UNLIMITED),
+        Err("already linked".into())
+    );
+    // from a system the carrier is not at, nothing changes the network
+    assert!(
+        tunnel_button(a, &chart, hop, Target::System(home), 1, Cost::UNLIMITED)
+            .unwrap_err()
+            .starts_with("the carrier is at")
+    );
+    // home's other systems are > 2 kpc: tier 1 refuses, tier 2 allows
+    let t = a
+        .nearest(home, 40, None, starmap::Scope::Galaxy)
+        .into_iter()
+        .map(|(s, _)| s)
+        .find(|s| !l.touches(*s) && !starmap::starter_links(a).iter().any(|x| x.touches(*s)))
+        .unwrap();
+    chart.observe(t, 2);
+    let refused = tunnel_button(a, &chart, home, Target::System(t), 1, Cost::UNLIMITED);
+    assert!(refused.unwrap_err().starts_with("out of range"));
+    assert!(tunnel_button(a, &chart, home, Target::System(t), 2, Cost::UNLIMITED).is_ok());
+}

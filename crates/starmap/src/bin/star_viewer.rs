@@ -18,9 +18,20 @@
 //! `StarChart` (G4; set the current system, load and save a JSON file;
 //! "Chart's" sets the level to the chart's observation of the selection).
 //!
+//! **Network** (G8, TAKOAI-205): the Galaxy map draws the scratch chart's
+//! wormhole links (starter links dim, tunnels blue, a pink ring where a
+//! tunnel leaves the galaxy) and the plotted route (green). The bottom bar
+//! edits the network: Open tunnel from the current system to the selection
+//! (the `galaxy::wormhole` rules at the chosen engine tier, with unlimited
+//! funds; the refusal shows in the status), Remove tunnel, Route from (pick
+//! the planner's start; default the current system), Plot route to the
+//! selection, Travel there (moves the current system along the route), and
+//! Tier to cycle the engine tier. The telescope uses the same tier.
+//!
 //! Keys: 1–4 mode, Up/Down system, PageUp/PageDown galaxy, Esc galaxy only,
 //! [ / ] level, A reveal-all, V the chart's level for the selection,
-//! C set current, S save chart, L load chart.
+//! C set current, S save chart, L load chart, O open tunnel, R plot route,
+//! T travel.
 //!
 //! Options: `--galaxy G` (`3` or `G03`), `--system G00-017`,
 //! `--mode universe|galaxy|sky|zoom`, `--level 0-3`, `--reveal-all`,
@@ -28,7 +39,11 @@
 //! a 1440×900 image with no window and quit. `--telescope-board OUT.png`:
 //! four offscreen telescope stills (labels, a selected target with its
 //! panel, mid-observe, the zoom-in) on a new chart, stitched 2×2 into one
-//! 1440×900 board.
+//! 1440×900 board. `--network-board OUT.png`: six offscreen stills (the
+//! Galaxy map's network with a plotted route; the telescope with Open
+//! tunnel allowed, then refused; the sky with the route before Travel, the
+//! jump's fade, the sky after) on a scripted chart at engine tier 2,
+//! stitched 2×3 into one 1440×1350 board. `--engine-tier N` (1–4, default 1).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -47,22 +62,23 @@ use bevy::window::{PrimaryWindow, WindowResolution};
 use std::sync::{Arc, Mutex};
 
 use galaxy::atlas::galaxy_designation;
-use galaxy::{GalaxyId, StarChart, SystemId, ZoomCache, ZoomKey, ZOOM_RES};
-use starmap::telescope::{Target, OBSERVE_SECONDS};
+use galaxy::wormhole::{self, Cost, Route, DEFAULT_ENGINE_TIER, MAX_ENGINE_TIER};
+use galaxy::{GalaxyId, Link, StarChart, SystemId, ZoomCache, ZoomKey, ZOOM_RES};
+use starmap::telescope::{route_text, Target, OBSERVE_SECONDS};
 use starmap::viewer::{
     fmt_pc, galaxy_distance, galaxy_lines, load_chart, save_chart, system_lines, visible, Canvas,
     FilterKind, Filters, GalaxyMap, Line, UniverseMap, DEV_LEVEL, MAX_LEVEL,
 };
 use starmap::{
     atlas, OpenTelescope, Telescope, TelescopeChart, TelescopeCommand, TelescopeObserved,
-    TelescopePlugin, TelescopeTarget,
+    TelescopePlugin, TelescopeTarget, TelescopeTraveled, TelescopeTunnelOpened, TelescopeWallet,
 };
 
 const SIZE: UVec2 = UVec2::new(1440, 900);
 const SIDEBAR_W: f32 = 320.0;
 const INFO_W: f32 = 360.0;
 const TOP_H: f32 = 40.0;
-const BOTTOM_H: f32 = 56.0;
+const BOTTOM_H: f32 = 80.0;
 /// Galaxy map render size, px (built once per galaxy).
 const GALAXY_MAP_PX: usize = 720;
 /// Universe map panel size, px (two panels side by side).
@@ -114,6 +130,8 @@ struct Args {
     chart: Option<PathBuf>,
     offscreen: Option<PathBuf>,
     board: Option<PathBuf>,
+    network_board: Option<PathBuf>,
+    engine_tier: Option<u8>,
     frames: u32,
 }
 
@@ -121,7 +139,7 @@ fn usage(msg: &str) -> ! {
     eprintln!(
         "{msg}\nusage: star_viewer [--galaxy G] [--system G00-017] [--mode universe|galaxy|sky|zoom] \
          [--level 0-3] [--reveal-all] [--chart FILE] [--offscreen OUT.png [--frames N]] \
-         [--telescope-board OUT.png]"
+         [--telescope-board OUT.png] [--network-board OUT.png] [--engine-tier 1-4]"
     );
     std::process::exit(2)
 }
@@ -154,6 +172,16 @@ fn parse_args() -> Args {
             "--chart" => a.chart = Some(value().into()),
             "--offscreen" => a.offscreen = Some(value().into()),
             "--telescope-board" => a.board = Some(value().into()),
+            "--network-board" => a.network_board = Some(value().into()),
+            "--engine-tier" => {
+                a.engine_tier = Some(
+                    value()
+                        .parse()
+                        .ok()
+                        .filter(|t| (1..=MAX_ENGINE_TIER).contains(t))
+                        .unwrap_or_else(|| usage("--engine-tier takes 1-4")),
+                )
+            }
             "--frames" => {
                 a.frames = value()
                     .parse()
@@ -183,8 +211,13 @@ fn main() {
     let args = parse_args();
     let a = atlas();
     let chart_path = args.chart.clone().unwrap_or_else(default_chart_path);
+    let mut net_route = None;
     let (chart, status) = if args.board.is_some() {
         (StarChart::at_home(a), "new chart at home (board)".into())
+    } else if args.network_board.is_some() {
+        let (c, r) = board_network(a);
+        net_route = Some(r);
+        (c, "scripted network (board)".into())
     } else if chart_path.exists() {
         match load_chart(&chart_path, a) {
             Ok(c) => (c, format!("loaded {}", chart_path.display())),
@@ -204,7 +237,16 @@ fn main() {
         chart_path,
         status,
         open_sky: false,
+        tier: args.engine_tier.unwrap_or(DEFAULT_ENGINE_TIER),
+        route_from: None,
+        route: None,
     };
+    if let Some(r) = net_route {
+        v.tier = args.engine_tier.unwrap_or(NET_BOARD_TIER);
+        v.system = Some(r.to());
+        v.status = format!("route {}", route_text(&r));
+        v.route = Some(r);
+    }
     if let Some(g) = &args.galaxy {
         v.galaxy = parse_galaxy(g).unwrap_or_else(|| usage(&format!("no galaxy {g}")));
         v.system = None;
@@ -233,7 +275,12 @@ fn main() {
         resolution: WindowResolution::new(SIZE.x, SIZE.y),
         ..default()
     };
-    if let Some(out) = args.offscreen.as_ref().or(args.board.as_ref()) {
+    if let Some(out) = args
+        .offscreen
+        .as_ref()
+        .or(args.board.as_ref())
+        .or(args.network_board.as_ref())
+    {
         // As the model gallery: no winit, so no window and no focus change.
         app.add_plugins(
             DefaultPlugins
@@ -266,6 +313,9 @@ fn main() {
         });
         if args.board.is_some() {
             app.init_resource::<Board>().add_systems(Last, board);
+        } else if args.network_board.is_some() {
+            app.init_resource::<Board>()
+                .add_systems(Last, network_board);
         } else {
             app.add_systems(Last, capture);
         }
@@ -277,6 +327,10 @@ fn main() {
     }
     app.add_plugins(TelescopePlugin)
         .insert_resource(TelescopeChart(v.chart.clone()))
+        .insert_resource(TelescopeWallet {
+            funds: Cost::UNLIMITED,
+            tier: v.tier,
+        })
         .insert_resource(v)
         .insert_resource(Maps {
             universe: None,
@@ -308,6 +362,12 @@ struct Viewer {
     status: String,
     /// Sky was pressed: open the telescope this frame.
     open_sky: bool,
+    /// Wormhole engine tier for Open tunnel (and the telescope).
+    tier: u8,
+    /// The route planner's start (`None`: the current system).
+    route_from: Option<SystemId>,
+    /// The plotted route.
+    route: Option<Route>,
 }
 
 impl Viewer {
@@ -380,6 +440,12 @@ enum Action {
     SetCurrent,
     Save,
     Load,
+    OpenTunnel,
+    RemoveTunnel,
+    RouteFrom,
+    PlotRoute,
+    Travel,
+    Tier,
 }
 
 // ------------------------------------------------------------------ setup
@@ -453,6 +519,74 @@ fn act(v: &mut Viewer, action: Action) {
             } else {
                 v.status = "select a system to make it current".into();
             }
+        }
+        Action::OpenTunnel => {
+            let from = v.chart.current;
+            v.status = match v.system {
+                None => "select a system to tunnel to".into(),
+                Some(s) => {
+                    match wormhole::open(a, &mut v.chart, from, s, v.tier, Cost::UNLIMITED) {
+                        Ok(c) => format!(
+                            "tunnel {} - {} opened ({})",
+                            designation(from),
+                            designation(s),
+                            c.text()
+                        ),
+                        Err(r) => format!("Open tunnel: {}", r.text()),
+                    }
+                }
+            };
+        }
+        Action::RemoveTunnel => {
+            let link = v.system.and_then(|s| Link::new(v.chart.current, s));
+            v.status = match link {
+                Some(l) if v.chart.links.remove(&l) => "tunnel removed".into(),
+                _ => "no tunnel of yours between the current system and the selection".into(),
+            };
+            v.route = None;
+        }
+        Action::RouteFrom => {
+            v.route_from = v.system;
+            v.route = None;
+            v.status = format!(
+                "route planner starts at {}",
+                designation(v.route_from.unwrap_or(v.chart.current))
+            );
+        }
+        Action::PlotRoute => {
+            let from = v.route_from.unwrap_or(v.chart.current);
+            match v.system {
+                None => v.status = "select the route's end".into(),
+                Some(to) => match wormhole::route(a, &v.chart, from, to) {
+                    Some(r) => {
+                        v.status = format!("route {}", route_text(&r));
+                        v.route = Some(r);
+                    }
+                    None => {
+                        v.status = format!(
+                            "no tunnel route {} > {}",
+                            designation(from),
+                            designation(to)
+                        );
+                        v.route = None;
+                    }
+                },
+            }
+        }
+        Action::Travel => {
+            v.status = match v.system {
+                None => "select where to travel".into(),
+                Some(to) => match wormhole::travel(a, &mut v.chart, to) {
+                    Ok(r) => format!("travelled {}", route_text(&r)),
+                    Err(e) => format!("Travel: {}", e.text()),
+                },
+            };
+            v.route = None;
+            v.route_from = None;
+        }
+        Action::Tier => {
+            v.tier = v.tier % MAX_ENGINE_TIER + 1;
+            v.status = format!("engine tier {}", v.tier);
         }
         Action::Save => {
             v.status = match save_chart(&v.chart, &v.chart_path) {
@@ -553,6 +687,9 @@ fn keys(input: Res<ButtonInput<KeyCode>>, mut v: ResMut<Viewer>) {
             KeyCode::KeyC => Action::SetCurrent,
             KeyCode::KeyS => Action::Save,
             KeyCode::KeyL => Action::Load,
+            KeyCode::KeyO => Action::OpenTunnel,
+            KeyCode::KeyR => Action::PlotRoute,
+            KeyCode::KeyT => Action::Travel,
             _ => continue,
         };
         act(&mut v, action);
@@ -589,8 +726,13 @@ fn centre(
     let key = match v.mode {
         Mode::Universe => format!("u {:?} {:?}", v.galaxy, v.chart.current.galaxy),
         Mode::Galaxy => format!(
-            "g {:?} {:?} {:?} {:?}",
-            v.galaxy, v.system, v.chart.current, v.filters
+            "g {:?} {:?} {:?} {:?} {:?} {:?}",
+            v.galaxy,
+            v.system,
+            v.chart.current,
+            v.filters,
+            v.chart.links,
+            v.route.as_ref().map(|r| &r.systems)
         ),
         Mode::Sky => "s".into(),
         Mode::Zoom => format!("z {:?} {:?} {level}", v.galaxy, v.system),
@@ -620,13 +762,20 @@ fn centre(
                 .or_insert_with(|| GalaxyMap::new(a, v.galaxy, GALAXY_MAP_PX));
             let shown = v.matching();
             c.note = format!(
-                "{} face-on, +/-{}. {} of {} systems match the filters (dim: filtered out). Click a system.",
+                "{} face-on, +/-{}. {} of {} systems match the filters (dim: filtered out). Click a system. \
+                 Lines: tunnels (blue), starter links (grey), route (green); pink ring: a tunnel out of the galaxy.",
                 galaxy_designation(v.galaxy),
                 fmt_pc(m.half),
                 shown.len(),
                 a.systems(v.galaxy).len()
             );
-            Some(m.draw(a, &shown, v.system, Some(v.chart.current)))
+            Some(m.draw_network(
+                a,
+                &shown,
+                v.system,
+                &v.chart,
+                v.route.as_ref().map(|r| r.systems.as_slice()),
+            ))
         }
         Mode::Sky => None,
         Mode::Zoom => {
@@ -659,6 +808,7 @@ fn centre(
 fn open_sky(
     mut v: ResMut<Viewer>,
     mut chart: ResMut<TelescopeChart>,
+    mut wallet: ResMut<TelescopeWallet>,
     mut open: MessageWriter<OpenTelescope>,
 ) {
     if !v.open_sky {
@@ -666,18 +816,35 @@ fn open_sky(
     }
     v.open_sky = false;
     chart.0 = v.chart.clone();
+    wallet.tier = v.tier;
     open.write(OpenTelescope {
         at: v.sky_system(),
         focus: None,
     });
 }
 
-/// Observations in the telescope go into the scratch chart.
+/// Observations, tunnels and travel in the telescope go into the scratch
+/// chart.
 fn sync_chart(
     mut v: ResMut<Viewer>,
     chart: Res<TelescopeChart>,
     mut observed: MessageReader<TelescopeObserved>,
+    mut opened: MessageReader<TelescopeTunnelOpened>,
+    mut traveled: MessageReader<TelescopeTraveled>,
 ) {
+    for o in opened.read() {
+        v.chart = chart.0.clone();
+        v.status = format!(
+            "tunnel {} - {} opened (S saves)",
+            designation(o.link.a),
+            designation(o.link.b)
+        );
+    }
+    for t in traveled.read() {
+        v.chart = chart.0.clone();
+        v.route = None;
+        v.status = format!("travelled {} (S saves)", route_text(&t.route));
+    }
     for o in observed.read() {
         v.chart = chart.0.clone();
         let name = match o.target {
@@ -1058,11 +1225,24 @@ fn rebuild_ui(
                 button(r, Action::Save, "Save", false);
                 button(r, Action::Load, "Load", false);
                 r.spawn(text(
-                    format!("{} | tunnels, routes: G8", v.status),
-                    11.0,
-                    MUTED,
+                    format!(
+                        "| {} tunnels, route from {}",
+                        v.chart.links.len(),
+                        designation(v.route_from.unwrap_or(v.chart.current))
+                    ),
+                    12.0,
+                    TEXT,
                 ));
             });
+            p.spawn(row()).with_children(|r| {
+                button(r, Action::OpenTunnel, "Open tunnel", false);
+                button(r, Action::RemoveTunnel, "Remove tunnel", false);
+                button(r, Action::RouteFrom, "Route from", v.route_from.is_some());
+                button(r, Action::PlotRoute, "Plot route", v.route.is_some());
+                button(r, Action::Travel, "Travel", false);
+                button(r, Action::Tier, format!("Tier {}", v.tier), false);
+            });
+            p.spawn(text(v.status.clone(), 11.0, MUTED));
         });
 }
 
@@ -1115,6 +1295,8 @@ struct Board {
     since: u32,
     frame: u32,
     target: Option<Target>,
+    /// The network board's route (the viewer's is cleared by Travel).
+    route: Option<Route>,
     shots: Shots,
 }
 
@@ -1210,7 +1392,7 @@ fn board(
         6 => {
             let shots = b.shots.lock().unwrap();
             if shots.len() == 4 {
-                let out = stitch(&shots, SIZE.x as usize, SIZE.y as usize);
+                let out = stitch(&shots, SIZE.x as usize, SIZE.y as usize, 2);
                 match image::save_buffer_with_format(
                     &shot.out,
                     &out,
@@ -1237,11 +1419,11 @@ fn board(
     }
 }
 
-/// Four `w`×`h` RGB stills at half size, 2×2 (still `i` at column `i % 2`,
-/// row `i / 2`), with a 2 px grey gutter.
-fn stitch(shots: &[(usize, Vec<u8>)], w: usize, h: usize) -> Vec<u8> {
-    let mut out = vec![60u8; w * h * 3];
+/// `w`×`h` RGB stills at half size, two per row and `rows` rows (still `i`
+/// at column `i % 2`, row `i / 2`), with a 2 px grey gutter.
+fn stitch(shots: &[(usize, Vec<u8>)], w: usize, h: usize, rows: usize) -> Vec<u8> {
     let (hw, hh) = (w / 2, h / 2);
+    let mut out = vec![60u8; w * hh * rows * 3];
     for (i, px) in shots {
         let (ox, oy) = ((i % 2) * hw, (i / 2) * hh);
         for y in 1..hh - 1 {
@@ -1256,4 +1438,220 @@ fn stitch(shots: &[(usize, Vec<u8>)], w: usize, h: usize) -> Vec<u8> {
         }
     }
     out
+}
+
+// ------------------------------------------------------------------ network board
+
+/// The network board's engine tier: tier 1 reaches no new system from home
+/// (its nearest notable system is a starter link, the next 4.2 kpc away).
+const NET_BOARD_TIER: u8 = 2;
+/// Stills on the network board.
+const NET_STILLS: usize = 6;
+
+/// The board's chart: at home, with a chain of three tunnels (each to the
+/// nearest system the tier reaches that isn't on the network yet, observed
+/// to level 2 first), and the route from home to the chain's end.
+fn board_network(a: &galaxy::Atlas) -> (StarChart, Route) {
+    let mut c = StarChart::at_home(a);
+    let home = c.current;
+    let mut on: std::collections::BTreeSet<SystemId> = c
+        .all_links(a)
+        .into_iter()
+        .flat_map(|l| [l.a, l.b])
+        .collect();
+    on.insert(home);
+    let mut at = home;
+    for _ in 0..3 {
+        let next = a
+            .nearest(at, usize::MAX, None, galaxy::Scope::Galaxy)
+            .into_iter()
+            .map(|(s, _)| s)
+            .find(|s| {
+                let mut t = c.clone();
+                t.observe(*s, 2);
+                !on.contains(s)
+                    && wormhole::can_open(a, &t, at, *s, NET_BOARD_TIER, Cost::UNLIMITED).is_ok()
+            });
+        let Some(next) = next else { break };
+        c.observe(next, 2);
+        wormhole::open(a, &mut c, at, next, NET_BOARD_TIER, Cost::UNLIMITED)
+            .expect("checked above");
+        on.insert(next);
+        at = next;
+    }
+    let r = wormhole::route(a, &c, home, at).expect("the chain joins home");
+    (c, r)
+}
+
+/// `--network-board`: (0) the Galaxy map with the network and the route,
+/// then the telescope at home: (1) a system in reach with Open tunnel
+/// allowed, (2) one beyond it with the refusal, (3) the route's end with the
+/// route plotted, before Travel, (4) the jump's fade, (5) the sky at the
+/// destination after it. Stitched 2×3 at half size.
+#[allow(clippy::too_many_arguments)]
+fn network_board(
+    mut commands: Commands,
+    shot: Res<Offscreen>,
+    mut b: ResMut<Board>,
+    mut v: ResMut<Viewer>,
+    centre: Res<Centre>,
+    telescope: Res<Telescope>,
+    mut chart: ResMut<TelescopeChart>,
+    mut cmds: MessageWriter<TelescopeCommand>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    b.frame += 1;
+    let waited = b.frame - b.since;
+    let settle = shot.frames.max(10);
+    if b.frame > 3000 {
+        error!("network board: stuck at stage {}", b.stage);
+        exit.write(AppExit::error());
+        return;
+    }
+    let a = atlas();
+    let Some(route) = v.route.clone().or_else(|| b.route.clone()) else {
+        error!("network board: no route");
+        exit.write(AppExit::error());
+        return;
+    };
+    let tier = v.tier;
+    let look = |cmds: &mut MessageWriter<TelescopeCommand>,
+                s: &starmap::telescope_view::Session,
+                t: Target| {
+        if let Some(o) = s.objects().iter().find(|o| o.target == t) {
+            cmds.write(TelescopeCommand::Look {
+                dir: o.dir,
+                fov_deg: 40.0,
+            });
+        }
+        cmds.write(TelescopeCommand::Select(Some(t)));
+    };
+    match b.stage {
+        0 if centre.image.is_some() && waited >= settle => {
+            b.shoot(&mut commands, &shot.image, 0);
+            b.route = Some(route.clone());
+            v.system = Some(v.chart.current);
+            v.open_sky = true;
+            b.next();
+        }
+        1 => {
+            let Some(s) = telescope.session.as_ref().filter(|s| s.sky_ready()) else {
+                return;
+            };
+            if waited < settle {
+                return;
+            }
+            let (reach, _) = wormhole::reach(tier);
+            let reach = reach.unwrap_or(f64::INFINITY);
+            let all = chart.0.all_links(a);
+            let on: Vec<SystemId> = all.iter().flat_map(|l| [l.a, l.b]).collect();
+            let ok = s
+                .objects()
+                .iter()
+                .filter_map(|o| o.target.system().map(|id| (id, o.dist_pc)))
+                .filter(|(id, d)| {
+                    id.galaxy == s.at.galaxy
+                        && *d <= reach
+                        && !on.contains(id)
+                        && Link::new(s.at, *id).is_some_and(|l| !all.contains(&l))
+                })
+                .min_by(|x, y| x.1.total_cmp(&y.1).then(x.0.cmp(&y.0)));
+            let Some((id, _)) = ok else {
+                error!("network board: no system in tunnel reach");
+                exit.write(AppExit::error());
+                return;
+            };
+            chart.0.observe(id, 2);
+            look(&mut cmds, s, Target::System(id));
+            b.next();
+        }
+        2 if waited >= settle => {
+            b.shoot(&mut commands, &shot.image, 1);
+            let Some(s) = telescope.session.as_ref() else {
+                return;
+            };
+            let (reach, _) = wormhole::reach(tier);
+            let far = s
+                .objects()
+                .iter()
+                .filter_map(|o| o.target.system().map(|id| (id, o.dist_pc)))
+                .filter(|(id, d)| id.galaxy == s.at.galaxy && reach.is_some_and(|r| *d > r))
+                .min_by(|x, y| x.1.total_cmp(&y.1).then(x.0.cmp(&y.0)));
+            if let Some((id, _)) = far {
+                chart.0.observe(id, 2);
+                look(&mut cmds, s, Target::System(id));
+            }
+            b.next();
+        }
+        3 if waited >= settle => {
+            b.shoot(&mut commands, &shot.image, 2);
+            if let Some(s) = telescope.session.as_ref() {
+                look(&mut cmds, s, Target::System(route.to()));
+                cmds.write(TelescopeCommand::PlotRoute);
+            }
+            b.next();
+        }
+        4 if waited >= settle => {
+            b.shoot(&mut commands, &shot.image, 3);
+            cmds.write(TelescopeCommand::Travel);
+            b.next();
+        }
+        5 if waited as f32 >= starmap::telescope_view::JUMP_FADE_SECONDS * 0.75 * 60.0 => {
+            b.shoot(&mut commands, &shot.image, 4);
+            b.next();
+        }
+        6 => {
+            let Some(s) = telescope.session.as_ref() else {
+                return;
+            };
+            if s.at != route.to() || !s.sky_ready() || telescope.fade_in.is_some() {
+                b.since = b.frame;
+                return;
+            }
+            if waited == 1 {
+                // look back home: Plot route offers the way back
+                look(&mut cmds, s, Target::System(route.from()));
+            }
+            if waited >= settle {
+                b.shoot(&mut commands, &shot.image, 5);
+                b.next();
+            }
+        }
+        7 => {
+            let shots = b.shots.lock().unwrap();
+            if shots.len() == NET_STILLS {
+                let rows = NET_STILLS.div_ceil(2);
+                let h = SIZE.y / 2 * rows as u32;
+                let out = stitch(&shots, SIZE.x as usize, SIZE.y as usize, rows);
+                match image::save_buffer_with_format(
+                    &shot.out,
+                    &out,
+                    SIZE.x,
+                    h,
+                    image::ColorType::Rgb8,
+                    image::ImageFormat::Png,
+                ) {
+                    Ok(()) => {
+                        info!(
+                            "network board saved to {} (route {})",
+                            shot.out.display(),
+                            route_text(&route)
+                        );
+                        exit.write(AppExit::Success);
+                    }
+                    Err(e) => {
+                        error!("network board: {e}");
+                        exit.write(AppExit::error());
+                    }
+                }
+            } else if waited > 300 {
+                error!(
+                    "network board: only {} of {NET_STILLS} stills arrived",
+                    shots.len()
+                );
+                exit.write(AppExit::error());
+            }
+        }
+        _ => {}
+    }
 }

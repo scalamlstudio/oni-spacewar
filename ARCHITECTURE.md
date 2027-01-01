@@ -56,6 +56,7 @@ crates/
     src/atlas.rs        Atlas: SystemId, lazy per-galaxy systems, designations, home, search / nearest / visible_from / sky, system(id) records
     src/system.rs       System records (TAKOAI-197): physics, planets, belts, stations, traits, names; per-group RNG streams; validate()
     src/chart.rs        StarChart (TAKOAI-200, plan G4): the player's current system, observation levels, visited, links; generated starter links; validate / normalize; byte-stable serde
+    src/wormhole.rs     the wormhole network (TAKOAI-205, plan G8): can_open / open with Refusal (already linked, not observed, out of range, can't afford), reach per engine tier, cost, route (Dijkstra: hops, then millparsecs, then SystemId sequence), travel
     src/model.rs        star kinds (spectral mix, magnitudes, temperatures), GalaxyParams (tuning), density model, dust, clumps
     src/catalog.rs      per-sector star generation, StarId / Star / Lore, clusters, box and sky queries
     src/sky.rs          skybox build: notable systems with halos, background stars, diffuse glow, other galaxies by LOD (point / glow + stylised points / full with the neighbour's systems, TAKOAI-198), mood → cubemap; panorama export
@@ -106,7 +107,7 @@ crates/
     src/art.rs          ContentImages: shipped images and fonts by stable content ID (manifest -> processed file), cached; linear sampler + CPU mip chain
     src/flow.rs         first-playable scene state machine, Title / Result UI, --autoplay QA driver: Title → Carrier → Loading → Battle → Result
     src/loading.rs      mission transition screen (GameScreen::Loading): mission name, progress bar, a tip; loads the battle's images and (3D, stage 2) builds the system's sky off-thread, then Battle; error + Back to Carrier
-    src/telescope.rs    F8 debug key (Title / Carrier) opens starmap's telescope at the save's current system; observations are written into the save's StarChart and stored (TAKOAI-203, plan § 8 D12)
+    src/telescope.rs    F8 debug key (Title / Carrier) opens starmap's telescope at the save's current system; observations, tunnels (and their cost) and travel are written into the save and stored (TAKOAI-203, TAKOAI-205); EngineTier (--engine-tier)
     src/tips.rs         TIPS (transition-screen tip list) + TipDeck (random pick, no back-to-back repeat)
     src/layout.rs       carrier interior Revision 3 rules, no Bevy, no clock: rooms (Small / Large shells) → derived tiles, walls, doorways + clearance; item catalogue; construction sites (`tick(ms)`); can_place_room / can_remove_room / can_place / can_move / can_remove with the spec's reasons; reachability, crew posts, walkable rects, validation, refunds; click-to-move pathing (A*)
     src/carrier.rs      Carrier scene (Revision 3): draws the rooms' tiles and the items by layer, construction sites with progress bars, click-to-move / hold-to-drag + 8-direction WASD walking, crew at their posts, stations as hotspots, berths with their ships (Berth → that ship's loadout; Command Console → mission screen → briefing → launch), camera / zoom, Workshop upgrades panel, Build mode (B: Rooms / Stations / Furniture / Decor, Move, Remove; builder UI kit), clickable panels
@@ -2089,14 +2090,15 @@ binary is thin; what it shows comes from `starmap::viewer`, tested headless:
   resources: 3), so it never leaks unobserved values.
 - **Observing.** `OBSERVE_SECONDS` (3 s, real time: UI, not simulation) with
   a progress ring; then `observe` raises the target by one level. Range caps
-  (`range_cap`): level 3 within `OBSERVE_FULL_PC` (3 kpc) in the same
+  (`range_cap`): level 3 within `OBSERVE_FULL_PC` (10 kpc since G8: 28 of
+  the home galaxy's 39 other systems from home; 3 kpc reached 1) in the same
   galaxy, 2 across it and for other galaxies and their systems within
   `OBSERVE_NEIGHBOUR_PC` (1 Mpc), 1 beyond; the galaxy you are in is not a
   target. A system in another galaxy needs that galaxy at level 2 first.
   Levels only go up (`StarChart::observe`), visiting sets 3 (`arrive`).
 - **Side panel.** The viewer's attribute lines at the target's level,
   Observe (or why not), Zoom-in (the G5 image at the current level, cached
-  per key), disabled Plot route / Open tunnel (G8), Deselect.
+  per key), Deselect, and the Wormholes block (G8, below).
 - **Where it opens.** `star_viewer` (Sky) and the client's F8 debug key on
   the Title and Carrier screens (`crates/client/src/telescope.rs`, plan
   § 8 D12), which writes observations into the save and stores it. Not in
@@ -2105,6 +2107,51 @@ binary is thin; what it shows comes from `starmap::viewer`, tested headless:
   (nothing reaches the simulation).
 - **Look.** Placeholder rings, labels and panel; Art designs the telescope
   UI afterwards.
+
+### Wormholes and travel (TAKOAI-205, star system plan G8)
+
+`galaxy::wormhole` holds the rules (pure, no Bevy, tested in
+`tests/galaxy_tests/wormhole.rs`); every UI shows the same `Refusal::text`.
+
+- **Graph.** `StarChart::all_links`: the generated starter links (home to
+  its 2 nearest systems) plus the chart's tunnels, `Link { a < b }`, two-way.
+- **Opening** (`can_open(atlas, chart, a, b, tier, funds) -> Result<Cost,
+  Refusal>`, `open` also stores the link). Checked in this order: already
+  linked (a starter link counts); `b` below level 2 (or, in another galaxy,
+  its galaxy below level 2); out of the tier's reach (`reach`: 1 = 2 kpc,
+  2 = 10 kpc same galaxy; 3 = the whole galaxy and galaxies within 1 Mpc,
+  centre to centre; 4 = anywhere); can't afford. `funds` is an argument
+  because the chart holds no money. `cost(d)` = `TUNNEL_COST_BASE` (100 cr)
+  × (1 + log10(1 + d / 100 pc)) credits and 5 × the same factor void
+  crystal, rounded up, × 4 between galaxies (placeholders).
+- **Engine tier.** Everyone is `DEFAULT_ENGINE_TIER` (1); the client's
+  `--engine-tier N` and the viewer's Tier button raise it (dev).
+- **Route** (`route(atlas, chart, from, to)`): Dijkstra keyed by (hops, total
+  length in whole millparsecs, the path's `SystemId` sequence), all exact
+  integers / ids, so every machine gets the same route.
+- **Travel** (`travel(atlas, chart, to)`): free along the links
+  (placeholder); `arrive` at every stop (visited, level 3), the last is
+  `current`. The mission config reads `star_chart.current`, so the next
+  mission's sky (and its galaxy's mood) follow with no extra code.
+- **Telescope.** Wormholes block in the side panel: Plot route (rings on the
+  stops), Open tunnel (cost, or the refusal), Travel (after a route is
+  plotted). Only from the carrier's system (`chart.current`). The opener
+  sets `TelescopeWallet { funds, tier }`; `TelescopeTunnelOpened` and
+  `TelescopeTraveled` tell it what to store. Travel fades to black
+  (`JUMP_FADE_SECONDS`), travels, reopens at the destination and fades in
+  (placeholder; Art designs the jump).
+- **Client.** `crates/client/src/telescope.rs` fills the wallet from the
+  save's credits and `void_crystal`, stores new tunnels (and takes their
+  cost) and travels the save's chart. The telescope only opens on Title and
+  Carrier, so travel is between missions.
+- **Star viewer.** The Galaxy map draws the network (`GalaxyMap::
+  draw_network`: starter links grey, tunnels blue, route green, a pink ring
+  where a tunnel leaves the galaxy); the bottom bar opens and removes
+  tunnels, picks the route planner's start, plots, travels and cycles the
+  tier, on the scratch chart. `--network-board OUT.png` renders six
+  scripted stills offscreen (tier 2) and stitches them 2×3.
+- **Maths.** `libm::log10` / `ceil` / `round` for the cost and the route
+  weights; not mission simulation, but as deterministic.
 
 ### Zoom-in images (TAKOAI-199, star system plan G5)
 

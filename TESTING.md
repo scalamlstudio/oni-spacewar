@@ -194,6 +194,11 @@ N frames, default 20) and quits; use it for captures.
 `--telescope-board OUT.png` renders four telescope stills offscreen on a new
 chart (labels, a selected target with its panel, mid-observe, the zoom-in)
 and stitches them 2×2 into one 1440×900 PNG (~15 s in a debug build).
+`--network-board OUT.png` (TAKOAI-205) renders six wormhole stills offscreen
+on a scripted chart at engine tier 2 (the Galaxy map's network and route,
+Open tunnel allowed, a refusal, the sky with the route before Travel, the
+jump's fade, the sky after) and stitches them 2×3 into one 1440×1350 PNG
+(~9 s in a release build).
 
 In the game, F8 on the Title or Carrier screen opens the same telescope at
 the save's current system (a debug key until the carrier places it). As with the gallery, building the

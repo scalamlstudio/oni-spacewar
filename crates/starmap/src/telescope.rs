@@ -19,6 +19,7 @@
 use std::collections::BTreeSet;
 
 use bevy::math::{EulerRot, Quat, Vec2, Vec3};
+use galaxy::wormhole::{self, Cost, Route};
 use galaxy::{Atlas, GalaxyId, Spectral, StarChart, SystemId, MAX_LEVEL};
 
 use crate::sky::galactic_to_world;
@@ -32,8 +33,10 @@ pub const TELESCOPE_MIN_FOV_DEG: f32 = 2.0;
 pub const PICK_RADIUS_PX: f32 = 12.0;
 /// One observation, seconds of real time (plan § 3.2; UI, not simulation).
 pub const OBSERVE_SECONDS: f32 = 3.0;
-/// Level 3 only within this distance, same galaxy (pc).
-pub const OBSERVE_FULL_PC: f64 = 3_000.0;
+/// Level 3 only within this distance, same galaxy (pc). 10 kpc since
+/// TAKOAI-205 (Mika's default from G7's finding: at 3 kpc only 1 of the home
+/// galaxy's 39 other systems could be surveyed from home; at 10 kpc, 28).
+pub const OBSERVE_FULL_PC: f64 = 10_000.0;
 /// Level 2 for other galaxies (and their systems) within this distance (pc).
 pub const OBSERVE_NEIGHBOUR_PC: f64 = 1.0e6;
 
@@ -168,6 +171,64 @@ pub fn observe(
         Target::Galaxy(g) => chart.observe_galaxy(g, next),
     }
     Ok(next)
+}
+
+// ------------------------------------------------------------------ network
+
+/// What the network buttons (Plot route, Open tunnel, Travel) work from:
+/// the carrier's system. A telescope looking from elsewhere (the star
+/// viewer's Sky at another selection) can't change the network.
+fn from_carrier(chart: &StarChart, at: SystemId) -> Result<(), String> {
+    if chart.current == at {
+        Ok(())
+    } else {
+        Err(format!(
+            "the carrier is at {}",
+            crate::designation(chart.current)
+        ))
+    }
+}
+
+/// Open tunnel for `t` from `at` (plan § 4.2): its cost, or the refusal
+/// text every UI shows ([`wormhole::can_open`]).
+pub fn tunnel_button(
+    atlas: &Atlas,
+    chart: &StarChart,
+    at: SystemId,
+    t: Target,
+    tier: u8,
+    funds: Cost,
+) -> Result<Cost, String> {
+    let s = t.system().ok_or("not a system")?;
+    from_carrier(chart, at)?;
+    wormhole::can_open(atlas, chart, at, s, tier, funds).map_err(|r| r.text())
+}
+
+/// Plot route to `t` from `at` (plan § 4.3): the route, or why there is none.
+pub fn route_button(
+    atlas: &Atlas,
+    chart: &StarChart,
+    at: SystemId,
+    t: Target,
+) -> Result<Route, String> {
+    let s = t.system().ok_or("not a system")?;
+    from_carrier(chart, at)?;
+    if s == at {
+        return Err(wormhole::TravelError::AtDestination.text().into());
+    }
+    wormhole::route(atlas, chart, at, s).ok_or_else(|| wormhole::TravelError::NoRoute.text().into())
+}
+
+/// A route's one-line summary: jumps, length and the stops.
+pub fn route_text(r: &Route) -> String {
+    let stops: Vec<String> = r.systems.iter().map(|s| crate::designation(*s)).collect();
+    format!(
+        "{} jump{}, {}: {}",
+        r.hops(),
+        if r.hops() == 1 { "" } else { "s" },
+        wormhole::fmt_pc(r.distance_pc),
+        stops.join(" > ")
+    )
 }
 
 // ------------------------------------------------------------------ sky
