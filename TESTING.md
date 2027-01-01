@@ -172,8 +172,9 @@ from home), then the selected galaxy's systems, narrowed by the filters
 (click one to cycle it: faction, threat, fissures, planets, belts, stations,
 resource). Centre, four modes: **Universe** (the universe map, x–y and x–z;
 click a galaxy), **Galaxy** (the face-on map with the systems as dots; click
-one), **Sky** (the skybox from the selected system; drag to look, wheel to
-zoom) and **Zoom** (the zoom-in image of the system, or of the galaxy when
+one), **Sky** (opens the telescope at the selected system, TAKOAI-203: drag
+or WASD to look, wheel to zoom, click to pick, Observe, Zoom-in; Esc back)
+and **Zoom** (the zoom-in image of the system, or of the galaxy when
 only the galaxy is selected). Right: every attribute of the selection at the
 observation level (0–3) the buttons pick, or all of them with **Reveal all**
 (hidden ones muted and tagged with the level that reveals them). Bottom: the
@@ -188,8 +189,14 @@ Flags: `--galaxy G` (`3` or `G03`), `--system G00-017`,
 `--mode universe|galaxy|sky|zoom`, `--level 0-3`, `--reveal-all`,
 `--chart FILE` (default `~/Library/Caches/oni-spacewar/star_viewer_chart.json`).
 `--offscreen OUT.png [--frames N]` renders one 1440×900 still with no window
-(once the centre, or in Sky mode the sky, is ready, plus N frames, default
-20) and quits; use it for captures. As with the gallery, building the
+(once the centre, or with `--mode sky` the telescope's sky, is ready, plus
+N frames, default 20) and quits; use it for captures.
+`--telescope-board OUT.png` renders four telescope stills offscreen on a new
+chart (labels, a selected target with its panel, mid-observe, the zoom-in)
+and stitches them 2×2 into one 1440×900 PNG (~15 s in a debug build).
+
+In the game, F8 on the Title or Carrier screen opens the same telescope at
+the save's current system (a debug key until the carrier places it). As with the gallery, building the
 workspace and running `$CARGO_TARGET_DIR/debug/star_viewer` avoids a Bevy
 feature rebuild.
 

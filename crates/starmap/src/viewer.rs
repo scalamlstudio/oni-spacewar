@@ -391,6 +391,17 @@ impl FilterKind {
         }
     }
 
+    /// The level that reveals the attribute this filter reads (plan § 3.2).
+    pub fn reveal_level(self) -> u8 {
+        match self {
+            FilterKind::Faction
+            | FilterKind::Planets
+            | FilterKind::Belts
+            | FilterKind::Stations => 2,
+            FilterKind::Threat | FilterKind::Fissure | FilterKind::Resource => 3,
+        }
+    }
+
     /// Number of options (option 0 is always "any").
     pub fn options(self) -> usize {
         match self {
@@ -440,13 +451,30 @@ impl Filters {
 
     /// The atlas filter for galaxy `g`.
     pub fn to_filter(&self, g: GalaxyId) -> Filter {
+        self.to_filter_in(vec![g])
+    }
+
+    /// The observation level a system needs before the active filters may
+    /// match it (the level that reveals the attribute, plan § 3.2): the
+    /// telescope never filters on what the player hasn't seen.
+    pub fn reveal_level(&self) -> u8 {
+        FilterKind::ALL
+            .iter()
+            .filter(|k| self.get(**k) != 0)
+            .map(|k| k.reveal_level())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The atlas filter over `galaxies`.
+    pub fn to_filter_in(&self, galaxies: Vec<GalaxyId>) -> Filter {
         let tri = |i: usize| match i {
             1 => Some(true),
             2 => Some(false),
             _ => None,
         };
         let mut f = Filter {
-            galaxies: Some(vec![g]),
+            galaxies: Some(galaxies),
             ..Filter::default()
         };
         f.faction = match self.get(FilterKind::Faction) {

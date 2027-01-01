@@ -72,8 +72,11 @@ crates/
     src/sun.rs          the system's star as the sun: Sun (direction per SystemId, colour, stylised disc size), disc + glow billboard that follow the camera, SkyCamera / SunLight markers
     tests/starmap.rs    64² build, sun rules over the home galaxy, request → attach in a headless app; full-size timing (#[ignore])
     src/viewer.rs       star_viewer's data side (TAKOAI-202, plan G6): attribute lines tagged with the observation level that reveals them (system_lines / galaxy_lines / visible), sidebar Filters → galaxy::Filter, scratch StarChart file (save_chart / load_chart), GalaxyMap / UniverseMap (centre images with dots and rings, pick a dot from a pixel)
-    src/bin/star_viewer.rs  the star viewer tool: galaxies + filtered systems sidebar, Universe / Galaxy / Sky / Zoom centre, attribute panel with level 0–3 and reveal-all, scratch chart bar, --offscreen still; see TESTING.md § Star viewer
+    src/telescope.rs    the telescope's rules (TAKOAI-203, plan G7): Target, range_cap / can_observe / observe (one level per Observe, range caps, only up), sky_objects (visible_from + systems of galaxies at level 2), filtered (filters never match below the revealing level), label_text per level, View (yaw/pitch/FOV → px, as Bevy's camera), pick (system within PICK_RADIUS_PX, else galaxy ellipse), labels (brightest first, no overlaps, limit follows zoom)
+    src/telescope_view.rs  TelescopePlugin: OpenTelescope / CloseTelescope / TelescopeCommand / TelescopeObserved messages, TelescopeChart, its own sky + UI cameras (order 100/101, layer 29), modal input (PreUpdate, then clears keyboard/mouse), sky build or MissionSky reuse, observe timer + progress ring, side panel, filter bar, zoom-in pop-out
+    src/bin/star_viewer.rs  the star viewer tool: galaxies + filtered systems sidebar, Universe / Galaxy / Zoom centre, Sky = the telescope on the scratch chart, attribute panel with level 0–3 and reveal-all, scratch chart bar, --offscreen still, --telescope-board; see TESTING.md § Star viewer
     tests/viewer.rs     level reveal (no leaks, levels only add), filters against the records, chart file round trip, map picking (small maps, ~0.2 s)
+    tests/telescope.rs  projection round trip, pick at a fixed camera (system, galaxy ellipse, filtered out), declutter (no overlaps, brightest and pinned first), limit follows zoom, range caps and level rules, filter leaks (~0.1 s)
   content/            package `oni-content`, lib `content` — content manifests, stable IDs, patch diffing
     src/lib.rs          manifest types, hash validation, stable-ID resolution, manifest diff
     tests/asset_crop.rs crop check: no opaque pixel of a cut-out under assets/source/core/ touches its canvas edge
@@ -103,6 +106,7 @@ crates/
     src/art.rs          ContentImages: shipped images and fonts by stable content ID (manifest -> processed file), cached; linear sampler + CPU mip chain
     src/flow.rs         first-playable scene state machine, Title / Result UI, --autoplay QA driver: Title → Carrier → Loading → Battle → Result
     src/loading.rs      mission transition screen (GameScreen::Loading): mission name, progress bar, a tip; loads the battle's images and (3D, stage 2) builds the system's sky off-thread, then Battle; error + Back to Carrier
+    src/telescope.rs    F8 debug key (Title / Carrier) opens starmap's telescope at the save's current system; observations are written into the save's StarChart and stored (TAKOAI-203, plan § 8 D12)
     src/tips.rs         TIPS (transition-screen tip list) + TipDeck (random pick, no back-to-back repeat)
     src/layout.rs       carrier interior Revision 3 rules, no Bevy, no clock: rooms (Small / Large shells) → derived tiles, walls, doorways + clearance; item catalogue; construction sites (`tick(ms)`); can_place_room / can_remove_room / can_place / can_move / can_remove with the spec's reasons; reachability, crew posts, walkable rects, validation, refunds; click-to-move pathing (A*)
     src/carrier.rs      Carrier scene (Revision 3): draws the rooms' tiles and the items by layer, construction sites with progress bars, click-to-move / hold-to-drag + 8-direction WASD walking, crew at their posts, stations as hotspots, berths with their ships (Berth → that ship's loadout; Command Console → mission screen → briefing → launch), camera / zoom, Workshop upgrades panel, Build mode (B: Rooms / Stations / Furniture / Decor, Move, Remove; builder UI kit), clickable panels
@@ -2024,10 +2028,10 @@ binary is thin; what it shows comes from `starmap::viewer`, tested headless:
   Universe mode is `Universe::render_map`; its projection is now public
   (`galaxy::map::UniverseProjection`, same pixels) so the viewer can ring
   and pick galaxies.
-- **Sky mode** reuses `MissionSky` / `StarmapPlugin` at 512² faces on a
-  `SkyCamera` limited to the centre viewport (mouse look, wheel FOV), facing
-  the galactic centre on each new system. The telescope (picking, labels,
-  observing) is G7.
+- **Sky** opens the telescope (G7, below) at the selected system on the
+  scratch chart; Esc returns to the viewer. Observations land in the scratch
+  chart (S saves it). `--telescope-board OUT.png` renders four scripted
+  telescope stills offscreen and stitches them 2×2.
 - **Scratch chart.** A `galaxy::StarChart` (G4) of its own, in a JSON file
   (`save_chart` / `load_chart`; default
   `~/Library/Caches/oni-spacewar/star_viewer_chart.json`, or `--chart FILE`),
@@ -2035,6 +2039,72 @@ binary is thin; what it shows comes from `starmap::viewer`, tested headless:
   file that fails `StarChart::validate` is refused. "Chart's" sets the level
   buttons to the chart's observation of the selection. Tunnel editing and
   routes (G8) get the bar's free space.
+
+### Telescope (TAKOAI-203, star system plan G7)
+
+`starmap::telescope` holds the rules (no app, tested headless) and
+`starmap::telescope_view::TelescopePlugin` the view.
+
+- **Opening.** Any screen sends `OpenTelescope { at, focus }`; Esc or
+  `CloseTelescope` closes it. It spawns its own `Camera3d` (the sky, order
+  100, viewport left of the panel and below the bar) and `Camera2d` (its UI,
+  order 101) on render layer 29, so nothing of the opener's 3D scene shows
+  through, and a UI root at `GlobalZIndex(i32::MAX - 16)` that blocks the
+  opener's buttons. **Modal input:** its input system runs in `PreUpdate`
+  after UI focus, reads what it needs (its own held-key set from
+  `KeyboardInput` messages), then `reset_all`s the keyboard and mouse and
+  zeroes the mouse motion / scroll, so the opener's `Update` systems see
+  nothing while it is open; no opener needs a run condition
+  (`telescope_closed` exists for ones that want it). Tools that render
+  offscreen set `TelescopeTarget`.
+- **Chart.** It reads and observes into `TelescopeChart`; the opener copies
+  its chart in before opening and applies each `TelescopeObserved { target,
+  level }` to its own save. It never touches the save itself.
+- **Sky.** The battle's cubemap of `at` (`build_sky` at `SKY_FACE_RES`,
+  off-thread), or the `MissionSky` image when that is the same system and
+  size. No sun: the observer is at the star.
+- **Looking.** Drag or WASD / arrows turn (rate follows the FOV), the wheel
+  zooms the vertical FOV between `TELESCOPE_MAX_FOV_DEG` (90°) and
+  `TELESCOPE_MIN_FOV_DEG` (2°). `View` is the camera as pure maths
+  (`Quat::from_euler(YXZ, yaw, pitch, 0)`, vertical FOV, Bevy's projection);
+  `project` / `ray` are exact inverses (tested).
+- **Targets and picking.** `sky_objects` = `Atlas::visible_from` (the same
+  lists the sky draws) plus the notable systems of every galaxy the chart
+  has at level ≥ 2 (their directions through the universe frame into the
+  host's frame, magnitudes without extinction). A click (press and release
+  within 4 px) picks the nearest shown system within `PICK_RADIUS_PX`
+  (12 px, ties to the lower id), else the smallest galaxy whose projected
+  ellipse (axes floored at 12 px) contains the cursor. Hover shows a ring.
+- **Labels.** The selection and the hover first, then brightest first (ties
+  by target), skipping any box that overlaps one already placed or leaves
+  the sky area. Limits: systems brighter than `LABEL_MAG_WIDE_SYSTEM` (23)
+  and galaxies brighter than `LABEL_MAG_WIDE_GALAXY` (8) at 90°, both
+  `LABEL_MAG_PER_ZOOM` (5) magnitudes fainter per ×10 of zoom. Two limits
+  because the notable systems seen from inside a disk are mag ~19–60 (dust)
+  and the galaxies ~1–13. Text per level: designation (0), + class / type
+  (1), name at 3. With a filter on, every match is labelled.
+- **Filter bar.** The viewer's `Filters` over `Atlas::search` for the host
+  and resolved galaxies; a filter only matches systems observed to the level
+  that reveals its attribute (faction, bodies: 2; threat, fissures,
+  resources: 3), so it never leaks unobserved values.
+- **Observing.** `OBSERVE_SECONDS` (3 s, real time: UI, not simulation) with
+  a progress ring; then `observe` raises the target by one level. Range caps
+  (`range_cap`): level 3 within `OBSERVE_FULL_PC` (3 kpc) in the same
+  galaxy, 2 across it and for other galaxies and their systems within
+  `OBSERVE_NEIGHBOUR_PC` (1 Mpc), 1 beyond; the galaxy you are in is not a
+  target. A system in another galaxy needs that galaxy at level 2 first.
+  Levels only go up (`StarChart::observe`), visiting sets 3 (`arrive`).
+- **Side panel.** The viewer's attribute lines at the target's level,
+  Observe (or why not), Zoom-in (the G5 image at the current level, cached
+  per key), disabled Plot route / Open tunnel (G8), Deselect.
+- **Where it opens.** `star_viewer` (Sky) and the client's F8 debug key on
+  the Title and Carrier screens (`crates/client/src/telescope.rs`, plan
+  § 8 D12), which writes observations into the save and stores it. Not in
+  battle. The carrier redesign decides its real place.
+- **Maths.** Presentation only: `f32` / `std` trigonometry is fine here
+  (nothing reaches the simulation).
+- **Look.** Placeholder rings, labels and panel; Art designs the telescope
+  UI afterwards.
 
 ### Zoom-in images (TAKOAI-199, star system plan G5)
 

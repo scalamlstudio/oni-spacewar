@@ -13,11 +13,16 @@
 //!   [`SunLight`] to it.
 //! * One [`Atlas`] per run ([`atlas`]), shared by every build.
 //!
+//! G7 adds the telescope ([`telescope`] rules, [`TelescopePlugin`] view):
+//! look at the sky from a system, pick, observe, zoom in.
+//!
 //! Presentation only, outside any rollback schedule: no peer needs the same
 //! pixels, and nothing here feeds the simulation.
 
 pub mod sky;
 pub mod sun;
+pub mod telescope;
+pub mod telescope_view;
 pub mod viewer;
 
 use std::sync::OnceLock;
@@ -30,6 +35,11 @@ pub use galaxy::{Atlas, GalaxyId, StarChart, SystemId, STARTER_LINKS};
 
 pub use sky::{cube_image, sky_params, SKY_BRIGHTNESS, TO_GALAXY};
 pub use sun::{SkyCamera, Sun, SunLight, BATTLE_STAR_OFFSET_AU};
+pub use telescope::Target;
+pub use telescope_view::{
+    telescope_closed, CloseTelescope, OpenTelescope, Telescope, TelescopeChart, TelescopeCommand,
+    TelescopeObserved, TelescopePlugin, TelescopeTarget,
+};
 
 /// Cubemap face size of a battle sky (plan § 5.1: < 1 s at 1024²).
 pub const SKY_FACE_RES: usize = 1024;

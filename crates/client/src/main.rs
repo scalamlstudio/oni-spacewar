@@ -38,6 +38,7 @@ mod space;
 mod space_hud;
 mod space_roles;
 mod stats;
+mod telescope;
 mod tips;
 mod workshop;
 mod zoom;
@@ -593,6 +594,7 @@ fn main() {
                 carrier::CarrierPlugin,
                 settings::SettingsPlugin,
                 codex::CodexPlugin,
+                telescope::ClientTelescopePlugin,
             ))
             .insert_resource(flow::KillTarget(args.kill_target()))
             .insert_resource(flow::Battle3d(args.battle3d))
