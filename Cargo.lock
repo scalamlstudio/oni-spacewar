@@ -5069,6 +5069,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "half",
+ "image",
  "oni-galaxy",
  "serde_json",
 ]

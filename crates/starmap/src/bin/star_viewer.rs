@@ -5,11 +5,14 @@
 //!
 //! Left: the galaxies (designation, type, mood, distance from home), then the
 //! selected galaxy's systems with the search filters (click a filter to cycle
-//! it). Centre, four modes: **Universe** (the universe map; click a galaxy),
-//! **Galaxy** (the face-on map with the systems as dots; click one), **Sky**
-//! (the skybox seen from the selected system; drag to look, wheel to zoom)
-//! and **Zoom** (the zoom-in image of the system, or of the galaxy when no
-//! system is selected). Right: every attribute of the selection at the chosen
+//! it). Centre: **Universe** (the universe map; click a galaxy), **Galaxy**
+//! (the face-on map with the systems as dots; click one) and **Zoom** (the
+//! zoom-in image of the system, or of the galaxy when no system is
+//! selected). **Sky** opens the telescope (G7, `starmap::TelescopePlugin`)
+//! at the selected system over the whole window, on the scratch chart:
+//! drag or WASD to look, wheel to zoom, click to pick, Observe, Zoom-in;
+//! Esc returns to the viewer. Observations land in the scratch chart
+//! (S saves it). Right: every attribute of the selection at the chosen
 //! observation level (0–3), or all of them with reveal-all (hidden ones
 //! muted and tagged with the level that reveals them). Bottom: a scratch
 //! `StarChart` (G4; set the current system, load and save a JSON file;
@@ -22,7 +25,10 @@
 //! Options: `--galaxy G` (`3` or `G03`), `--system G00-017`,
 //! `--mode universe|galaxy|sky|zoom`, `--level 0-3`, `--reveal-all`,
 //! `--chart FILE`, `--offscreen OUT.png [--frames N]`: render one still into
-//! a 1440×900 image with no window and quit.
+//! a 1440×900 image with no window and quit. `--telescope-board OUT.png`:
+//! four offscreen telescope stills (labels, a selected target with its
+//! panel, mid-observe, the zoom-in) on a new chart, stitched 2×2 into one
+//! 1440×900 board.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -31,23 +37,26 @@ use std::time::Duration;
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{Hdr, RenderTarget, Viewport};
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::camera::{Hdr, RenderTarget};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured};
 use bevy::time::TimeUpdateStrategy;
 use bevy::ui::RelativeCursorPosition;
 use bevy::window::{PrimaryWindow, WindowResolution};
+use std::sync::{Arc, Mutex};
 
 use galaxy::atlas::galaxy_designation;
 use galaxy::{GalaxyId, StarChart, SystemId, ZoomCache, ZoomKey, ZOOM_RES};
-use starmap::sky::galactic_to_world;
+use starmap::telescope::{Target, OBSERVE_SECONDS};
 use starmap::viewer::{
     fmt_pc, galaxy_distance, galaxy_lines, load_chart, save_chart, system_lines, visible, Canvas,
     FilterKind, Filters, GalaxyMap, Line, UniverseMap, DEV_LEVEL, MAX_LEVEL,
 };
-use starmap::{atlas, MissionSky, SkyAttached, SkyCamera, StarmapPlugin};
+use starmap::{
+    atlas, OpenTelescope, Telescope, TelescopeChart, TelescopeCommand, TelescopeObserved,
+    TelescopePlugin, TelescopeTarget,
+};
 
 const SIZE: UVec2 = UVec2::new(1440, 900);
 const SIDEBAR_W: f32 = 320.0;
@@ -58,8 +67,6 @@ const BOTTOM_H: f32 = 56.0;
 const GALAXY_MAP_PX: usize = 720;
 /// Universe map panel size, px (two panels side by side).
 const UNIVERSE_PANEL_PX: usize = 372;
-/// Sky face size in the viewer (the battle uses 1024).
-const SKY_FACE_PX: usize = 512;
 /// UI layer (nothing in the 3D scene is on it).
 const UI_LAYER: usize = 31;
 
@@ -106,13 +113,15 @@ struct Args {
     reveal_all: bool,
     chart: Option<PathBuf>,
     offscreen: Option<PathBuf>,
+    board: Option<PathBuf>,
     frames: u32,
 }
 
 fn usage(msg: &str) -> ! {
     eprintln!(
         "{msg}\nusage: star_viewer [--galaxy G] [--system G00-017] [--mode universe|galaxy|sky|zoom] \
-         [--level 0-3] [--reveal-all] [--chart FILE] [--offscreen OUT.png [--frames N]]"
+         [--level 0-3] [--reveal-all] [--chart FILE] [--offscreen OUT.png [--frames N]] \
+         [--telescope-board OUT.png]"
     );
     std::process::exit(2)
 }
@@ -144,6 +153,7 @@ fn parse_args() -> Args {
             "--reveal-all" => a.reveal_all = true,
             "--chart" => a.chart = Some(value().into()),
             "--offscreen" => a.offscreen = Some(value().into()),
+            "--telescope-board" => a.board = Some(value().into()),
             "--frames" => {
                 a.frames = value()
                     .parse()
@@ -173,7 +183,9 @@ fn main() {
     let args = parse_args();
     let a = atlas();
     let chart_path = args.chart.clone().unwrap_or_else(default_chart_path);
-    let (chart, status) = if chart_path.exists() {
+    let (chart, status) = if args.board.is_some() {
+        (StarChart::at_home(a), "new chart at home (board)".into())
+    } else if chart_path.exists() {
         match load_chart(&chart_path, a) {
             Ok(c) => (c, format!("loaded {}", chart_path.display())),
             Err(e) => (StarChart::at_home(a), format!("chart not loaded: {e}")),
@@ -191,6 +203,7 @@ fn main() {
         chart,
         chart_path,
         status,
+        open_sky: false,
     };
     if let Some(g) = &args.galaxy {
         v.galaxy = parse_galaxy(g).unwrap_or_else(|| usage(&format!("no galaxy {g}")));
@@ -204,7 +217,11 @@ fn main() {
         v.system = Some(id);
     }
     if let Some(m) = &args.mode {
-        v.mode = Mode::parse(m).unwrap_or_else(|| usage(&format!("no mode {m}")));
+        let m = Mode::parse(m).unwrap_or_else(|| usage(&format!("no mode {m}")));
+        act(&mut v, Action::Mode(m));
+    }
+    if args.board.is_some() {
+        v.open_sky = true;
     }
     if let Some(l) = args.level {
         v.level = l;
@@ -216,7 +233,7 @@ fn main() {
         resolution: WindowResolution::new(SIZE.x, SIZE.y),
         ..default()
     };
-    if let Some(out) = &args.offscreen {
+    if let Some(out) = args.offscreen.as_ref().or(args.board.as_ref()) {
         // As the model gallery: no winit, so no window and no focus change.
         app.add_plugins(
             DefaultPlugins
@@ -239,24 +256,27 @@ fn main() {
         )));
         let image = Image::new_target_texture(SIZE.x, SIZE.y, TextureFormat::Rgba8UnormSrgb, None);
         let handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
-        app.insert_resource(Offscreen {
+        app.insert_resource(TelescopeTarget(Some(RenderTarget::Image(
+            handle.clone().into(),
+        ))))
+        .insert_resource(Offscreen {
             image: handle,
             out: out.clone(),
             frames: args.frames,
-        })
-        .add_systems(Last, capture);
+        });
+        if args.board.is_some() {
+            app.init_resource::<Board>().add_systems(Last, board);
+        } else {
+            app.add_systems(Last, capture);
+        }
     } else {
         app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(window),
             ..default()
         }));
     }
-    app.add_plugins(StarmapPlugin)
-        .insert_resource({
-            let mut sky = MissionSky::default();
-            sky.face_res = SKY_FACE_PX;
-            sky
-        })
+    app.add_plugins(TelescopePlugin)
+        .insert_resource(TelescopeChart(v.chart.clone()))
         .insert_resource(v)
         .insert_resource(Maps {
             universe: None,
@@ -264,11 +284,10 @@ fn main() {
             zoom: ZoomCache::with_default_disk(),
         })
         .init_resource::<Centre>()
-        .init_resource::<Look>()
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (clicks, keys, centre, request_sky, rebuild_ui, look).chain(),
+            (clicks, keys, open_sky, sync_chart, centre, rebuild_ui).chain(),
         )
         .run();
 }
@@ -287,6 +306,8 @@ struct Viewer {
     chart: StarChart,
     chart_path: PathBuf,
     status: String,
+    /// Sky was pressed: open the telescope this frame.
+    open_sky: bool,
 }
 
 impl Viewer {
@@ -332,26 +353,6 @@ struct Centre {
     note: String,
 }
 
-/// Sky-mode camera look.
-#[derive(Resource)]
-struct Look {
-    yaw: f32,
-    pitch: f32,
-    fov_deg: f32,
-    facing: Option<SystemId>,
-}
-
-impl Default for Look {
-    fn default() -> Self {
-        Look {
-            yaw: 0.0,
-            pitch: 0.0,
-            fov_deg: 70.0,
-            facing: None,
-        }
-    }
-}
-
 #[derive(Resource)]
 struct Offscreen {
     image: Handle<Image>,
@@ -361,8 +362,6 @@ struct Offscreen {
 
 #[derive(Component)]
 struct UiRoot;
-#[derive(Component)]
-struct SkyCam;
 /// The clickable centre image.
 #[derive(Component)]
 struct CentreImage;
@@ -389,7 +388,7 @@ fn setup(mut commands: Commands, offscreen: Option<Res<Offscreen>>) {
     let target = offscreen
         .as_ref()
         .map(|o| RenderTarget::Image(o.image.clone().into()));
-    // 1. clears the whole target (the sky camera only draws the centre)
+    // 1. clears the whole target
     let mut clear = commands.spawn((
         Camera2d,
         Camera {
@@ -402,28 +401,6 @@ fn setup(mut commands: Commands, offscreen: Option<Res<Offscreen>>) {
     ));
     if let Some(t) = &target {
         clear.insert(t.clone());
-    }
-    // 2. the sky from the selected system (the star's sun comes with it)
-    let mut sky = commands.spawn((
-        SkyCam,
-        SkyCamera,
-        Camera3d::default(),
-        Camera {
-            order: 0,
-            clear_color: ClearColorConfig::Custom(CENTRE_BG),
-            ..default()
-        },
-        Hdr,
-        Projection::Perspective(PerspectiveProjection {
-            fov: 70f32.to_radians(),
-            near: 0.1,
-            far: 1.0e6,
-            ..default()
-        }),
-        Transform::default(),
-    ));
-    if let Some(t) = &target {
-        sky.insert(t.clone());
     }
     // 3. the UI
     let mut ui = commands.spawn((
@@ -455,6 +432,8 @@ fn act(v: &mut Viewer, action: Action) {
             v.galaxy = s.galaxy;
             v.system = Some(s);
         }
+        // Sky: the telescope at the selection, over the whole window
+        Action::Mode(Mode::Sky) => v.open_sky = true,
         Action::Mode(m) => v.mode = m,
         Action::Level(l) => v.level = l.min(MAX_LEVEL),
         Action::RevealAll => v.reveal_all ^= true,
@@ -613,7 +592,7 @@ fn centre(
             "g {:?} {:?} {:?} {:?}",
             v.galaxy, v.system, v.chart.current, v.filters
         ),
-        Mode::Sky => format!("s {:?}", v.sky_system()),
+        Mode::Sky => "s".into(),
         Mode::Zoom => format!("z {:?} {:?} {level}", v.galaxy, v.system),
     };
     if c.key.as_ref() == Some(&key) {
@@ -649,18 +628,7 @@ fn centre(
             );
             Some(m.draw(a, &shown, v.system, Some(v.chart.current)))
         }
-        Mode::Sky => {
-            c.note = format!(
-                "Sky from {}{}. Drag to look, wheel to zoom. (The telescope is G7.)",
-                designation(v.sky_system()),
-                if v.system.is_none() {
-                    " (the galaxy's first system)"
-                } else {
-                    ""
-                }
-            );
-            None
-        }
+        Mode::Sky => None,
         Mode::Zoom => {
             let key = match v.system {
                 Some(s) => ZoomKey::system(s, level, ZOOM_RES),
@@ -687,67 +655,37 @@ fn centre(
     }
 }
 
-fn request_sky(v: Res<Viewer>, mut sky: ResMut<MissionSky>) {
-    if v.mode == Mode::Sky {
-        sky.request(v.sky_system());
+/// Sky: open the telescope at the selection on the scratch chart.
+fn open_sky(
+    mut v: ResMut<Viewer>,
+    mut chart: ResMut<TelescopeChart>,
+    mut open: MessageWriter<OpenTelescope>,
+) {
+    if !v.open_sky {
+        return;
     }
+    v.open_sky = false;
+    chart.0 = v.chart.clone();
+    open.write(OpenTelescope {
+        at: v.sky_system(),
+        focus: None,
+    });
 }
 
-/// Sky-mode look: drag to turn, wheel for the field of view; the camera
-/// draws only the centre. Faces the galactic centre on a new system.
-fn look(
-    v: Res<Viewer>,
-    mut look: ResMut<Look>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    motion: Res<AccumulatedMouseMotion>,
-    scroll: Res<AccumulatedMouseScroll>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    mut cams: Query<(&mut Transform, &mut Camera, &mut Projection), With<SkyCam>>,
+/// Observations in the telescope go into the scratch chart.
+fn sync_chart(
+    mut v: ResMut<Viewer>,
+    chart: Res<TelescopeChart>,
+    mut observed: MessageReader<TelescopeObserved>,
 ) {
-    let Ok(window) = windows.single() else {
-        return;
-    };
-    let Ok((mut tf, mut cam, mut proj)) = cams.single_mut() else {
-        return;
-    };
-    let sys = v.sky_system();
-    if look.facing != Some(sys) {
-        look.facing = Some(sys);
-        if let Some(s) = atlas().star(sys) {
-            let d = galactic_to_world([-s.pos[0], -s.pos[1], -s.pos[2]]).normalize_or(Vec3::NEG_Z);
-            look.yaw = (-d.x).atan2(-d.z);
-            look.pitch = d.y.clamp(-1.0, 1.0).asin();
-        }
+    for o in observed.read() {
+        v.chart = chart.0.clone();
+        let name = match o.target {
+            Target::System(s) => designation(s),
+            Target::Galaxy(g) => galaxy_designation(g),
+        };
+        v.status = format!("observed {name} to level {} (S saves)", o.level);
     }
-    let (w, h) = (window.width(), window.height());
-    let in_view = window
-        .cursor_position()
-        .is_some_and(|p| p.x > SIDEBAR_W && p.x < w - INFO_W && p.y > TOP_H && p.y < h - BOTTOM_H);
-    if v.mode == Mode::Sky && in_view {
-        let k = look.fov_deg.to_radians() / 600.0;
-        if buttons.pressed(MouseButton::Left) {
-            look.yaw += motion.delta.x * k;
-            look.pitch = (look.pitch + motion.delta.y * k).clamp(-1.55, 1.55);
-        }
-        if scroll.delta.y != 0.0 {
-            let step = match scroll.unit {
-                MouseScrollUnit::Line => scroll.delta.y * 0.1,
-                MouseScrollUnit::Pixel => scroll.delta.y * 0.004,
-            };
-            look.fov_deg = (look.fov_deg * (1.0 - step)).clamp(5.0, 110.0);
-        }
-    }
-    tf.rotation = Quat::from_euler(EulerRot::YXZ, look.yaw, look.pitch, 0.0);
-    if let Projection::Perspective(p) = proj.as_mut() {
-        p.fov = look.fov_deg.to_radians();
-    }
-    let s = window.scale_factor();
-    let size = Vec2::new(w - SIDEBAR_W - INFO_W, h - TOP_H - BOTTOM_H).max(Vec2::splat(16.0));
-    cam.viewport = Some(Viewport {
-        physical_position: (Vec2::new(SIDEBAR_W, TOP_H) * s).as_uvec2(),
-        physical_size: (size * s).as_uvec2(),
-        ..default()
-    });
 }
 
 // ------------------------------------------------------------------ UI
@@ -818,17 +756,12 @@ fn rebuild_ui(
     mut commands: Commands,
     v: Res<Viewer>,
     centre: Res<Centre>,
-    sky: Res<MissionSky>,
-    attached: Query<&SkyAttached>,
     old: Query<Entity, With<UiRoot>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut last_sky: Local<Option<SystemId>>,
 ) {
-    let sky_now = attached.iter().next().map(|s| s.0);
-    if !v.is_changed() && !centre.is_changed() && *last_sky == sky_now {
+    if !v.is_changed() && !centre.is_changed() {
         return;
     }
-    *last_sky = sky_now;
     for e in &old {
         commands.entity(e).despawn();
     }
@@ -1064,13 +997,13 @@ fn rebuild_ui(
             p.spawn(text(format!("  selected {sel}"), 13.0, TEXT));
         });
 
-    // ---- centre: the image (Sky: transparent, the sky camera shows through)
+    // ---- centre: the image
     let (w, h) = windows
         .single()
         .map(|w| (w.width(), w.height()))
         .unwrap_or((SIZE.x as f32, SIZE.y as f32));
     let (cw, ch) = (w - SIDEBAR_W - INFO_W, h - TOP_H - BOTTOM_H);
-    if v.mode != Mode::Sky {
+    {
         let mut root = commands.spawn((
             UiRoot,
             BackgroundColor(CENTRE_BG),
@@ -1104,20 +1037,6 @@ fn rebuild_ui(
     }
 
     // ---- bottom bar: what the centre shows, the scratch chart
-    let sky_line = if v.mode == Mode::Sky {
-        match (sky.ready(), &sky.error) {
-            (Some(r), _) if Some(r.system) == sky_now => {
-                format!(
-                    " Sky {} px faces built in {:.0} ms.",
-                    r.face_res, r.times.total_ms
-                )
-            }
-            (_, Some(e)) => format!(" Sky failed: {e}"),
-            _ => " Building the sky...".into(),
-        }
-    } else {
-        String::new()
-    };
     commands
         .spawn(panel(Node {
             left: Val::Px(SIDEBAR_W),
@@ -1128,7 +1047,7 @@ fn rebuild_ui(
             ..column()
         }))
         .with_children(|p| {
-            p.spawn(text(format!("{}{sky_line}", centre.note), 11.0, MUTED));
+            p.spawn(text(centre.note.clone(), 11.0, MUTED));
             p.spawn(row()).with_children(|r| {
                 r.spawn(text(
                     format!("Chart: current {}", designation(v.chart.current)),
@@ -1149,21 +1068,21 @@ fn rebuild_ui(
 
 // ------------------------------------------------------------------ still
 
-/// `--offscreen`: one screenshot once the centre is ready (Sky: once the sky
-/// is attached), then quit.
+/// `--offscreen`: one screenshot once the centre is ready (with the
+/// telescope open, `--mode sky`: once its sky is attached), then quit.
 #[allow(clippy::too_many_arguments)]
 fn capture(
     mut commands: Commands,
     shot: Res<Offscreen>,
     v: Res<Viewer>,
-    attached: Query<&SkyAttached>,
+    telescope: Res<Telescope>,
     mut frame: Local<u32>,
     mut ready_at: Local<Option<u32>>,
     mut taken: Local<Option<u32>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     *frame += 1;
-    let ready = v.mode != Mode::Sky || attached.iter().any(|s| s.0 == v.sky_system());
+    let ready = !v.open_sky && telescope.session.as_ref().is_none_or(|s| s.sky_ready());
     if ready && ready_at.is_none() {
         *ready_at = Some(*frame);
     }
@@ -1183,4 +1102,158 @@ fn capture(
         }
         _ => {}
     }
+}
+
+/// Captured stills: (index, RGB bytes).
+type Shots = Arc<Mutex<Vec<(usize, Vec<u8>)>>>;
+
+/// `--telescope-board`: the scripted telescope stills.
+#[derive(Resource, Default)]
+struct Board {
+    stage: u32,
+    /// Frame the current stage started.
+    since: u32,
+    frame: u32,
+    target: Option<Target>,
+    shots: Shots,
+}
+
+impl Board {
+    fn shoot(&self, commands: &mut Commands, image: &Handle<Image>, i: usize) {
+        let shots = self.shots.clone();
+        commands.spawn(Screenshot::image(image.clone())).observe(
+            move |c: On<ScreenshotCaptured>| match c.image.clone().try_into_dynamic() {
+                Ok(d) => shots.lock().unwrap().push((i, d.to_rgb8().into_raw())),
+                Err(e) => error!("board still {i}: {e:?}"),
+            },
+        );
+    }
+
+    fn next(&mut self) {
+        self.stage += 1;
+        self.since = self.frame;
+    }
+}
+
+/// Four stills, each after the previous step settles: (1) the sky with its
+/// labels, (2) the system nearest the observer selected (observed to level 1
+/// first, so the panel has content) and framed at 25°, (3) half-way through
+/// an Observe, (4) the zoom-in at the new level. Stitched 2×2 at half size.
+#[allow(clippy::too_many_arguments)]
+fn board(
+    mut commands: Commands,
+    shot: Res<Offscreen>,
+    mut b: ResMut<Board>,
+    telescope: Res<Telescope>,
+    mut chart: ResMut<TelescopeChart>,
+    mut cmds: MessageWriter<TelescopeCommand>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    b.frame += 1;
+    let waited = b.frame - b.since;
+    let Some(s) = telescope.session.as_ref() else {
+        if b.frame > 600 {
+            error!("the telescope never opened");
+            exit.write(AppExit::error());
+        }
+        return;
+    };
+    let settle = shot.frames.max(10);
+    match b.stage {
+        0 if s.sky_ready() && waited >= settle => {
+            b.shoot(&mut commands, &shot.image, 0);
+            b.next();
+        }
+        0 if b.frame > 1200 => {
+            error!("the sky never became ready");
+            exit.write(AppExit::error());
+        }
+        1 => {
+            let near = s
+                .objects()
+                .iter()
+                .filter(|o| o.target.system().is_some())
+                .min_by(|x, y| x.dist_pc.total_cmp(&y.dist_pc));
+            let Some(o) = near else {
+                error!("no system in the sky");
+                exit.write(AppExit::error());
+                return;
+            };
+            b.target = Some(o.target);
+            if let Some(id) = o.target.system() {
+                chart.0.observe(id, 1);
+            }
+            cmds.write(TelescopeCommand::Look {
+                dir: o.dir,
+                fov_deg: 25.0,
+            });
+            cmds.write(TelescopeCommand::Select(Some(o.target)));
+            b.next();
+        }
+        2 if waited >= settle => {
+            b.shoot(&mut commands, &shot.image, 1);
+            cmds.write(TelescopeCommand::Observe);
+            b.next();
+        }
+        3 if waited as f32 >= OBSERVE_SECONDS * 0.5 * 60.0 => {
+            b.shoot(&mut commands, &shot.image, 2);
+            b.next();
+        }
+        4 if s.observing.is_none() => {
+            cmds.write(TelescopeCommand::ZoomIn);
+            b.next();
+        }
+        5 if waited >= settle => {
+            b.shoot(&mut commands, &shot.image, 3);
+            b.next();
+        }
+        6 => {
+            let shots = b.shots.lock().unwrap();
+            if shots.len() == 4 {
+                let out = stitch(&shots, SIZE.x as usize, SIZE.y as usize);
+                match image::save_buffer_with_format(
+                    &shot.out,
+                    &out,
+                    SIZE.x,
+                    SIZE.y,
+                    image::ColorType::Rgb8,
+                    image::ImageFormat::Png,
+                ) {
+                    Ok(()) => {
+                        info!("telescope board saved to {}", shot.out.display());
+                        exit.write(AppExit::Success);
+                    }
+                    Err(e) => {
+                        error!("board: {e}");
+                        exit.write(AppExit::error());
+                    }
+                }
+            } else if waited > 300 {
+                error!("board: only {} of 4 stills arrived", shots.len());
+                exit.write(AppExit::error());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Four `w`×`h` RGB stills at half size, 2×2 (still `i` at column `i % 2`,
+/// row `i / 2`), with a 2 px grey gutter.
+fn stitch(shots: &[(usize, Vec<u8>)], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![60u8; w * h * 3];
+    let (hw, hh) = (w / 2, h / 2);
+    for (i, px) in shots {
+        let (ox, oy) = ((i % 2) * hw, (i / 2) * hh);
+        for y in 1..hh - 1 {
+            for x in 1..hw - 1 {
+                for c in 0..3 {
+                    let at =
+                        |dx: usize, dy: usize| px[((2 * y + dy) * w + 2 * x + dx) * 3 + c] as u32;
+                    let v = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4;
+                    out[((oy + y) * w + ox + x) * 3 + c] = v as u8;
+                }
+            }
+        }
+    }
+    out
 }

@@ -17,4 +17,5 @@ name = "starmap"
 bevy.workspace = true
 galaxy.workspace = true
 half = "=2.7.1"
+image.workspace = true
 serde_json.workspace = true
