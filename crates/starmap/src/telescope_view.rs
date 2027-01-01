@@ -16,6 +16,12 @@
 //!   that image is reused.
 //! * **Scripted use** (tools, the offscreen board): [`TelescopeCommand`]s do
 //!   what the buttons do.
+//! * **The network** (TAKOAI-205, G8): Plot route, Open tunnel and Travel
+//!   follow `galaxy::wormhole`'s rules from the carrier's system, with the
+//!   opener's [`TelescopeWallet`] (funds and engine tier). An opened tunnel
+//!   sends [`TelescopeTunnelOpened`]; Travel fades out, arrives along the
+//!   route (sending [`TelescopeTraveled`]), reopens the telescope at the
+//!   destination and fades in (placeholder jump; Art designs it).
 //!
 //! Placeholder look (plain rings, labels, a panel); Art designs it later.
 //! UI only: it may use the clock, and nothing here feeds the simulation.
@@ -38,12 +44,13 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
 use bevy::ui::{FocusPolicy, UiSystems};
 use bevy::window::PrimaryWindow;
-use galaxy::{GalaxyId, StarChart, SystemId, ZoomCache, ZoomKey, MAX_LEVEL, ZOOM_RES};
+use galaxy::wormhole::{self, Cost, Route, DEFAULT_ENGINE_TIER};
+use galaxy::{GalaxyId, Link, StarChart, SystemId, ZoomCache, ZoomKey, MAX_LEVEL, ZOOM_RES};
 
 use crate::telescope::{
     can_observe, filtered, galaxy_ellipse, label_text, labels, level, observe, pick, range_cap,
-    sky_objects, SkyObject, Target, View, OBSERVE_SECONDS, TELESCOPE_MAX_FOV_DEG,
-    TELESCOPE_MIN_FOV_DEG,
+    route_button, route_text, sky_objects, tunnel_button, SkyObject, Target, View, OBSERVE_SECONDS,
+    TELESCOPE_MAX_FOV_DEG, TELESCOPE_MIN_FOV_DEG,
 };
 use crate::viewer::{galaxy_lines, system_lines, visible, FilterKind, Filters, Line};
 use crate::{atlas, build_sky, BuiltSky, MissionSky, SKY_BRIGHTNESS, SKY_FACE_RES};
@@ -60,6 +67,8 @@ pub const BAR_H: f32 = 40.0;
 const CLICK_SLOP_PX: f32 = 4.0;
 /// Progress ring image size, px.
 const RING_PX: usize = 64;
+/// The placeholder jump: fade to black, then back, seconds each.
+pub const JUMP_FADE_SECONDS: f32 = 0.4;
 
 const TEXT: Color = Color::srgb(0.9, 0.92, 0.95);
 const MUTED: Color = Color::srgb(0.5, 0.54, 0.62);
@@ -72,6 +81,7 @@ const LABEL: Color = Color::srgba(0.82, 0.88, 1.0, 0.9);
 const LABEL_SELECTED: Color = Color::srgb(1.0, 0.95, 0.6);
 const RETICLE: Color = Color::srgba(0.7, 0.85, 1.0, 0.8);
 const RETICLE_SELECTED: Color = Color::srgb(1.0, 0.9, 0.4);
+const ROUTE: Color = Color::srgb(0.35, 1.0, 0.6);
 
 /// Open the telescope at system `at`, optionally looking at and selecting
 /// `focus`.
@@ -92,6 +102,39 @@ pub struct TelescopeObserved {
     pub level: u8,
 }
 
+/// A tunnel was opened from the carrier's system: `link` is in
+/// [`TelescopeChart`] and `cost` was taken from [`TelescopeWallet`]; the
+/// opener stores both.
+#[derive(Message, Clone, Debug)]
+pub struct TelescopeTunnelOpened {
+    pub link: Link,
+    pub cost: Cost,
+}
+
+/// The carrier travelled along `route`: [`TelescopeChart`] arrived at each
+/// of its systems; the opener stores it (its next mission's sky follows).
+#[derive(Message, Clone, Debug)]
+pub struct TelescopeTraveled {
+    pub route: Route,
+}
+
+/// What the opener's player can spend on tunnels, and their wormhole engine
+/// tier (plan § 4.2). Set before opening.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct TelescopeWallet {
+    pub funds: Cost,
+    pub tier: u8,
+}
+
+impl Default for TelescopeWallet {
+    fn default() -> Self {
+        TelescopeWallet {
+            funds: Cost::default(),
+            tier: DEFAULT_ENGINE_TIER,
+        }
+    }
+}
+
 /// What the telescope's buttons do, for scripted use.
 #[derive(Message, Component, Clone, Debug)]
 pub enum TelescopeCommand {
@@ -107,7 +150,13 @@ pub enum TelescopeCommand {
     Filter(FilterKind),
     ClearFilters,
     Close,
-    /// A disabled placeholder button (Plot route, Open tunnel: G8).
+    /// Plot the route to the selection (shown until the selection changes).
+    PlotRoute,
+    /// Open a tunnel to the selection.
+    OpenTunnel,
+    /// Jump along the plotted route.
+    Travel,
+    /// A disabled button.
     Nothing,
 }
 
@@ -146,6 +195,12 @@ pub struct Session {
     pub zoom: bool,
     pub filters: Filters,
     pub status: String,
+    /// The plotted route (from here to the selection).
+    pub route: Option<Route>,
+    /// Open tunnel was pressed: opened in [`network`].
+    want_tunnel: bool,
+    /// Travel was pressed: the fade-out's seconds so far.
+    pub jumping: Option<f32>,
     objects: Vec<SkyObject>,
     /// The chart's levels the objects were built from (galaxies at level 2
     /// add their systems).
@@ -195,6 +250,8 @@ impl Session {
 pub struct Telescope {
     pub session: Option<Session>,
     zoom_cache: Option<ZoomCache>,
+    /// After a jump: seconds of fade-in left (over the new session).
+    pub fade_in: Option<f32>,
 }
 
 impl Telescope {
@@ -220,6 +277,9 @@ impl Plugin for TelescopePlugin {
             .add_message::<CloseTelescope>()
             .add_message::<TelescopeObserved>()
             .add_message::<TelescopeCommand>()
+            .add_message::<TelescopeTunnelOpened>()
+            .add_message::<TelescopeTraveled>()
+            .init_resource::<TelescopeWallet>()
             .add_systems(
                 PreUpdate,
                 input
@@ -230,7 +290,7 @@ impl Plugin for TelescopePlugin {
             .add_systems(
                 Update,
                 (
-                    open_close, commands, poll_sky, tick, refresh, layout, rebuild_ui,
+                    open_close, commands, network, poll_sky, tick, refresh, layout, rebuild_ui,
                 )
                     .chain(),
             );
@@ -404,6 +464,9 @@ fn open_close(
         zoom: false,
         filters: Filters::default(),
         status: String::new(),
+        route: None,
+        want_tunnel: false,
+        jumping: None,
         objects: sky_objects(a, &chart.0, req.at),
         objects_for: resolved(&chart.0),
         shown: None,
@@ -450,6 +513,7 @@ fn select(s: &mut Session, t: Option<Target>) {
         s.observing = None;
         s.zoom = false;
         s.status.clear();
+        s.route = None;
     }
     s.selected = t;
 }
@@ -481,6 +545,23 @@ fn apply(
         TelescopeCommand::ClearFilters => s.filters = Filters::default(),
         TelescopeCommand::Close => {
             close.write(CloseTelescope);
+        }
+        TelescopeCommand::PlotRoute => {
+            if let Some(t) = s.selected {
+                match route_button(a, chart, s.at, t) {
+                    Ok(r) => {
+                        s.status = format!("route: {}", route_text(&r));
+                        s.route = Some(r);
+                    }
+                    Err(e) => s.status = format!("no route: {e}"),
+                }
+            }
+        }
+        TelescopeCommand::OpenTunnel => s.want_tunnel = s.selected.is_some(),
+        TelescopeCommand::Travel => {
+            if s.route.is_some() && s.jumping.is_none() {
+                s.jumping = Some(0.0);
+            }
         }
         TelescopeCommand::Nothing => {}
     }
@@ -614,6 +695,87 @@ fn commands(
     for c in cmds.read() {
         apply(s, c.clone(), &chart.0, &mut close);
     }
+}
+
+/// Opens the requested tunnel, and plays the jump: fade out, travel and
+/// reopen at the destination, fade in.
+#[allow(clippy::too_many_arguments)]
+fn network(
+    mut t: ResMut<Telescope>,
+    mut chart: ResMut<TelescopeChart>,
+    mut wallet: ResMut<TelescopeWallet>,
+    time: Res<Time>,
+    mut opened: MessageWriter<TelescopeTunnelOpened>,
+    mut traveled: MessageWriter<TelescopeTraveled>,
+    mut reopen: MessageWriter<OpenTelescope>,
+) {
+    let a = atlas();
+    let dt = time.delta_secs();
+    if let Some(f) = t.fade_in.as_mut() {
+        *f -= dt;
+        if *f <= 0.0 {
+            t.fade_in = None;
+        }
+    }
+    let Some(s) = t.session.as_mut() else {
+        return;
+    };
+    if std::mem::take(&mut s.want_tunnel) {
+        if let Some(tg) = s.selected {
+            let w = *wallet;
+            match tunnel_button(a, &chart.0, s.at, tg, w.tier, w.funds) {
+                Ok(_) => {
+                    let b = tg.system().expect("a tunnel target is a system");
+                    match wormhole::open(a, &mut chart.0, s.at, b, w.tier, w.funds) {
+                        Ok(cost) => {
+                            wallet.funds = w.funds.minus(&cost);
+                            s.status = format!("tunnel opened for {}", cost.text());
+                            opened.write(TelescopeTunnelOpened {
+                                link: Link::new(s.at, b).expect("two systems"),
+                                cost,
+                            });
+                        }
+                        Err(r) => s.status = format!("Open tunnel: {}", r.text()),
+                    }
+                }
+                Err(e) => s.status = format!("Open tunnel: {e}"),
+            }
+        }
+    }
+    let Some(secs) = s.jumping.as_mut() else {
+        return;
+    };
+    *secs += dt;
+    if *secs < JUMP_FADE_SECONDS {
+        return;
+    }
+    s.jumping = None;
+    let Some(to) = s.route.take().map(|r| r.to()) else {
+        return;
+    };
+    match wormhole::travel(a, &mut chart.0, to) {
+        Ok(route) => {
+            info!("telescope: travelled {}", route_text(&route));
+            traveled.write(TelescopeTraveled { route });
+            reopen.write(OpenTelescope {
+                at: to,
+                focus: None,
+            });
+            t.fade_in = Some(JUMP_FADE_SECONDS);
+        }
+        Err(e) => s.status = format!("Travel: {}", e.text()),
+    }
+}
+
+/// How dark the jump's fade is now (0 = clear, 1 = black).
+fn fade_alpha(t: &Telescope) -> f32 {
+    let out = t
+        .session
+        .as_ref()
+        .and_then(|s| s.jumping)
+        .map(|x| x / JUMP_FADE_SECONDS);
+    let back = t.fade_in.map(|x| x / JUMP_FADE_SECONDS);
+    out.or(back).unwrap_or(0.0).clamp(0.0, 1.0)
 }
 
 fn poll_sky(mut commands: Commands, mut t: ResMut<Telescope>, mut images: ResMut<Assets<Image>>) {
@@ -783,17 +945,21 @@ fn ring_node(centre: Vec2, r: f32, color: Color, width: f32) -> impl Bundle {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rebuild_ui(
     mut commands: Commands,
     mut t: ResMut<Telescope>,
     chart: Res<TelescopeChart>,
+    wallet: Res<TelescopeWallet>,
     ui_cams: Query<&Camera, With<TelescopeUiCam>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let a = atlas();
+    let fade = fade_alpha(&t);
     let Telescope {
         session,
         zoom_cache,
+        ..
     } = t.as_mut();
     let Some(s) = session.as_mut() else {
         return;
@@ -819,6 +985,13 @@ fn rebuild_ui(
         s.shown.as_ref().map(|x| x.len()),
         chart.0.observed.len() + chart.0.galaxies_observed.len(),
         s.selected.map(|t| level(&chart.0, t)).unwrap_or(0),
+    ) + &format!(
+        " {:?} {} {:?} {:?} {}",
+        s.route.as_ref().map(|r| r.systems.len()),
+        chart.0.links.len(),
+        chart.0.current,
+        *wallet,
+        (fade * 20.0) as u32
     ) + if s.sky_ready() { " ready" } else { "" };
     if key == s.ui_key {
         return;
@@ -893,6 +1066,12 @@ fn rebuild_ui(
             }
             if let Some((c, r)) = s.hover.filter(|h| Some(*h) != s.selected).and_then(reticle) {
                 sky.spawn(ring_node(c, r, RETICLE, 1.5));
+            }
+            // the plotted route's stops (placeholder; Art designs the look)
+            for id in s.route.iter().flat_map(|r| r.systems.iter().skip(1)) {
+                if let Some((c, r)) = reticle(Target::System(*id)) {
+                    sky.spawn(ring_node(c, r + 9.0, ROUTE, 1.5));
+                }
             }
             if let Some((c, r)) = s.selected.and_then(reticle) {
                 sky.spawn(ring_node(c, r + 4.0, RETICLE_SELECTED, 2.0));
@@ -1074,12 +1253,73 @@ fn rebuild_ui(
                         },
                     }
                     button(row, TelescopeCommand::ZoomIn, "Zoom-in", BUTTON);
-                    if tg.system().is_some() {
-                        button(row, TelescopeCommand::Nothing, "Plot route (G8)", DISABLED);
-                        button(row, TelescopeCommand::Nothing, "Open tunnel (G8)", DISABLED);
-                    }
                     button(row, TelescopeCommand::Select(None), "Deselect", BUTTON);
                 });
+            if tg.system().is_some() {
+                panel.spawn(text("Wormholes", 13.5, HEAD));
+                panel
+                    .spawn(Node {
+                        row_gap: Val::Px(5.0),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Stretch,
+                        width: Val::Percent(100.0),
+                        ..default()
+                    })
+                    .with_children(|col| {
+                        match route_button(a, &chart.0, s.at, tg) {
+                            Ok(r) => button(
+                                col,
+                                TelescopeCommand::PlotRoute,
+                                format!("Plot route ({} jumps)", r.hops()),
+                                ACTIVE,
+                            ),
+                            Err(e) => button(
+                                col,
+                                TelescopeCommand::Nothing,
+                                format!("Plot route: {e}"),
+                                DISABLED,
+                            ),
+                        }
+                        match tunnel_button(a, &chart.0, s.at, tg, wallet.tier, wallet.funds) {
+                            Ok(c) => button(
+                                col,
+                                TelescopeCommand::OpenTunnel,
+                                format!("Open tunnel ({})", c.text()),
+                                ACTIVE,
+                            ),
+                            Err(e) => button(
+                                col,
+                                TelescopeCommand::Nothing,
+                                format!("Open tunnel: {e}"),
+                                DISABLED,
+                            ),
+                        }
+                        match &s.route {
+                            Some(r) => button(
+                                col,
+                                TelescopeCommand::Travel,
+                                format!("Travel to {}", crate::designation(r.to())),
+                                ACTIVE,
+                            ),
+                            None => button(
+                                col,
+                                TelescopeCommand::Nothing,
+                                "Travel: plot a route first",
+                                DISABLED,
+                            ),
+                        }
+                    });
+                let funds = if wallet.funds == Cost::UNLIMITED {
+                    "unlimited funds".to_string()
+                } else {
+                    wallet.funds.text()
+                };
+                panel.spawn(text(
+                    format!("engine tier {}, {funds}", wallet.tier),
+                    11.0,
+                    MUTED,
+                ));
+            }
             if !s.status.is_empty() {
                 panel.spawn(text(s.status.clone(), 12.0, HEAD));
             }
@@ -1101,6 +1341,22 @@ fn rebuild_ui(
                     top: Val::Px(BAR_H + 10.0),
                     ..default()
                 },
+            ));
+        }
+
+        // ---- the jump's fade (placeholder transition)
+        if fade > 0.0 {
+            p.spawn((
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, fade)),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    width: Val::Px(full.x),
+                    height: Val::Px(full.y),
+                    ..default()
+                },
+                ZIndex(10),
             ));
         }
 

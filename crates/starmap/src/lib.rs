@@ -15,6 +15,9 @@
 //!
 //! G7 adds the telescope ([`telescope`] rules, [`TelescopePlugin`] view):
 //! look at the sky from a system, pick, observe, zoom in.
+//! G8 (TAKOAI-205) adds the wormhole buttons to it (Plot route, Open tunnel,
+//! Travel, on `galaxy::wormhole`'s rules) and the network overlay to the
+//! star viewer's Galaxy map ([`viewer::GalaxyMap::draw_network`]).
 //!
 //! Presentation only, outside any rollback schedule: no peer needs the same
 //! pixels, and nothing here feeds the simulation.
@@ -31,14 +34,18 @@ use std::time::Instant;
 use bevy::light::Skybox;
 use bevy::prelude::*;
 use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
-pub use galaxy::{Atlas, GalaxyId, StarChart, SystemId, STARTER_LINKS};
+pub use galaxy::{
+    starter_links, Atlas, GalaxyId, Link, Scope, StarChart, SystemId, MAX_LEVEL, STARTER_LINKS,
+};
 
+pub use galaxy::wormhole;
 pub use sky::{cube_image, sky_params, SKY_BRIGHTNESS, TO_GALAXY};
 pub use sun::{SkyCamera, Sun, SunLight, BATTLE_STAR_OFFSET_AU};
 pub use telescope::Target;
 pub use telescope_view::{
     telescope_closed, CloseTelescope, OpenTelescope, Telescope, TelescopeChart, TelescopeCommand,
-    TelescopeObserved, TelescopePlugin, TelescopeTarget,
+    TelescopeObserved, TelescopePlugin, TelescopeTarget, TelescopeTraveled, TelescopeTunnelOpened,
+    TelescopeWallet,
 };
 
 /// Cubemap face size of a battle sky (plan § 5.1: < 1 s at 1024²).

@@ -28,6 +28,8 @@
 //! current system, observation levels, visited systems and links.
 //! TAKOAI-199 (G5) adds the zoom-in images ([`zoom`]): a system orrery and a
 //! galaxy close-up per observation level, with an in-memory and disk cache.
+//! TAKOAI-205 (G8) adds the wormhole network ([`wormhole`]): tunnel rules,
+//! routes and travel.
 //!
 //! The skybox build ([`Galaxy::build_sky_scene`]) is presentation, not mission
 //! simulation: it runs at mission load, outside any rollback schedule.
@@ -44,6 +46,7 @@ pub mod rng;
 pub mod sky;
 pub mod system;
 pub mod universe;
+pub mod wormhole;
 pub mod zoom;
 
 pub use atlas::{
