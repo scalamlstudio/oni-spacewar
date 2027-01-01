@@ -6,6 +6,12 @@
 //! all in `Assets<Image>`, with no minimum time. A missing or broken image
 //! stops on an error panel whose button (or Enter) returns to the Carrier.
 //!
+//! Stage 2 (TAKOAI-198, 3D battles only): the sky of the mission's star
+//! system, built on a background task (`starmap::MissionSky`) from the
+//! first frame, in parallel with the images; the bar's last quarter. A sky
+//! that fails to build never blocks the mission (the battle keeps its plain
+//! sky and the failure is logged).
+//!
 //! UI and assets only; the sim world is created on entering Battle. The demo
 //! flow is single-player and offline. Networked missions will need every
 //! peer to report its load done before Battle (there is no ready handshake
@@ -45,7 +51,12 @@ pub struct MissionLoad {
     /// The tip on screen.
     pub tip: &'static str,
     error_shown: bool,
+    /// Stage 2: the star system whose sky is being built (3D battles).
+    pub sky: Option<starmap::SystemId>,
 }
+
+/// Share of the bar for stage 2 (the sky), when there is one.
+const SKY_SHARE: f32 = 0.25;
 
 impl MissionLoad {
     fn new(ids: Vec<&'static str>, tip: &'static str) -> Self {
@@ -61,11 +72,21 @@ impl MissionLoad {
     }
 
     /// Share of the images decoded or given up on, 0..=1.
-    pub fn progress(&self) -> f32 {
+    pub fn image_progress(&self) -> f32 {
         if self.total == 0 {
             return 1.0;
         }
         (self.total - self.pending.len()) as f32 / self.total as f32
+    }
+
+    /// The whole bar, 0..=1: the images, then the sky (`sky_done`).
+    pub fn progress(&self, sky_done: bool) -> f32 {
+        match self.sky {
+            None => self.image_progress(),
+            Some(_) => {
+                (1.0 - SKY_SHARE) * self.image_progress() + if sky_done { SKY_SHARE } else { 0.0 }
+            }
+        }
     }
 
     /// Every image is decoded and still in `images`.
@@ -104,16 +125,27 @@ pub fn mission_name(mission: &MissionType) -> &'static str {
     mission.name()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn enter_loading(
     mut commands: Commands,
     mut load: ResMut<MissionLoad>,
     mut deck: ResMut<TipDeck>,
     save: Option<Res<crate::flow::SaveSlot>>,
+    mut sky: Option<ResMut<starmap::MissionSky>>,
+    battle3d: Option<Res<crate::flow::Battle3d>>,
+    settings: Option<Res<crate::settings::SettingsFile>>,
+    system_flag: Option<Res<crate::flow::SystemFlag>>,
 ) {
     let mission = save
         .and_then(|s| s.game.as_ref().map(|g| g.mission_kind))
         .unwrap_or_default();
     *load = MissionLoad::new(crate::render::battle_image_ids(), deck.next_tip());
+    let three_d = battle3d.is_some_and(|b| crate::flow::battle_3d_on(&b, settings.as_deref()));
+    if let (true, Some(sky)) = (three_d, sky.as_deref_mut()) {
+        let system = crate::mission::mission_system(system_flag.and_then(|f| f.0));
+        sky.request(system);
+        load.sky = Some(system);
+    }
     commands
         .spawn((
             ScreenEntity,
@@ -188,6 +220,7 @@ fn load_step(
     mut next: ResMut<NextState<GameScreen>>,
     mut fill: Query<&mut Node, With<ProgressFill>>,
     mut status: Query<(&mut Text, &mut TextColor), With<LoadStatus>>,
+    sky: Option<Res<starmap::MissionSky>>,
 ) {
     if let Some(id) = load.pending.pop() {
         match art.get(&mut images, id) {
@@ -206,11 +239,20 @@ fn load_step(
             .collect();
         load.failed.extend(gone);
     }
-    let progress = load.progress();
+    let sky_done = sky.as_deref().is_none_or(|s| s.settled());
+    let progress = load.progress(sky_done);
     for mut node in &mut fill {
         node.width = percent(progress * 100.0);
     }
-    if load.ready(&images) {
+    if let (Some(system), true, false) = (load.sky, load.pending.is_empty(), sky_done) {
+        for (mut t, _) in &mut status {
+            let line = format!("Charting the sky of {}...", starmap::designation(system));
+            if t.0 != line {
+                t.0 = line;
+            }
+        }
+    }
+    if load.ready(&images) && (load.sky.is_none() || sky_done) {
         next.set(transition(*state.get(), FlowEvent::AssetsLoaded, true));
         return;
     }
@@ -356,6 +398,41 @@ mod tests {
         app.update();
         assert_eq!(screen(&app), GameScreen::Carrier);
         assert_eq!(app.world().resource::<LoadedAtBattle>().0, None);
+    }
+
+    /// Whether the mission's sky was ready when Battle began.
+    #[derive(Resource, Default)]
+    struct SkyAtBattle(Option<Option<starmap::SystemId>>);
+
+    fn record_sky(mut seen: ResMut<SkyAtBattle>, sky: Res<starmap::MissionSky>) {
+        seen.0 = Some(sky.ready().map(|r| r.system));
+    }
+
+    /// 3D battles: stage 2 builds the system's sky off-thread, and Battle
+    /// starts only once it is ready (a small sky keeps this fast).
+    #[test]
+    fn a_3d_mission_waits_for_its_system_sky() {
+        let mut app = app(ContentImages::repo());
+        app.add_plugins(starmap::StarmapPlugin)
+            .insert_resource(crate::flow::Battle3d(true))
+            .init_resource::<SkyAtBattle>()
+            .add_systems(OnEnter(GameScreen::Battle), record_sky);
+        app.world_mut()
+            .resource_mut::<starmap::MissionSky>()
+            .face_res = 64;
+        launch(&mut app);
+        app.update();
+        assert_eq!(screen(&app), GameScreen::Loading);
+        let home = starmap::home();
+        assert_eq!(app.world().resource::<MissionLoad>().sky, Some(home));
+        let t = std::time::Instant::now();
+        while screen(&app) == GameScreen::Loading {
+            app.update();
+            assert!(t.elapsed().as_secs() < 20, "still loading");
+        }
+        assert_eq!(screen(&app), GameScreen::Battle);
+        assert_eq!(app.world().resource::<SkyAtBattle>().0, Some(Some(home)));
+        assert_eq!(app.world().resource::<LoadedAtBattle>().0, Some(true));
     }
 
     #[test]

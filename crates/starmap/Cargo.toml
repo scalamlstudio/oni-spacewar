@@ -1,0 +1,19 @@
+[package]
+name = "oni-starmap"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Star system views in Bevy (TAKOAI-198, design/STAR_SYSTEM_PLAN.md § 1.2):
+# the battle sky of a mission's system (cubemap upload, the system's star as
+# the sun), later the telescope, zoom-in views and star_viewer. The data and
+# rules stay in `oni-galaxy` (no Bevy). Presentation only: nothing here feeds
+# mission simulation.
+
+[lib]
+name = "starmap"
+
+[dependencies]
+bevy.workspace = true
+galaxy.workspace = true
+half = "=2.7.1"

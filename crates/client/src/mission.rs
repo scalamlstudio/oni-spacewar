@@ -59,10 +59,21 @@ pub struct MissionConfig {
     /// `--tier N`, else Settings › Battle › 3D density tier, set at launch.
     #[serde(default = "default_tier")]
     pub density_tier: u8,
+    /// The star system the mission flies in (design/STAR_SYSTEM_PLAN.md
+    /// § 5.1, TAKOAI-198): its sky and sun. View only, never a sim input.
+    /// The home system until travel exists (G8), or `--system`.
+    #[serde(default = "starmap::home")]
+    pub system: starmap::SystemId,
 }
 
 fn default_tier() -> u8 {
     sim::space::DEFAULT_TIER
+}
+
+/// The next mission's star system: `--system`, else the home system (the
+/// save's star chart picks it from G4 on).
+pub fn mission_system(flag: Option<starmap::SystemId>) -> starmap::SystemId {
+    flag.unwrap_or_else(starmap::home)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +211,7 @@ pub fn config_from_save(save: &SaveGame, kill_target: Option<u32>) -> MissionCon
         seed,
         kill_target,
         density_tier: sim::space::DEFAULT_TIER,
+        system: starmap::home(),
     }
 }
 
@@ -383,6 +395,7 @@ mod tests {
             }],
             seed: 1,
             density_tier: sim::space::DEFAULT_TIER,
+            system: starmap::home(),
             kill_target: sim::tuning::KILL_TARGET_MAX,
         }
     }

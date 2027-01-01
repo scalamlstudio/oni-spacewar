@@ -206,6 +206,8 @@ pub struct Distant {
     pub ang_radius: f64,
     /// Total apparent V magnitude (no extinction).
     pub app_mag: f64,
+    /// The galaxy's seed (stylised far-galaxy points, `sky::GalaxyLod`).
+    pub seed: u64,
 }
 
 #[inline]
@@ -694,6 +696,7 @@ impl Universe {
                 to_local,
                 ang_radius: b.radius / d,
                 app_mag: -2.5 * libm::log10((light * 100.0 / (d * d)).max(1e-30)),
+                seed: b.seed,
             });
         }
         out

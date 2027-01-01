@@ -128,6 +128,7 @@ common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-des
         [--kill-target N] [--mission elimination|guardian-hunt]
         [--battle 2d|3d] [--tier N]      3D: density tier 1-5
         [--mech default|slab[,...]]      3D: each ship's mech (by handle; view only)
+        [--system G00-019]               3D: the star system (sky and sun; default: home)
         [--enemies N]                    3D: fixed trash count instead (1-500)";
 
 #[derive(Clone, Debug)]
@@ -191,6 +192,9 @@ struct Args {
     /// the same list, like `--players` and `--seed`). In the demo flow it
     /// overrides Settings › Battle › Mech (first entry). View only.
     mech: Option<models::ShipMechs>,
+    /// `--system G00-019` (TAKOAI-198): the star system the 3D battle is in
+    /// (its sky and sun; view only). Default: the home system.
+    system: Option<starmap::SystemId>,
     /// `--no-goal` (3D SyncTest / p2p): no priority targets, so the
     /// mission only ends when every ship is down (soaks and tier SyncTests
     /// that must not end early).
@@ -210,6 +214,11 @@ impl Args {
         self.kill_target
             .or(self.autoplay.then_some(sim::tuning::AUTOPLAY_KILL_TARGET))
     }
+}
+
+/// Notable systems per galaxy (for the `--system` error message).
+fn galaxy_notables() -> usize {
+    starmap::atlas().systems(starmap::home().galaxy).len()
 }
 
 fn usage_exit(msg: &str) -> ! {
@@ -258,6 +267,7 @@ fn parse_args() -> Args {
         enemies: None,
         tier: None,
         mech: None,
+        system: None,
         no_goal: false,
         fleet: false,
         passive_last: false,
@@ -308,6 +318,16 @@ fn parse_args() -> Args {
                 let v: String = val(&flag, it);
                 a.mech = Some(models::ShipMechs::parse(&v).unwrap_or_else(|| {
                     usage_exit(&format!("--mech: `{v}` (default|slab[,...])\n"))
+                }));
+            }
+            "--system" => {
+                let v: String = val(&flag, it);
+                a.system = Some(starmap::by_designation(&v).unwrap_or_else(|| {
+                    usage_exit(&format!(
+                        "--system: `{v}` is not a star system (G00-000 .. G{:02}-{:03})\n",
+                        starmap::atlas().galaxy_count() - 1,
+                        galaxy_notables() - 1,
+                    ))
                 }));
             }
             "--no-goal" => a.no_goal = true,
@@ -552,6 +572,7 @@ fn main() {
             .insert_resource(flow::Battle3d(args.battle3d))
             .insert_resource(flow::DensityTier(args.tier))
             .insert_resource(flow::MechFlag(args.mech.as_ref().map(|m| m.get(0))))
+            .insert_resource(flow::SystemFlag(args.system))
             .insert_resource(KeyboardPlayer(!args.autoplay));
         if args.autoplay {
             if let Some(dir) = &args.shots {
@@ -606,6 +627,14 @@ fn main() {
             })
             .add_plugins(SpaceRollbackPlugin)
             .add_systems(ReadInputs, space::read_space_inputs);
+        // The sky of the battle's system, built off-thread from the first
+        // frame (no loading screen here); the view attaches it when ready.
+        if app.world().contains_resource::<starmap::MissionSky>() {
+            let system = mission::mission_system(args.system);
+            app.add_systems(Startup, move |mut sky: ResMut<starmap::MissionSky>| {
+                sky.request(system)
+            });
+        }
     } else {
         app.insert_resource(SimWorld({
             let s = SimState::with_loadouts(args.seed, &test_loadouts(args.players))

@@ -6,6 +6,7 @@
 
 mod atlas;
 mod distribution;
+mod lod;
 mod system;
 mod universe;
 
