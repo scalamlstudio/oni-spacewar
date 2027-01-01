@@ -121,29 +121,56 @@ impl Galaxy {
             }
         }
         // clusters and associations as dots (the clumping the smooth model lacks)
+        // (gathered on all cores, one x column of sectors per task; the
+        // drawing below only takes per-pixel maxima, so order doesn't matter)
         let cs = self.model.p.cluster_sector_pc;
         let n = libm::ceil(half_extent / cs) as i32;
-        for sx in -n..n {
-            for sy in -n..n {
-                for sz in -2..2 {
-                    for c in self.clusters_in_sector([sx, sy, sz]) {
-                        let x = ((c.center[0] + half_extent) / px) as i64;
-                        let y = ((half_extent - c.center[1]) / px) as i64;
-                        if x < 0 || y < 0 || x as usize >= size || y as usize >= size {
-                            continue;
+        let next = std::sync::atomic::AtomicI32::new(-n);
+        let threads = std::thread::available_parallelism()
+            .map(|t| t.get())
+            .unwrap_or(4)
+            .min((2 * n).max(1) as usize);
+        let mut columns: Vec<(i32, Vec<crate::Cluster>)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..threads)
+                .map(|_| {
+                    sc.spawn(|| {
+                        let mut got = Vec::new();
+                        loop {
+                            let sx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if sx >= n {
+                                break;
+                            }
+                            let mut col = Vec::new();
+                            for sy in -n..n {
+                                for sz in -2..2 {
+                                    col.extend(self.clusters_in_sector([sx, sy, sz]));
+                                }
+                            }
+                            got.push((sx, col));
                         }
-                        let o = (y as usize * size + x as usize) * 3;
-                        let col: [u8; 3] = if c.association {
-                            [140, 190, 255]
-                        } else {
-                            [200, 200, 200]
-                        };
-                        for ch in 0..3 {
-                            out[o + ch] =
-                                out[o + ch].max(col[ch] / if c.age_myr > 300.0 { 3 } else { 1 });
-                        }
-                    }
-                }
+                        got
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .flat_map(|h| h.join().expect("cluster task"))
+                .collect()
+        });
+        columns.sort_by_key(|c| c.0);
+        for c in columns.into_iter().flat_map(|c| c.1) {
+            let x = ((c.center[0] + half_extent) / px) as i64;
+            let y = ((half_extent - c.center[1]) / px) as i64;
+            if x < 0 || y < 0 || x as usize >= size || y as usize >= size {
+                continue;
+            }
+            let o = (y as usize * size + x as usize) * 3;
+            let col: [u8; 3] = if c.association {
+                [140, 190, 255]
+            } else {
+                [200, 200, 200]
+            };
+            for ch in 0..3 {
+                out[o + ch] = out[o + ch].max(col[ch] / if c.age_myr > 300.0 { 3 } else { 1 });
             }
         }
         let dot_r = (size as f64 / 300.0).max(2.0);
