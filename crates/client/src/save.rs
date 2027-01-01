@@ -19,9 +19,13 @@ use crate::workshop::Cost;
 /// replaced by the starting one. v6 (TAKOAI-122): adds the ship-module
 /// inventory (`module_items`, `next_module_id`) and each ship's fitted
 /// modules (`Equipment::modules`); an older save keeps flying stock and
-/// receives the starter set. Older saves load through [`migrate`]; every
-/// added field defaults.
-pub const SAVE_VERSION: u32 = 6;
+/// receives the starter set. v7 (TAKOAI-200): adds the player's
+/// `star_chart` (design/STAR_SYSTEM_PLAN.md § 2.4); an older save gets a new
+/// chart at the home system (with its generated starter links). Older saves
+/// load through [`migrate`]; every added field defaults.
+pub const SAVE_VERSION: u32 = 7;
+/// The first version with a star chart.
+const FIRST_CHART_VERSION: u32 = 7;
 /// The first version with ship modules.
 const FIRST_MODULES_VERSION: u32 = 6;
 /// The last version whose `carrier` field is a Revision 1 layout.
@@ -69,6 +73,10 @@ pub struct SaveGame {
     /// The next module item ID to hand out (IDs start at 1).
     #[serde(default)]
     pub next_module_id: u32,
+    /// Where the carrier is and what the player has observed, visited and
+    /// linked (TAKOAI-200). `current` picks the mission's star system.
+    #[serde(default = "starmap::home_chart")]
+    pub star_chart: starmap::StarChart,
 }
 
 /// What one battleship carries, changed at its Berth's loadout screen and
@@ -140,6 +148,7 @@ impl Default for SaveGame {
             carrier: Carrier::starting(),
             module_items: Vec::new(),
             next_module_id: 1,
+            star_chart: starmap::home_chart(),
         };
         crate::modules::grant_starter_set(&mut save);
         save
@@ -371,6 +380,16 @@ pub fn migrate(
         crate::modules::grant_starter_set(&mut save);
     }
     crate::modules::normalize(&mut save);
+    // Saves from before the star chart start at home; a chart this build
+    // can't use (another universe or generator, unknown ids) does too.
+    if save.version < FIRST_CHART_VERSION {
+        save.star_chart = starmap::home_chart();
+    }
+    save.star_chart.normalize();
+    if let Err(e) = save.star_chart.validate(starmap::atlas()) {
+        eprintln!("warning: saved star chart is unusable ({e:?}); reset to the home system");
+        save.star_chart = starmap::home_chart();
+    }
     save.version = SAVE_VERSION;
     save.carrier.normalize();
     if let Err(e) = save.carrier.validate() {
@@ -483,6 +502,20 @@ fn add_refund(save: &mut SaveGame, refund: Cost) {
         .entry(crate::mission::VOID_CRYSTAL_ID.to_string())
         .or_default();
     *vc = vc.saturating_add(refund.void_crystal);
+}
+
+/// `--chart-current G04-000` (dev): moves the saved chart's carrier to
+/// `system` (as arriving there would) and stores the save; with no save
+/// yet, a new game is stored there. Returns the stored save.
+pub fn set_chart_current(path: &Path, system: starmap::SystemId) -> Result<SaveGame, SaveError> {
+    let mut save = match load(path) {
+        Ok(s) => s,
+        Err(SaveError::Io(e)) if e.kind() == io::ErrorKind::NotFound => SaveGame::default(),
+        Err(e) => return Err(e),
+    };
+    save.star_chart.arrive(system);
+    store(path, &save)?;
+    Ok(save)
 }
 
 pub fn store(path: &Path, save: &SaveGame) -> Result<(), SaveError> {
@@ -641,7 +674,10 @@ mod tests {
         // Written back in the current version with the new layout.
         store(&path, &save).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains(r#""version": 6"#), "{text}");
+        assert!(
+            text.contains(&format!(r#""version": {SAVE_VERSION}"#)),
+            "{text}"
+        );
         assert!(text.contains(r#""id": "command_console""#), "{text}");
         assert_eq!(load(&path).unwrap(), save);
         let _ = fs::remove_file(path);
@@ -918,6 +954,142 @@ mod tests {
                 expected: SAVE_VERSION
             }) if found == SAVE_VERSION + 1
         ));
+        let _ = fs::remove_file(path);
+    }
+
+    /// A system of galaxy `g` by rank (the chart tests' targets).
+    fn system(g: u16, rank: usize) -> starmap::SystemId {
+        let id = galaxy_id(g);
+        starmap::SystemId {
+            galaxy: id,
+            star: starmap::atlas().systems(id)[rank].id,
+        }
+    }
+
+    fn galaxy_id(g: u16) -> starmap::GalaxyId {
+        starmap::GalaxyId(g)
+    }
+
+    /// TAKOAI-200: a v6 save keeps everything and gets a new chart at home
+    /// (the starter links are generated, so it has them too).
+    #[test]
+    fn v6_save_gets_a_chart_at_home() {
+        let mut v6 = serde_json::to_value(SaveGame {
+            credits: 321,
+            mission_count: 4,
+            ..SaveGame::default()
+        })
+        .unwrap();
+        let obj = v6.as_object_mut().unwrap();
+        obj.insert("version".into(), 6.into());
+        obj.remove("star_chart");
+        let save = from_json(&serde_json::to_vec(&v6).unwrap()).unwrap();
+        assert_eq!(save.version, SAVE_VERSION);
+        assert_eq!((save.credits, save.mission_count), (321, 4));
+        assert_eq!(save.star_chart, starmap::home_chart());
+        assert_eq!(save.star_chart.current, starmap::home());
+        assert_eq!(
+            save.star_chart.all_links(starmap::atlas()).len(),
+            starmap::STARTER_LINKS
+        );
+        // A v6 save that somehow carried a chart field still starts at home.
+        v6["star_chart"] = serde_json::to_value(chart_away()).unwrap();
+        let save = from_json(&serde_json::to_vec(&v6).unwrap()).unwrap();
+        assert_eq!(save.star_chart, starmap::home_chart());
+    }
+
+    /// A chart away from home with some of everything in it.
+    fn chart_away() -> starmap::StarChart {
+        let mut c = starmap::home_chart();
+        c.observe(system(0, 12), 2);
+        c.observe(system(3, 1), 1);
+        c.observe_galaxy(galaxy_id(3), 2);
+        c.add_link(starmap::home(), system(0, 12));
+        c.arrive(system(0, 12));
+        c
+    }
+
+    #[test]
+    fn star_chart_round_trips_and_is_byte_stable() {
+        let path = temp_file("chart");
+        let save = SaveGame {
+            star_chart: chart_away(),
+            ..SaveGame::default()
+        };
+        store(&path, &save).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let back = load(&path).unwrap();
+        assert_eq!(back, save);
+        store(&path, &back).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            bytes,
+            "load + store changes bytes"
+        );
+        // The same chart built in another order writes the same bytes.
+        let mut other = starmap::home_chart();
+        other.arrive(system(0, 12));
+        other.add_link(system(0, 12), starmap::home());
+        other.observe_galaxy(galaxy_id(3), 2);
+        other.observe(system(3, 1), 1);
+        other.observe(system(0, 12), 1);
+        let other = SaveGame {
+            star_chart: other,
+            ..SaveGame::default()
+        };
+        assert_eq!(serde_json::to_vec_pretty(&other).unwrap(), bytes);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_unusable_chart_resets_to_home() {
+        let mut save = SaveGame {
+            star_chart: chart_away(),
+            ..SaveGame::default()
+        };
+        save.star_chart.universe_seed = 99;
+        let save = from_json(&serde_json::to_vec(&save).unwrap()).unwrap();
+        assert_eq!(save.star_chart, starmap::home_chart());
+    }
+
+    /// The chart's current system is the mission's; `--system` overrides it
+    /// for one run.
+    #[test]
+    fn chart_current_drives_the_mission_system() {
+        let save = SaveGame {
+            star_chart: chart_away(),
+            ..SaveGame::default()
+        };
+        let config = crate::mission::config_from_save(&save, None);
+        assert_eq!(config.system, system(0, 12));
+        assert_eq!(
+            crate::mission::mission_system(None, Some(&save)),
+            system(0, 12)
+        );
+        assert_eq!(
+            crate::mission::mission_system(Some(system(4, 0)), Some(&save)),
+            system(4, 0)
+        );
+        assert_eq!(crate::mission::mission_system(None, None), starmap::home());
+        let config = crate::mission::config_from_save(&SaveGame::default(), None);
+        assert_eq!(config.system, starmap::home());
+    }
+
+    /// `--chart-current`: moves the saved chart (a new game when there is
+    /// no save yet) and keeps everything else.
+    #[test]
+    fn chart_current_flag_changes_the_saved_chart() {
+        let path = temp_file("chart-current");
+        let saved = set_chart_current(&path, system(4, 0)).unwrap();
+        assert_eq!(saved.star_chart.current, system(4, 0));
+        assert!(saved.star_chart.is_visited(starmap::home()));
+        let mut game = load(&path).unwrap();
+        assert_eq!(game, saved);
+        game.credits = 5;
+        store(&path, &game).unwrap();
+        let saved = set_chart_current(&path, system(0, 3)).unwrap();
+        assert_eq!(saved.credits, 5);
+        assert_eq!(load(&path).unwrap().star_chart.current, system(0, 3));
         let _ = fs::remove_file(path);
     }
 }

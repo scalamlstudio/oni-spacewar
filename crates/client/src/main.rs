@@ -128,7 +128,10 @@ common: [--players 2] [--seed 42] [--no-vsync] [--frame-latency N] [--inject-des
         [--kill-target N] [--mission elimination|guardian-hunt]
         [--battle 2d|3d] [--tier N]      3D: density tier 1-5
         [--mech default|slab[,...]]      3D: each ship's mech (by handle; view only)
-        [--system G00-019]               3D: the star system (sky and sun; default: home)
+        [--system G00-019]               3D: the star system (sky and sun; default: the
+                                         save's current system, else home; not saved)
+        [--chart-current G04-000]        dev: move the saved star chart's current system
+                                         there (stores the save; a new one if none)
         [--enemies N]                    3D: fixed trash count instead (1-500)";
 
 #[derive(Clone, Debug)]
@@ -195,6 +198,10 @@ struct Args {
     /// `--system G00-019` (TAKOAI-198): the star system the 3D battle is in
     /// (its sky and sun; view only). Default: the home system.
     system: Option<starmap::SystemId>,
+    /// `--chart-current G04-000` (TAKOAI-200, dev): moves the saved star
+    /// chart's current system there before the run (the next missions fly
+    /// there) and stores the save.
+    chart_current: Option<starmap::SystemId>,
     /// `--no-goal` (3D SyncTest / p2p): no priority targets, so the
     /// mission only ends when every ship is down (soaks and tier SyncTests
     /// that must not end early).
@@ -219,6 +226,17 @@ impl Args {
 /// Notable systems per galaxy (for the `--system` error message).
 fn galaxy_notables() -> usize {
     starmap::atlas().systems(starmap::home().galaxy).len()
+}
+
+/// A star system by designation, or the usage error for `flag`.
+fn system_arg(flag: &str, v: String) -> starmap::SystemId {
+    starmap::by_designation(&v).unwrap_or_else(|| {
+        usage_exit(&format!(
+            "{flag}: `{v}` is not a star system (G00-000 .. G{:02}-{:03})\n",
+            starmap::atlas().galaxy_count() - 1,
+            galaxy_notables() - 1,
+        ))
+    })
 }
 
 fn usage_exit(msg: &str) -> ! {
@@ -268,6 +286,7 @@ fn parse_args() -> Args {
         tier: None,
         mech: None,
         system: None,
+        chart_current: None,
         no_goal: false,
         fleet: false,
         passive_last: false,
@@ -320,16 +339,8 @@ fn parse_args() -> Args {
                     usage_exit(&format!("--mech: `{v}` (default|slab[,...])\n"))
                 }));
             }
-            "--system" => {
-                let v: String = val(&flag, it);
-                a.system = Some(starmap::by_designation(&v).unwrap_or_else(|| {
-                    usage_exit(&format!(
-                        "--system: `{v}` is not a star system (G00-000 .. G{:02}-{:03})\n",
-                        starmap::atlas().galaxy_count() - 1,
-                        galaxy_notables() - 1,
-                    ))
-                }));
-            }
+            "--system" => a.system = Some(system_arg(&flag, val(&flag, it))),
+            "--chart-current" => a.chart_current = Some(system_arg(&flag, val(&flag, it))),
             "--no-goal" => a.no_goal = true,
             "--fleet" => a.fleet = true,
             "--battle" => {
@@ -415,6 +426,21 @@ struct AppArgs(Args);
 
 fn main() {
     let args = parse_args();
+    if let Some(system) = args.chart_current {
+        // Before the flow loads the save, so this run already flies there.
+        let path = save::save_path();
+        match save::set_chart_current(&path, system) {
+            Ok(_) => eprintln!(
+                "star chart: current system is now {} ({})",
+                starmap::designation(system),
+                path.display()
+            ),
+            Err(e) => {
+                eprintln!("--chart-current: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let mut app = App::new();
     // Before `AssetPlugin`: the battle models load from `models://`
     // (`crates/models/assets`, TAKOAI-191).
@@ -630,7 +656,7 @@ fn main() {
         // The sky of the battle's system, built off-thread from the first
         // frame (no loading screen here); the view attaches it when ready.
         if app.world().contains_resource::<starmap::MissionSky>() {
-            let system = mission::mission_system(args.system);
+            let system = mission::mission_system(args.system, None);
             app.add_systems(Startup, move |mut sky: ResMut<starmap::MissionSky>| {
                 sky.request(system)
             });

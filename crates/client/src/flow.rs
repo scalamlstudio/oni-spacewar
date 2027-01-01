@@ -151,7 +151,7 @@ pub struct DensityTier(pub Option<u8>);
 pub struct MechFlag(pub Option<crate::models::Mech>);
 
 /// `--system G00-019`: every mission flies in this star system instead of
-/// the home system (TAKOAI-198; until travel exists, G8).
+/// the save's star chart's current system (TAKOAI-198; view only, not saved).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SystemFlag(pub Option<starmap::SystemId>);
 
@@ -758,7 +758,7 @@ fn enter_battle(
     for l in &mut config.ship_loadouts {
         l.mech = mech;
     }
-    config.system = mission::mission_system(flags.system.as_ref().and_then(|f| f.0));
+    config.system = mission::mission_system(flags.system.as_ref().and_then(|f| f.0), Some(&game));
     let three_d = battle_3d_on(&flags.battle3d, settings.as_deref());
     if three_d {
         // Normally already built on the loading screen (a no-op then).
