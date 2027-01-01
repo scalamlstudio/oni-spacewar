@@ -44,7 +44,7 @@ crates/
       tests.rs            determinism / replay, targeting, splash, burst, contact, recycle, flight + boundary tests
     src/bin/space_bench.rs  headless 3D sim benchmark at tiers 1 / 3 / 5 and a fixed 500 × 1 / 4 players (p50/p99/max step, save + hash cost); `--gate` fails over 1 ms p99
   proto_flight/       THROWAWAY binary (TAKOAI-146), not part of the game; see § Prototypes
-    src/sky.rs          galaxy skybox: builds the cubemap at the player's position in a galaxy; G = position, J = galaxy, B = background stars
+    src/sky.rs          galaxy skybox: builds the cubemap at the player's position in a galaxy (uploaded via `oni-starmap`); G = position, J = galaxy, B = background stars
     src/fissure.rs      3D void fissure (TAKOAI-154/160): ribbon sheets under one scaled tear node, expanding rings, mood params, haze/debris, orbit camera
     shaders/            fissure.wgsl (ragged rim, seam, portal cubemap), fissure_lens.wgsl (screen-space bending)
     fissure.params      example params file for Art (`--fissure-params`, T reloads)
@@ -57,13 +57,19 @@ crates/
     src/system.rs       System records (TAKOAI-197): physics, planets, belts, stations, traits, names; per-group RNG streams; validate()
     src/model.rs        star kinds (spectral mix, magnitudes, temperatures), GalaxyParams (tuning), density model, dust, clumps
     src/catalog.rs      per-sector star generation, StarId / Star / Lore, clusters, box and sky queries
-    src/sky.rs          skybox build: notable systems with halos, background stars, diffuse glow, other galaxies, mood → cubemap; panorama export
+    src/sky.rs          skybox build: notable systems with halos, background stars, diffuse glow, other galaxies by LOD (point / glow + stylised points / full with the neighbour's systems, TAKOAI-198), mood → cubemap; panorama export
     src/map.rs          top-down galaxy map (with notable systems) and universe map renders
     src/rng.rs          splitmix64 hash + RNG, Poisson
     src/bin/galaxy_tool.rs  universe map / galaxy map / sky panorama / systems CSV / build-time bench
     tests/galaxy_tests/     one test binary: distribution, universe, atlas (golden ids), system (golden records, validity, rules)
     tests/distribution.rs   same seed, seamless sectors, spectral mix, radial + vertical profiles, band
     tests/universe.rs       determinism, type mix, clustering (Clark–Evans, ξ), N notable systems following the density, sky scene
+    tests/galaxy_tests/lod.rs  far-galaxy LOD rule, stylised points, near-galaxy systems, a 64² sky from a system (TAKOAI-198)
+  starmap/            package `oni-starmap`, lib `starmap` — star system views in Bevy (TAKOAI-198, plan G3); presentation only; see § Battle sky
+    src/lib.rs          atlas() / home() / by_designation, build_sky (cube + f16 pack + sun, any thread), MissionSky (request → AsyncComputeTaskPool task → ready), StarmapPlugin (attaches Skybox + sun to the SkyCamera, turns the SunLight)
+    src/sky.rs          cubemap upload (moved from proto_flight): TO_GALAXY, SKY_BRIGHTNESS, sky_params, pack_faces / cube_image, galactic ↔ world directions
+    src/sun.rs          the system's star as the sun: Sun (direction per SystemId, colour, stylised disc size), disc + glow billboard that follow the camera, SkyCamera / SunLight markers
+    tests/starmap.rs    64² build, sun rules over the home galaxy, request → attach in a headless app; full-size timing (#[ignore])
   content/            package `oni-content`, lib `content` — content manifests, stable IDs, patch diffing
     src/lib.rs          manifest types, hash validation, stable-ID resolution, manifest diff
     tests/asset_crop.rs crop check: no opaque pixel of a cut-out under assets/source/core/ touches its canvas edge
@@ -92,7 +98,7 @@ crates/
     src/main.rs         CLI (synctest / p2p modes), app + GGRS session setup, ICE (STUN/TURN) config
     src/art.rs          ContentImages: shipped images and fonts by stable content ID (manifest -> processed file), cached; linear sampler + CPU mip chain
     src/flow.rs         first-playable scene state machine, Title / Result UI, --autoplay QA driver: Title → Carrier → Loading → Battle → Result
-    src/loading.rs      mission transition screen (GameScreen::Loading): mission name, progress bar, a tip; loads the battle's images, then Battle; error + Back to Carrier
+    src/loading.rs      mission transition screen (GameScreen::Loading): mission name, progress bar, a tip; loads the battle's images and (3D, stage 2) builds the system's sky off-thread, then Battle; error + Back to Carrier
     src/tips.rs         TIPS (transition-screen tip list) + TipDeck (random pick, no back-to-back repeat)
     src/layout.rs       carrier interior Revision 3 rules, no Bevy, no clock: rooms (Small / Large shells) → derived tiles, walls, doorways + clearance; item catalogue; construction sites (`tick(ms)`); can_place_room / can_remove_room / can_place / can_move / can_remove with the spec's reasons; reachability, crew posts, walkable rects, validation, refunds; click-to-move pathing (A*)
     src/carrier.rs      Carrier scene (Revision 3): draws the rooms' tiles and the items by layer, construction sites with progress bars, click-to-move / hold-to-drag + 8-direction WASD walking, crew at their posts, stations as hotspots, berths with their ships (Berth → that ship's loadout; Command Console → mission screen → briefing → launch), camera / zoom, Workshop upgrades panel, Build mode (B: Rooms / Stations / Furniture / Decor, Move, Remove; builder UI kit), clickable panels
@@ -123,7 +129,8 @@ tooling is a sibling crate used only by the client and tools. `client →
 models` for the 3D models; `content → models` without its `bevy` feature
 (catalogue only), so the content crate stays Bevy-free. `sim` depends only
 on `serde`, so it cannot reach assets, the engine, the clock, the renderer or
-the network.
+the network. `client → starmap → galaxy` for the battle sky (view only;
+`sim` uses neither).
 
 ## Modular content packs
 
@@ -1904,6 +1911,65 @@ tuning constants are at the top of `system.rs`. **Stability:**
 hash of all 800 records. A rule change bumps it; it needs no save migration
 (saves store ids, `GENERATOR_VERSION` covers those). Authored names (by
 designation) and the per-system mission mapping come later (plan § 2.2, G9).
+
+### Battle sky from the mission's system (TAKOAI-198, star system plan G3)
+
+Every 3D mission flies in a star system (`design/STAR_SYSTEM_PLAN.md` § 5.1,
+D11) and shows that system's sky. `MissionConfig.system: SystemId` is the
+home system (`starmap::home()`, `G00-019`) until travel exists (G8), or
+`--system G04-000` (demo flow and SyncTest / p2p). It is view only: no sim
+input, not in the rollback state; every peer builds its own sky.
+
+* **Build.** `starmap::MissionSky::request(system)` spawns `build_sky` on
+  Bevy's `AsyncComputeTaskPool`: `Atlas::sky` (the cube, 1024² faces), the
+  f16 pack and the sun, all off the main thread; `poll_sky` adds the finished
+  `Image` to `Assets` and logs the timings. A request for the system that is
+  already built or building is a no-op. The demo flow requests it on entering
+  Loading (stage 2, in parallel with the images; the bar's last quarter,
+  "Charting the sky of G00-019..."), and Battle waits for it; a failed build
+  never blocks the mission (logged; the plain `ClearColor` stays). SyncTest /
+  p2p `--battle 3d` request it at start-up (no loading screen) and the sky
+  appears when ready (~0.2 s). One `Atlas` per run (`starmap::atlas()`).
+  Measured on the M-series laptop, release, 1024²: 90–190 ms per sky
+  (TAKOAI-198 report); the opt-in `full_size_build_timing` test checks < 1 s.
+* **Attach.** `StarmapPlugin` (added by `SpaceViewPlugin`) inserts the
+  `Skybox` on the camera marked `SkyCamera` (the battle's `MainCam`), spawns
+  the sun and sets the `SunLight` (the battle's `DirectionalLight`) to the
+  star's direction and colour. The sun entities follow the camera (no
+  parallax, like the skybox) and despawn when the camera goes.
+* **Sun.** The observer is `BATTLE_STAR_OFFSET_AU` (3 AU) from the star, so
+  the cube is built at the star's position and the star itself is left out
+  (`min_star_distance`). Its direction is a pure function of the `SystemId`
+  (seeded azimuth, elevation in `SUN_ELEVATION_DEG`, so ships are always lit
+  from above); colour = the star's placeholder colour, brightest channel 1.
+  Drawn as an unlit emissive disc plus an additive glow billboard with a
+  procedural radial texture (placeholder until Art tunes it). The light keeps
+  the battle's 4 000 lx in every system.
+* **Far-galaxy LOD** (plan § 5.2, `galaxy::galaxy_lod`, in `oni-galaxy`):
+  from a galaxy's apparent radius in cubemap pixels and its distance. Within
+  `LOD_FULL_PC` → **full**: glow + its real notable systems
+  (`Atlas::neighbours`, moved into the host frame, drawn like the host's);
+  else below `LOD_POINT_PX` → **point**; else **glow** + `lod_stars(r_px)`
+  stylised bright points, sampled ∝ the face-on brightness with the galaxy's
+  seed (`lod_points`; not real stars, not pickable, D10). In today's
+  universe G12 (dE, 32 kpc from G08) and G13 (40 kpc from G04) see a full
+  neighbour.
+* **Maths.** The LOD and the cube are `libm` like the rest of `oni-galaxy`.
+  The sun direction and size use `f32`/`f64` std trig: presentation only,
+  outside rollback, allowed by the determinism rules.
+
+| constant | default | where | meaning |
+|---|---|---|---|
+| `LOD_POINT_PX` | 1.5 px | galaxy `sky.rs` | below: a galaxy is one point |
+| `LOD_STARS_MIN_PX` / `LOD_STARS_FULL_PX` / `LOD_MAX_STARS` | 4 / 64 px / 20 | galaxy `sky.rs` | stylised points on a far galaxy, 0 → 20 with apparent size |
+| `LOD_STAR_SHARE` | 0.02 | galaxy `sky.rs` | light of each stylised point, share of the galaxy's |
+| `LOD_FULL_PC` | 50 kpc | galaxy `sky.rs` | closer galaxies draw their notable systems |
+| `BATTLE_STAR_OFFSET_AU` | 3 AU | starmap `sun.rs` | observer offset from the system's star |
+| `SKY_FACE_RES` | 1024 | starmap `lib.rs` | battle cube face size |
+| `SUN_ELEVATION_DEG` | 15–45° | starmap `sun.rs` | the sun's elevation over the battle plane |
+| `SUN_ANG_RADIUS_DEG` / `_CLAMP` | 1.2° / ×0.7–3 | starmap `sun.rs` | disc size for a Sun-sized star, × R^¼ |
+| `SUN_DISC_EMISSIVE` / `SUN_GLOW_EMISSIVE` / `SUN_GLOW_SCALE` | 25 / 3 / 14 | starmap `sun.rs` | disc and glow brightness, glow size in disc radii |
+| `SUN_DISTANCE` / `SUN_ILLUMINANCE` | 5 000 m / 4 000 lx | starmap `sun.rs` | sun placement from the camera, the light |
 
 ### Zoom-in images (TAKOAI-199, star system plan G5)
 

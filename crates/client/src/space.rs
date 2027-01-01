@@ -409,6 +409,7 @@ impl Plugin for SpaceViewPlugin {
             .init_resource::<ContentImages>()
             .insert_resource(self.view)
             .add_plugins((
+                starmap::StarmapPlugin,
                 crate::space_hud::SpaceHudPlugin,
                 crate::space_roles::SpaceRolesPlugin,
                 crate::audio::SpaceAudioPlugin,
@@ -807,6 +808,9 @@ fn build_scene(
             ..default()
         }),
         Transform::from_xyz(0.0, 7.0, 28.0),
+        // The mission system's sky and sun (`starmap`, TAKOAI-198) attach
+        // to this camera when the sky is built; until then: `ClearColor`.
+        starmap::SkyCamera,
     ));
     if let Some(target) = &offscreen {
         let id = cam.id();
@@ -824,6 +828,8 @@ fn build_scene(
             ..default()
         },
         Transform::from_xyz(1.0, 2.0, 1.5).looking_at(Vec3::ZERO, Vec3::Y),
+        // turned to the system's star, in its colour, once the sky is ready
+        starmap::SunLight,
     ));
     // Resolve every model ID now (shipped model or placeholder), so the
     // first spawn of each doesn't stall.

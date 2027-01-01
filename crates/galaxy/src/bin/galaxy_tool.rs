@@ -70,6 +70,7 @@ fn build(
         distant: &distant,
         face_on: u.face_on(),
         mood: u.record_of(gid).mood.mood(),
+        neighbours: &[],
     };
     g.build_sky_scene(obs, p, &scene)
 }

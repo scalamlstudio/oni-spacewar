@@ -5,10 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 # THROWAWAY prototype (TAKOAI-146): 3D space-flight battle with high enemy
-# density. Not part of the game; it shares no code with sim/client/netcode.
+# density. Not part of the game; it shares no code with sim/client/netcode
+# (only the galaxy crates: `oni-galaxy` and the cubemap upload in `oni-starmap`).
 
 [dependencies]
 bevy.workspace = true
 galaxy.workspace = true
+starmap.workspace = true
 half = "=2.7.1"
 image = { version = "0.25", default-features = false, features = ["png", "gif"] }

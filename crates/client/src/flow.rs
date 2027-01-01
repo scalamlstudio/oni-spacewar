@@ -150,6 +150,11 @@ pub struct DensityTier(pub Option<u8>);
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MechFlag(pub Option<crate::models::Mech>);
 
+/// `--system G00-019`: every mission flies in this star system instead of
+/// the home system (TAKOAI-198; until travel exists, G8).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemFlag(pub Option<starmap::SystemId>);
+
 /// The mech the local player launches with: the flag, else the setting.
 pub fn ship_mech(
     flag: Option<&MechFlag>,
@@ -722,15 +727,21 @@ fn apply_mission_request(
     ));
 }
 
+/// The launch flags `enter_battle` reads (and the mission sky it asks for).
+#[derive(bevy::ecs::system::SystemParam)]
+struct LaunchFlags<'w> {
+    battle3d: Res<'w, Battle3d>,
+    tier: Option<Res<'w, DensityTier>>,
+    mech: Option<Res<'w, MechFlag>>,
+    system: Option<Res<'w, SystemFlag>>,
+    sky: Option<ResMut<'w, starmap::MissionSky>>,
+}
+
 fn enter_battle(
     mut commands: Commands,
     save: Res<SaveSlot>,
     kill_target: Res<KillTarget>,
-    (battle3d, tier, mech_flag): (
-        Res<Battle3d>,
-        Option<Res<DensityTier>>,
-        Option<Res<MechFlag>>,
-    ),
+    mut flags: LaunchFlags,
     settings: Option<Res<settings::SettingsFile>>,
     mut events: ResMut<crate::fx::BattleEvents>,
     mut space_events: Option<ResMut<crate::fx::SpaceEvents>>,
@@ -742,12 +753,19 @@ fn enter_battle(
     }
     let game = save.game.clone().unwrap_or_default();
     let mut config = mission::config_from_save(&game, kill_target.0);
-    config.density_tier = density_tier(tier.as_deref(), settings.as_deref());
-    let mech = ship_mech(mech_flag.as_deref(), settings.as_deref());
+    config.density_tier = density_tier(flags.tier.as_deref(), settings.as_deref());
+    let mech = ship_mech(flags.mech.as_deref(), settings.as_deref());
     for l in &mut config.ship_loadouts {
         l.mech = mech;
     }
-    let three_d = battle_3d_on(&battle3d, settings.as_deref());
+    config.system = mission::mission_system(flags.system.as_ref().and_then(|f| f.0));
+    let three_d = battle_3d_on(&flags.battle3d, settings.as_deref());
+    if three_d {
+        // Normally already built on the loading screen (a no-op then).
+        if let Some(sky) = flags.sky.as_deref_mut() {
+            sky.request(config.system);
+        }
+    }
     let help = if three_d {
         // The same MissionConfig; the 3D view builds its scene on its own
         // and draws each ship as its loadout's mech.
@@ -2402,6 +2420,7 @@ mod tests {
             seed,
             density_tier: sim::space::DEFAULT_TIER,
             kill_target: sim::tuning::KILL_TARGET_MAX,
+            system: starmap::home(),
         };
         let mut world = mission::launch_sim(&config);
         for _ in 0..60 * 60 * 5 {

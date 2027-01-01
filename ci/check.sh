@@ -9,7 +9,7 @@
 # Scopes: lint (fmt; clippy runs in the build phase), sim, client (client
 # tests + a short 3D SyncTest and its negative control), content, galaxy,
 # models (the oni-models crate: catalogue, contract, byte-for-byte checks),
-# proto_flight.
+# starmap (the oni-starmap crate: battle sky and sun, TAKOAI-198), proto_flight.
 #
 # Builds are not part of the budget: everything is built (and clippy'd) first,
 # then the timed part runs and prints a timing table. The first launch of a
@@ -40,7 +40,7 @@ SYNC_MINUTES=${SYNC_MINUTES:-0.1667}
 
 scopes=("$@")
 all=0
-[[ ${#scopes[@]} -eq 0 ]] && all=1 && scopes=(lint sim client content galaxy models proto_flight)
+[[ ${#scopes[@]} -eq 0 ]] && all=1 && scopes=(lint sim client content galaxy models starmap proto_flight)
 has() { local s; for s in "${scopes[@]}"; do [[ $s == "$1" ]] && return 0; done; return 1; }
 
 pkgs=()
@@ -49,6 +49,7 @@ has client && pkgs+=(-p oni-client)
 has content && pkgs+=(-p oni-content)
 has galaxy && pkgs+=(-p oni-galaxy)
 has models && pkgs+=(-p oni-models)
+has starmap && pkgs+=(-p oni-starmap)
 has proto_flight && pkgs+=(-p proto_flight)
 # The whole workspace in one cargo call: `-p` lists resolve Bevy's features
 # differently and would rebuild it.
