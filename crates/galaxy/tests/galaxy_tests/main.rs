@@ -5,6 +5,7 @@
 //! and statistics.
 
 mod atlas;
+mod chart;
 mod distribution;
 mod lod;
 mod system;

@@ -14,7 +14,7 @@ is commit `b92126c`, its results are recorded on TAKOAI-18).
 | `.github/workflows/`, `ci/` | CI and checks: `ci/check.sh` (the default run, ≤ 30 s), `ci/full-check.sh` (opt-in), determinism gate, local P2P soak script | see `TESTING.md`, § Verifying determinism, § Netcode |
 | `design/` | design docs, art guidelines and concept art | source of truth for gameplay and art direction |
 | `crates/proto_flight/` | THROWAWAY 3D space-flight battle prototype (TAKOAI-146) | isolated experiment; see § Prototypes |
-| `crates/galaxy/` | procedural universe (20 galaxies × 40 systems, TAKOAI-155/196) + galaxy (TAKOAI-150) + `Atlas` query API and stable `SystemId`s (TAKOAI-196) + generated `System` records (TAKOAI-197) + zoom-in images and their cache (TAKOAI-199) + per-mission skybox build | see § Procedural galaxy |
+| `crates/galaxy/` | procedural universe (20 galaxies × 40 systems, TAKOAI-155/196) + galaxy (TAKOAI-150) + `Atlas` query API and stable `SystemId`s (TAKOAI-196) + generated `System` records (TAKOAI-197) + the player's `StarChart` (TAKOAI-200) + zoom-in images and their cache (TAKOAI-199) + per-mission skybox build | see § Procedural galaxy |
 
 ## Rust workspace
 
@@ -48,25 +48,26 @@ crates/
     src/fissure.rs      3D void fissure (TAKOAI-154/160): ribbon sheets under one scaled tear node, expanding rings, mood params, haze/debris, orbit camera
     shaders/            fissure.wgsl (ragged rim, seam, portal cubemap), fissure_lens.wgsl (screen-space bending)
     fissure.params      example params file for Art (`--fissure-params`, T reloads)
-  galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies + atlas + system records + zoom-in images (TAKOAI-150/155/196/197/199), NO Bevy; see § Procedural galaxy
+  galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies + atlas + system records + star chart + zoom-in images (TAKOAI-150/155/196/197/199/200), NO Bevy; see § Procedural galaxy
     src/universe.rs     universe layer: cosmic web (nodes, filaments), GalaxyId / GalaxyRecord, satellites, face-on looks, outside views
     src/presets.rs      GalaxyType (barred/unbarred spiral, S0, E, Irr, dE, dIrr) → GalaxyParams ranges
     src/mood.rs         per-galaxy sky moods (TAKOAI-152 palettes)
     src/notable.rs      40 notable star systems per galaxy, picked from the generated population
     src/atlas.rs        Atlas: SystemId, lazy per-galaxy systems, designations, home, search / nearest / visible_from / sky, system(id) records
     src/system.rs       System records (TAKOAI-197): physics, planets, belts, stations, traits, names; per-group RNG streams; validate()
+    src/chart.rs        StarChart (TAKOAI-200, plan G4): the player's current system, observation levels, visited, links; generated starter links; validate / normalize; byte-stable serde
     src/model.rs        star kinds (spectral mix, magnitudes, temperatures), GalaxyParams (tuning), density model, dust, clumps
     src/catalog.rs      per-sector star generation, StarId / Star / Lore, clusters, box and sky queries
     src/sky.rs          skybox build: notable systems with halos, background stars, diffuse glow, other galaxies by LOD (point / glow + stylised points / full with the neighbour's systems, TAKOAI-198), mood → cubemap; panorama export
     src/map.rs          top-down galaxy map (with notable systems) and universe map renders
     src/rng.rs          splitmix64 hash + RNG, Poisson
     src/bin/galaxy_tool.rs  universe map / galaxy map / sky panorama / systems CSV / build-time bench
-    tests/galaxy_tests/     one test binary: distribution, universe, atlas (golden ids), system (golden records, validity, rules)
+    tests/galaxy_tests/     one test binary: distribution, universe, atlas (golden ids), system (golden records, validity, rules), chart (levels, links, byte-stable JSON)
     tests/distribution.rs   same seed, seamless sectors, spectral mix, radial + vertical profiles, band
     tests/universe.rs       determinism, type mix, clustering (Clark–Evans, ξ), N notable systems following the density, sky scene
     tests/galaxy_tests/lod.rs  far-galaxy LOD rule, stylised points, near-galaxy systems, a 64² sky from a system (TAKOAI-198)
   starmap/            package `oni-starmap`, lib `starmap` — star system views in Bevy (TAKOAI-198, plan G3); presentation only; see § Battle sky
-    src/lib.rs          atlas() / home() / by_designation, build_sky (cube + f16 pack + sun, any thread), MissionSky (request → AsyncComputeTaskPool task → ready), StarmapPlugin (attaches Skybox + sun to the SkyCamera, turns the SunLight)
+    src/lib.rs          atlas() / home() / home_chart() / by_designation, build_sky (cube + f16 pack + sun, any thread), MissionSky (request → AsyncComputeTaskPool task → ready), StarmapPlugin (attaches Skybox + sun to the SkyCamera, turns the SunLight)
     src/sky.rs          cubemap upload (moved from proto_flight): TO_GALAXY, SKY_BRIGHTNESS, sky_params, pack_faces / cube_image, galactic ↔ world directions
     src/sun.rs          the system's star as the sun: Sun (direction per SystemId, colour, stylised disc size), disc + glow billboard that follow the camera, SkyCamera / SunLight markers
     tests/starmap.rs    64² build, sun rules over the home galaxy, request → attach in a headless app; full-size timing (#[ignore])
@@ -1855,7 +1856,7 @@ position, plan § 4.1), `position` / `distance` (universe frame; same galaxy =
 galactic distance), `search(&Filter)` (galaxies, spectral classes, kinds,
 binary, designation substring; G2 record filters: faction, threat range,
 minimum fissure activity, has planets / belts / stations, resource; player-state
-filters come with the `StarChart`), `nearest(from, n, max_pc, Scope::Galaxy | Universe)`,
+filters on the `StarChart` come with the telescope, G7), `nearest(from, n, max_pc, Scope::Galaxy | Universe)`,
 `galaxies_near`, `visible_from(at)` (the host's other systems with the
 magnitudes the sky draws, plus every other galaxy: what a telescope can pick)
 and `sky(at, &SkyParams)` (the cubemap from the system; its own star is left
@@ -1916,8 +1917,9 @@ designation) and the per-system mission mapping come later (plan § 2.2, G9).
 
 Every 3D mission flies in a star system (`design/STAR_SYSTEM_PLAN.md` § 5.1,
 D11) and shows that system's sky. `MissionConfig.system: SystemId` is the
-home system (`starmap::home()`, `G00-019`) until travel exists (G8), or
-`--system G04-000` (demo flow and SyncTest / p2p). It is view only: no sim
+save's star chart's `current` system (G4, below; a new game: the home system
+`starmap::home()`, `G00-019`), or `--system G04-000` for one run (demo flow
+and SyncTest / p2p; SyncTest / p2p have no save, so home). It is view only: no sim
 input, not in the rollback state; every peer builds its own sky.
 
 * **Build.** `starmap::MissionSky::request(system)` spawns `build_sky` on
@@ -1970,6 +1972,36 @@ input, not in the rollback state; every peer builds its own sky.
 | `SUN_ANG_RADIUS_DEG` / `_CLAMP` | 1.2° / ×0.7–3 | starmap `sun.rs` | disc size for a Sun-sized star, × R^¼ |
 | `SUN_DISC_EMISSIVE` / `SUN_GLOW_EMISSIVE` / `SUN_GLOW_SCALE` | 25 / 3 / 14 | starmap `sun.rs` | disc and glow brightness, glow size in disc radii |
 | `SUN_DISTANCE` / `SUN_ILLUMINANCE` | 5 000 m / 4 000 lx | starmap `sun.rs` | sun placement from the camera, the light |
+
+### Star chart and save v7 (TAKOAI-200, star system plan G4)
+
+`galaxy::StarChart` (`chart.rs`, plan § 2.4) is everything the player did in
+the universe; everything generated stays out of it. Fields: `universe_seed`,
+`generator` (the `GENERATOR_VERSION` it was made with), `current` (where the
+carrier is), `observed: BTreeMap<SystemId, u8>` and `galaxies_observed:
+BTreeMap<GalaxyId, u8>` (levels 1–3, 0 never stored; `observe` only raises),
+`visited: BTreeSet<SystemId>` and `links: BTreeSet<Link>` (the player's
+tunnels, `Link { a, b }` with `a < b`; G8 adds the rules that open them).
+The **starter links** (D7: home to its `STARTER_LINKS` = 2 nearest systems
+in the home galaxy) are generated by `starter_links(&atlas)`, never stored;
+`chart.all_links(&atlas)` is both. `StarChart::at_home` starts a player at
+`Atlas::home()`, visited and surveyed; `arrive(s)` moves `current` there and
+marks it visited and level 3 (plan § 4.3). The maps keyed by an id serialise
+as sorted `[id, level]` pairs (JSON keys must be strings), so a chart always
+writes the same bytes whatever order it was built in.
+
+`SaveGame::star_chart` (save **v7**, `#[serde(default)]` → `home_chart()`).
+`save::migrate` gives every v1–v6 save a new chart at home, then normalises
+the chart and checks it against the run's atlas (`StarChart::validate`: same
+universe seed and generator, every id a system / galaxy). A chart that fails
+resets to home with a warning (nothing to keep yet; a generator bump will
+come with a real migration, plan § 2.4). `config_from_save` sets
+`MissionConfig.system = star_chart.current`; `mission::mission_system(flag,
+save)` is the one rule (flag, else chart, else home) for the loading
+screen's sky and the launch. The dev flag `--chart-current G04-000` calls
+`save::set_chart_current` before the app starts: it arrives there in the
+saved chart (a new game is stored if there is no save) and the run flies
+there. `--system` stays a one-run override and is never saved.
 
 ### Zoom-in images (TAKOAI-199, star system plan G5)
 
