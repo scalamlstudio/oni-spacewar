@@ -13,6 +13,14 @@
 //!       every attribute of every system record (TAKOAI-197), one row per
 //!       system in designation order; all 800 systems unless --galaxy is given
 //!       (OUT.csv = `-` writes to stdout)
+//!   galaxy_tool system OUT.png --system G00-017 [--level N] [--size S]
+//!       zoom-in orrery of a system at observation level N (0–3, default 3),
+//!       S² px (default 512; TAKOAI-199)
+//!   galaxy_tool zoom-galaxy OUT.png --galaxy G [--level N] [--size S]
+//!       zoom-in face-on close-up of galaxy G with its notable systems
+//!   galaxy_tool zoom-board OUT.png [--size S]
+//!       review board: an F/G/K, M, O/B/A and giant system at level 3, one
+//!       system at levels 0–3, and the home galaxy's close-up
 //!   galaxy_tool bench [--seed S]
 //!       sky build time per background setting and galaxy type (release build!)
 
@@ -210,8 +218,115 @@ fn main() {
                 eprintln!("{n} systems -> {out} ({} ms)", t.elapsed().as_millis());
             }
         }
-        _ => eprintln!("usage: galaxy_tool universe OUT.png | map OUT.png [--galaxy G] | sky OUT.png [--galaxy G] [--pos P] [--bg N] | sky-at OUT.png X Y Z | systems OUT.csv [--galaxy G] | bench  [--seed S]"),
+        Some("system") => {
+            let atlas = galaxy::Atlas::from_universe(u);
+            let d: String = arg(&args, "--system", String::new());
+            let Some(id) = atlas.by_designation(&d) else {
+                eprintln!("no system {d:?} (use a designation like G00-017)");
+                std::process::exit(2);
+            };
+            let level: u8 = arg(&args, "--level", galaxy::zoom::MAX_LEVEL);
+            let size: usize = arg(&args, "--size", galaxy::ZOOM_RES);
+            atlas.systems(id.galaxy);
+            let t = std::time::Instant::now();
+            let img = galaxy::zoom::render_system(&atlas, id, level, size).expect("a system");
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            save_rgba(&args[2], &img);
+            println!("{d} level {level}: {size}² orrery in {ms:.1} ms (record + render)");
+        }
+        Some("zoom-galaxy") => {
+            let atlas = galaxy::Atlas::from_universe(u);
+            let level: u8 = arg(&args, "--level", galaxy::zoom::MAX_LEVEL);
+            let size: usize = arg(&args, "--size", galaxy::ZOOM_RES);
+            atlas.systems(gid);
+            let t = std::time::Instant::now();
+            let Some(img) = galaxy::zoom::render_galaxy(&atlas, gid, level, size) else {
+                eprintln!("no galaxy {}", gid.0);
+                std::process::exit(2);
+            };
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            save_rgba(&args[2], &img);
+            println!("galaxy {} level {level}: {size}² close-up in {ms:.0} ms", gid.0);
+        }
+        Some("zoom-board") => {
+            let size: usize = arg(&args, "--size", galaxy::ZOOM_RES);
+            zoom_board(&args[2], galaxy::Atlas::from_universe(u), size);
+        }
+        _ => eprintln!("usage: galaxy_tool universe OUT.png | map OUT.png [--galaxy G] | sky OUT.png [--galaxy G] [--pos P] [--bg N] | sky-at OUT.png X Y Z | systems OUT.csv [--galaxy G] | system OUT.png --system D [--level N] [--size S] | zoom-galaxy OUT.png --galaxy G [--level N] [--size S] | zoom-board OUT.png [--size S] | bench  [--seed S]"),
     }
+}
+
+fn save_rgba(out: &str, img: &galaxy::ZoomImage) {
+    galaxy::zoom::save_png(std::path::Path::new(out), img).expect("write png");
+}
+
+/// The G5 review board: row 1 an F/G/K, M, O/B/A and giant system at level 3
+/// (the home galaxy's first with the most bodies of each group), row 2 the
+/// F/G/K one at levels 0–3, and the home galaxy's close-up on the right.
+fn zoom_board(out: &str, atlas: galaxy::Atlas, n: usize) {
+    use galaxy::zoom::{render_galaxy, render_system_record};
+    use galaxy::Kind::*;
+    let groups: [&[galaxy::Kind]; 4] = [&[F, G, K], &[M], &[O, B, A], &[Giant, Supergiant]];
+    atlas.warm_all();
+    let records: Vec<galaxy::System> = atlas
+        .all_systems()
+        .into_iter()
+        .filter_map(|id| atlas.system(id))
+        .collect();
+    let mut picks = Vec::new();
+    for g in groups {
+        let best = records
+            .iter()
+            .filter(|r| g.contains(&r.star.kind))
+            .max_by_key(|r| {
+                let b = &r.bodies;
+                // prefer the home galaxy, then the most bodies, then the lowest id
+                (
+                    r.id.galaxy == galaxy::GalaxyId::HOME,
+                    b.planets.len() + b.belts.len() + b.stations.len(),
+                    std::cmp::Reverse(r.id),
+                )
+            })
+            .expect("a system of each group");
+        picks.push(best);
+    }
+    let (w, h) = (6 * n, 2 * n);
+    let mut board = vec![0u8; w * h * 4];
+    let mut blit = |img: &galaxy::ZoomImage, x0: usize, y0: usize| {
+        for y in 0..img.size {
+            let src = &img.rgba[y * img.size * 4..(y + 1) * img.size * 4];
+            let o = ((y0 + y) * w + x0) * 4;
+            board[o..o + src.len()].copy_from_slice(src);
+        }
+    };
+    let t = std::time::Instant::now();
+    for (i, r) in picks.iter().enumerate() {
+        blit(&render_system_record(r, 3, n), i * n, 0);
+        println!(
+            "level 3: {} ({:?}, {} planets, {} belts, {} stations)",
+            r.designation,
+            r.star.kind,
+            r.bodies.planets.len(),
+            r.bodies.belts.len(),
+            r.bodies.stations.len()
+        );
+    }
+    for level in 0..4u8 {
+        blit(
+            &render_system_record(picks[0], level, n),
+            level as usize * n,
+            n,
+        );
+    }
+    let t_sys = t.elapsed().as_secs_f64() * 1000.0 / 8.0;
+    let t = std::time::Instant::now();
+    let gal = render_galaxy(&atlas, galaxy::GalaxyId::HOME, 3, 2 * n).expect("home galaxy");
+    let t_gal = t.elapsed().as_secs_f64() * 1000.0;
+    blit(&gal, 4 * n, 0);
+    image::save_buffer(out, &board, w as u32, h as u32, image::ColorType::Rgba8)
+        .expect("write png");
+    println!("levels 0-3: {}; {n}² orrery {t_sys:.1} ms each, {}² galaxy close-up {t_gal:.0} ms -> {out}",
+        picks[0].designation, 2 * n);
 }
 
 const SYSTEMS_HEADER: &str = "designation,galaxy,grid,sector_x,sector_y,sector_z,index,name,kind,spectral,temperature_k,luminosity_v,luminosity_bol,mass_sun,radius_sun,age_myr,metallicity,companion_spectral,companion_mass_sun,companion_sep_au,hz_inner_au,hz_outer_au,snow_line_au,planets,planet_classes,planet_orbits_au,belts,belt_kinds,stations,station_roles,faction,threat,fissure_activity,resources,x_pc,y_pc,z_pc";

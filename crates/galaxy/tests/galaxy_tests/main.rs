@@ -8,6 +8,7 @@ mod atlas;
 mod distribution;
 mod system;
 mod universe;
+mod zoom;
 
 use galaxy::Atlas;
 
