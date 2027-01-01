@@ -162,6 +162,37 @@ its contract class. If the game draws it, add its ID to `oni_models::ids`
 **Adding a category:** a `[[category]]` (`id`, `name`, optional `note`) in
 the order the sidebar shows it.
 
+## Star viewer
+
+    cargo run -p oni-starmap --bin star_viewer [-- --system G00-017 --mode sky ...]
+
+Browse the whole universe without playing (TAKOAI-202, star system plan G6).
+No game, no sim. Left: the 20 galaxies (designation, type, mood, distance
+from home), then the selected galaxy's systems, narrowed by the filters
+(click one to cycle it: faction, threat, fissures, planets, belts, stations,
+resource). Centre, four modes: **Universe** (the universe map, x–y and x–z;
+click a galaxy), **Galaxy** (the face-on map with the systems as dots; click
+one), **Sky** (the skybox from the selected system; drag to look, wheel to
+zoom) and **Zoom** (the zoom-in image of the system, or of the galaxy when
+only the galaxy is selected). Right: every attribute of the selection at the
+observation level (0–3) the buttons pick, or all of them with **Reveal all**
+(hidden ones muted and tagged with the level that reveals them). Bottom: the
+scratch star chart (set the selected system as current, save, load; its own
+file, never the game's save). **Chart's** sets the level to the chart's
+observation of the selection.
+
+Keys: 1–4 mode, Up/Down system, PageUp/PageDown galaxy, Esc back to the
+galaxy, [ / ] level, A reveal all, V chart's level, C set current, S save, L load.
+
+Flags: `--galaxy G` (`3` or `G03`), `--system G00-017`,
+`--mode universe|galaxy|sky|zoom`, `--level 0-3`, `--reveal-all`,
+`--chart FILE` (default `~/Library/Caches/oni-spacewar/star_viewer_chart.json`).
+`--offscreen OUT.png [--frames N]` renders one 1440×900 still with no window
+(once the centre, or in Sky mode the sky, is ready, plus N frames, default
+20) and quits; use it for captures. As with the gallery, building the
+workspace and running `$CARGO_TARGET_DIR/debug/star_viewer` avoids a Bevy
+feature rebuild.
+
 ## Knobs
 
 - `SYNC_MINUTES` (ci/check.sh): default-run SyncTest length, default 0.1667.

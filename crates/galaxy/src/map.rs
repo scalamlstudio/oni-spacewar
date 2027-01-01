@@ -229,15 +229,35 @@ pub fn spectral_color(s: crate::Spectral) -> [u8; 3] {
     }
 }
 
+/// Pixel projection of [`crate::Universe::render_map`]: universe position →
+/// image pixel in panel 0 (x–y) or 1 (x–z). Tools use it to mark and pick
+/// galaxies on the map.
+#[derive(Clone, Copy, Debug)]
+pub struct UniverseProjection {
+    pub size: usize,
+    span: f64,
+    mid: [f64; 3],
+}
+
+impl UniverseProjection {
+    /// Image width of the two panels.
+    pub fn width(&self) -> usize {
+        self.size * 2 + 8
+    }
+
+    /// `p` (universe pc) → pixel `(x, y)` in the whole image.
+    pub fn px(&self, p: [f64; 3], panel: usize) -> (f64, f64) {
+        let size = self.size as f64;
+        let (a, b) = if panel == 0 { (0, 1) } else { (0, 2) };
+        let x = (p[a] - self.mid[a]) / self.span * size + size * 0.5;
+        let y = size * 0.5 - (p[b] - self.mid[b]) / self.span * size;
+        (x + (panel * (self.size + 8)) as f64, y)
+    }
+}
+
 impl crate::Universe {
-    /// Universe map: two panels (x–y and x–z projections, `size`² each, side
-    /// by side) of the whole web: filaments as faint lines, node radii as
-    /// faint rings, galaxies as dots coloured by type (`GalaxyType::color`),
-    /// sized by light; the home galaxy gets a white ring.
-    pub fn render_map(&self, size: usize) -> (usize, usize, Vec<u8>) {
-        let w = size * 2 + 8;
-        let h = size;
-        let mut out = vec![8u8; w * h * 3];
+    /// The projection [`Universe::render_map`](crate::Universe::render_map) draws with.
+    pub fn map_projection(&self, size: usize) -> UniverseProjection {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         for g in &self.galaxies {
@@ -248,12 +268,20 @@ impl crate::Universe {
         }
         let span = (0..3).map(|c| hi[c] - lo[c]).fold(0.0, f64::max) * 1.08;
         let mid = [0, 1, 2].map(|c| 0.5 * (lo[c] + hi[c]));
-        let to_px = |p: [f64; 3], panel: usize| -> (f64, f64) {
-            let (a, b) = if panel == 0 { (0, 1) } else { (0, 2) };
-            let x = (p[a] - mid[a]) / span * size as f64 + size as f64 * 0.5;
-            let y = size as f64 * 0.5 - (p[b] - mid[b]) / span * size as f64;
-            (x + (panel * (size + 8)) as f64, y)
-        };
+        UniverseProjection { size, span, mid }
+    }
+
+    /// Universe map: two panels (x–y and x–z projections, `size`² each, side
+    /// by side) of the whole web: filaments as faint lines, node radii as
+    /// faint rings, galaxies as dots coloured by type (`GalaxyType::color`),
+    /// sized by light; the home galaxy gets a white ring.
+    pub fn render_map(&self, size: usize) -> (usize, usize, Vec<u8>) {
+        let w = size * 2 + 8;
+        let h = size;
+        let mut out = vec![8u8; w * h * 3];
+        let proj = self.map_projection(size);
+        let span = proj.span;
+        let to_px = |p: [f64; 3], panel: usize| proj.px(p, panel);
         let put = |out: &mut Vec<u8>, x: i64, y: i64, col: [u8; 3], add: bool| {
             if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
                 return;

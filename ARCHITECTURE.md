@@ -71,6 +71,9 @@ crates/
     src/sky.rs          cubemap upload (moved from proto_flight): TO_GALAXY, SKY_BRIGHTNESS, sky_params, pack_faces / cube_image, galactic ↔ world directions
     src/sun.rs          the system's star as the sun: Sun (direction per SystemId, colour, stylised disc size), disc + glow billboard that follow the camera, SkyCamera / SunLight markers
     tests/starmap.rs    64² build, sun rules over the home galaxy, request → attach in a headless app; full-size timing (#[ignore])
+    src/viewer.rs       star_viewer's data side (TAKOAI-202, plan G6): attribute lines tagged with the observation level that reveals them (system_lines / galaxy_lines / visible), sidebar Filters → galaxy::Filter, scratch StarChart file (save_chart / load_chart), GalaxyMap / UniverseMap (centre images with dots and rings, pick a dot from a pixel)
+    src/bin/star_viewer.rs  the star viewer tool: galaxies + filtered systems sidebar, Universe / Galaxy / Sky / Zoom centre, attribute panel with level 0–3 and reveal-all, scratch chart bar, --offscreen still; see TESTING.md § Star viewer
+    tests/viewer.rs     level reveal (no leaks, levels only add), filters against the records, chart file round trip, map picking (small maps, ~0.2 s)
   content/            package `oni-content`, lib `content` — content manifests, stable IDs, patch diffing
     src/lib.rs          manifest types, hash validation, stable-ID resolution, manifest diff
     tests/asset_crop.rs crop check: no opaque pixel of a cut-out under assets/source/core/ touches its canvas edge
@@ -2002,6 +2005,36 @@ screen's sky and the launch. The dev flag `--chart-current G04-000` calls
 `save::set_chart_current` before the app starts: it arrives there in the
 saved chart (a new game is stored if there is no save) and the run flies
 there. `--system` stays a one-run override and is never saved.
+
+### Star viewer (TAKOAI-202, star system plan G6)
+
+`cargo run -p oni-starmap --bin star_viewer`: a tool like the model gallery
+that browses the universe without the game (usage in `TESTING.md`). The Bevy
+binary is thin; what it shows comes from `starmap::viewer`, tested headless:
+
+- **Attributes per level.** `system_lines` / `galaxy_lines` list every
+  attribute once, each tagged with the level that reveals it (plan § 3.2
+  table; `DEV_LEVEL` = raw generator values no player level shows). The
+  level buttons filter them; reveal-all shows all, the hidden ones muted and
+  tagged `[L2]` / `[dev]`. The Zoom mode draws the zoom-in image at the same
+  level (reveal-all: 3).
+- **Maps.** Galaxy mode is `Galaxy::render_map` (720², 0.75 × extent, built
+  once per galaxy) with the systems drawn on top (filtered-out ones dim) and
+  rings on the selection (white) and the chart's current system (green).
+  Universe mode is `Universe::render_map`; its projection is now public
+  (`galaxy::map::UniverseProjection`, same pixels) so the viewer can ring
+  and pick galaxies.
+- **Sky mode** reuses `MissionSky` / `StarmapPlugin` at 512² faces on a
+  `SkyCamera` limited to the centre viewport (mouse look, wheel FOV), facing
+  the galactic centre on each new system. The telescope (picking, labels,
+  observing) is G7.
+- **Scratch chart.** A `galaxy::StarChart` (G4) of its own, in a JSON file
+  (`save_chart` / `load_chart`; default
+  `~/Library/Caches/oni-spacewar/star_viewer_chart.json`, or `--chart FILE`),
+  never the game's save. "Set current" is `arrive` (visited, level 3); a
+  file that fails `StarChart::validate` is refused. "Chart's" sets the level
+  buttons to the chart's observation of the selection. Tunnel editing and
+  routes (G8) get the bar's free space.
 
 ### Zoom-in images (TAKOAI-199, star system plan G5)
 
