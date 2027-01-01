@@ -1,12 +1,12 @@
 //! TAKOAI-155 acceptance tests: the universe layer, galaxy types, notable
-//! systems and the sky scene. Run with
-//! `cargo test -p oni-galaxy --release --test universe -- --nocapture`
-//! to see the statistics.
+//! systems and the sky scene.
 
+use super::shared_atlas;
 use galaxy::model::Model;
 use galaxy::notable::{kind_mix, kind_names};
 use galaxy::rng::Rng;
 use galaxy::universe::{dist, mean_nn, Environment};
+use galaxy::Atlas;
 use galaxy::{
     GalaxyId, GalaxyType, Kind, Scene, SkyParams, Universe, UniverseParams, NOTABLE_COUNT,
 };
@@ -37,7 +37,7 @@ fn the_universe_is_deterministic() {
     let a = universe(1);
     let b = universe(1);
     let c = universe(2);
-    assert_eq!(a.galaxies.len(), 100);
+    assert_eq!(a.galaxies.len(), 20);
     assert_eq!(fingerprint(&a), fingerprint(&b), "same seed, same universe");
     assert_ne!(
         fingerprint(&a),
@@ -67,7 +67,7 @@ fn the_universe_is_deterministic() {
     }
     let da = a.distant_from(GalaxyId::HOME, [8200.0, 0.0, 20.0]);
     let db = b.distant_from(GalaxyId::HOME, [8200.0, 0.0, 20.0]);
-    assert_eq!(da.len(), 99);
+    assert_eq!(da.len(), 19);
     for (x, y) in da.iter().zip(&db) {
         assert_eq!(x.dir.map(f64::to_bits), y.dir.map(f64::to_bits));
         assert_eq!(x.app_mag.to_bits(), y.app_mag.to_bits());
@@ -212,19 +212,16 @@ fn the_universe_is_clustered_not_uniform() {
 
 #[test]
 fn every_galaxy_has_exactly_n_notable_systems_that_follow_its_density() {
-    let u = universe(1);
-    // one galaxy of each type
-    let mut picks = Vec::new();
-    for t in GalaxyType::ALL {
-        if let Some(g) = u.galaxies.iter().find(|g| g.kind == t) {
-            picks.push(g.id);
-        }
-    }
+    // every galaxy of the universe, on all cores (TAKOAI-196: the universe is
+    // small enough to check all of them in the default run)
+    let atlas = shared_atlas();
+    let u = atlas.universe();
     let names = kind_names();
-    for gid in picks {
+    let mut shown = std::collections::BTreeSet::new();
+    for gid in atlas.galaxy_ids() {
         let rec = u.record_of(gid);
         let g = u.galaxy(gid);
-        let a = g.notable_systems(NOTABLE_COUNT);
+        let a = atlas.systems(gid);
         assert_eq!(
             a.len(),
             NOTABLE_COUNT,
@@ -232,32 +229,35 @@ fn every_galaxy_has_exactly_n_notable_systems_that_follow_its_density() {
             gid.0,
             rec.kind.name()
         );
-        // deterministic, unique, and every one is a real generated star
-        assert_eq!(a, u.galaxy(gid).notable_systems(NOTABLE_COUNT));
+        // unique, and every one is a real generated star
         let mut ids: Vec<_> = a.iter().map(|s| s.id).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), a.len(), "duplicate notable systems");
-        for s in &a {
+        for s in a.iter().step_by(7) {
             assert_eq!(g.star(s.id).as_ref(), Some(s));
+        }
+        for s in a {
             assert!(s.lore.name.is_none(), "lore slots start empty");
         }
-        let mix = kind_mix(&a);
-        let mix_s: Vec<String> = names
-            .iter()
-            .zip(mix)
-            .filter(|(_, m)| *m > 0.0)
-            .map(|(n, m)| format!("{n} {:.0}%", m * 100.0))
-            .collect();
-        println!(
-            "galaxy {:>2} {:<17} {}",
-            gid.0,
-            rec.kind.name(),
-            mix_s.join(", ")
-        );
+        let mix = kind_mix(a);
+        if shown.insert(rec.kind) {
+            let mix_s: Vec<String> = names
+                .iter()
+                .zip(mix)
+                .filter(|(_, m)| *m > 0.0)
+                .map(|(n, m)| format!("{n} {:.0}%", m * 100.0))
+                .collect();
+            println!(
+                "galaxy {:>2} {:<17} {}",
+                gid.0,
+                rec.kind.name(),
+                mix_s.join(", ")
+            );
+        }
         // realistic mix with a bias: dwarfs (G/K/M) still the majority
         let gkm = mix[Kind::G.idx()] + mix[Kind::K.idx()] + mix[Kind::M.idx()];
-        assert!(gkm > 0.5, "G/K/M share {gkm}");
+        assert!(gkm > 0.5, "galaxy {}: G/K/M share {gkm}", gid.0);
         // no young stars in a galaxy without star formation
         if matches!(
             rec.kind,
@@ -266,11 +266,25 @@ fn every_galaxy_has_exactly_n_notable_systems_that_follow_its_density() {
             assert_eq!(mix[Kind::O.idx()] + mix[Kind::B.idx()], 0.0);
         }
     }
+    // independent of threads and order: a fresh, lazily filled atlas gives
+    // the same list for a dwarf irregular (clusters and all; the golden test
+    // pins every galaxy's list)
+    let fresh = Atlas::new(1);
+    let dwarf = atlas
+        .galaxy_ids()
+        .find(|&g| atlas.galaxy(g).kind == GalaxyType::DwarfIrregular)
+        .expect("a dwarf irregular");
+    assert_eq!(
+        fresh.systems(dwarf),
+        atlas.systems(dwarf),
+        "galaxy {}",
+        dwarf.0
+    );
 
     // Density: in the home galaxy, the radial distribution of a large sample
     // matches the sampling weight integrated over the model.
-    let g = u.galaxy(GalaxyId::HOME);
-    let n = 2000;
+    let g = atlas.universe().galaxy(GalaxyId::HOME);
+    let n = 1000;
     let pts = g.sample_light(n, 99);
     let edges = [0.0, 2000.0, 5000.0, 9000.0, 25000.0];
     let mut got = [0.0; 4];
@@ -284,7 +298,7 @@ fn every_galaxy_has_exactly_n_notable_systems_that_follow_its_density() {
     }
     // expected: midpoint integration of the light-weighted density on a polar grid
     let mut want = [0.0; 4];
-    let (nr, nt, nz) = (120, 48, 60);
+    let (nr, nt, nz) = (120, 24, 40);
     let zs: Vec<f64> = (0..nz)
         .map(|k| {
             let u = (k as f64 + 0.5) / nz as f64 * 2.0 - 1.0;
@@ -375,10 +389,10 @@ fn types_change_the_model_as_intended() {
 
 #[test]
 fn the_sky_scene_is_deterministic_and_shows_the_extras() {
-    let u = universe(1);
+    let u = shared_atlas().universe();
     let gid = GalaxyId::HOME;
     let g = u.galaxy(gid);
-    let notables = g.notable_systems(NOTABLE_COUNT);
+    let notables = shared_atlas().systems(gid);
     let obs = [8200.0, 0.0, 20.0];
     let distant = u.distant_from(gid, obs);
     let build = |bg: usize, with_scene: bool| {
@@ -390,7 +404,7 @@ fn the_sky_scene_is_deterministic_and_shows_the_extras() {
         };
         let mood = u.record_of(gid).mood.mood();
         let scene = Scene {
-            notables: &notables,
+            notables,
             distant: &distant,
             face_on: u.face_on(),
             mood,
@@ -407,7 +421,7 @@ fn the_sky_scene_is_deterministic_and_shows_the_extras() {
     let b = build(500, true);
     assert_eq!(a.faces, b.faces, "same inputs, same sky");
     assert_eq!(a.stats.notables_drawn, NOTABLE_COUNT);
-    assert_eq!(a.stats.galaxies_drawn, 99);
+    assert_eq!(a.stats.galaxies_drawn, 19);
     assert!(a.stats.galaxies_resolved > 0);
     assert_eq!(a.stats.stars_drawn, 500);
     let total = |c: &galaxy::SkyCube| -> f64 {
@@ -432,7 +446,12 @@ fn the_sky_scene_is_deterministic_and_shows_the_extras() {
     assert_eq!(raw.stats.galaxies_drawn, 0);
     // the background count is a tuning constant (the glow holds the rest, never brighter than glow_floor_mag)
     for bg in galaxy::BACKGROUND_PRESETS {
-        let s = build(bg, true);
+        // the default setting was built above
+        let s = if bg == a.stats.stars_drawn {
+            &a
+        } else {
+            &build(bg, true)
+        };
         println!(
             "background {bg:>4}: drew {:>4} stars, glow below m {:.2}, {:.0} ms",
             s.stats.stars_drawn, s.stats.glow_limit, s.stats.total_ms

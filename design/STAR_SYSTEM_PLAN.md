@@ -10,6 +10,13 @@ design/ hasn't given yet, the plan names the **smallest reversible default**
 it would build with and lists the question in § 8. No code changes come with
 this document._
 
+_**Update (TAKOAI-196, 2027-01-01, Wei):** the universe is smaller: 20
+galaxies × 40 notable systems = **800 travel targets** (was 100 × 100 ≈
+10 000), so every galaxy and star-system check runs in the default check
+within **1 s** (measured 0.70–0.77 s). The numbers below are updated to
+match. G1 (the `Atlas` and stable `SystemId`s) is built; see ARCHITECTURE.md
+§ Procedural galaxy._
+
 ## 0. Summary
 
 - **Two crates.** `oni-galaxy` stays the data crate with no Bevy. It grows the
@@ -18,9 +25,9 @@ this document._
   **`oni-starmap`**, holds the telescope view, the zoom-in view, the wormhole
   overlay and the **`star_viewer`** tool. `oni-client` uses both. `sim`
   uses neither: a mission only receives numbers derived from a system.
-- **A system is one of the ~100 notable stars of a galaxy**, addressed by
-  `SystemId { galaxy: GalaxyId, star: StarId }`. 100 galaxies × 100 systems ≈
-  10 000 travel targets. The other stars in a galaxy are scenery.
+- **A system is one of the 40 notable stars of a galaxy**, addressed by
+  `SystemId { galaxy: GalaxyId, star: StarId }`. 20 galaxies × 40 systems =
+  800 travel targets. The other stars in a galaxy are scenery.
 - **Everything about a system is generated** from the universe seed and its
   `SystemId`: star physics, planets, belts, stations, faction, threat,
   resources, fissure activity and name. Nothing generated is stored. **The
@@ -99,10 +106,10 @@ telescope with one event. **`sim`** depends on neither.
 pub struct SystemId { pub galaxy: GalaxyId, pub star: StarId }   // Ord, Hash, serde
 
 impl Atlas {
-    pub fn new(universe_seed: u64) -> Atlas;                  // universe + face-on looks (~150 ms)
+    pub fn new(universe_seed: u64) -> Atlas;                  // universe (~3 ms; face-on looks ~35 ms on first use)
     pub fn universe(&self) -> &Universe;
     pub fn galaxy(&self, g: GalaxyId) -> &GalaxyRecord;
-    pub fn systems(&self, g: GalaxyId) -> &[Star];            // the notables, computed once (25–240 ms)
+    pub fn systems(&self, g: GalaxyId) -> &[Star];            // the notables, computed once (5–50 ms; all 20 ≈ 0.35 s)
     pub fn system(&self, id: SystemId) -> Option<System>;      // full generated record (§ 2)
     pub fn home(&self) -> SystemId;                            // the start system (§ 4.1)
 
@@ -119,9 +126,9 @@ impl Atlas {
   has stations / planets / belts, resource, fissure activity, name substring,
   minimum observation level, visited. Filters on player state need the chart;
   the rest are generated.
-- `Scope`: `Galaxy` (same galaxy) or `Universe`. A universe-wide query only
-  covers galaxies whose systems have already been computed (§ 8 risks);
-  `Atlas::warm(galaxies)` computes more on a worker thread.
+- `Scope`: `Galaxy` (same galaxy) or `Universe`. A universe-wide query
+  computes every galaxy first (≈ 0.35 s the first time, TAKOAI-196);
+  `Atlas::warm(galaxies)` / `warm_all()` do that ahead of time on all cores.
 - `SkyView { systems: Vec<Visible>, galaxies: Vec<Distant> }`: the same lists
   the sky build draws, so labels and picking always match the picture.
 - Every list is sorted by a stable key (`SystemId` or `GalaxyId`), so results
@@ -241,7 +248,7 @@ galaxy (§ 8 risks).
   (2°). Past the cubemap's sharpness (about 10° at 1024² faces), G9 adds a
   detail patch.
 - **Picking.** No pixel picking on the skybox. Each frame the view projects
-  the `SkyView` lists (100 systems, ~99 galaxies) to the screen. A click picks
+  the `SkyView` lists (39 systems, 19 galaxies) to the screen. A click picks
   the nearest system within `PICK_RADIUS_PX`, or the galaxy whose apparent
   ellipse contains the cursor. Hover shows a reticle.
 - **Labels.** Catalogue labels for systems and galaxies above a brightness
@@ -345,7 +352,7 @@ already linked, can't afford), so every UI shows the same message.
   **Travel** button). Not during a mission.
 - **How:** pick a destination; `route(&atlas, &chart, from, to)` runs
   Dijkstra over the links. Weight = hops (a tie-break on total distance,
-  then on `SystemId` order, so everyone gets the same route). ≤ 10 000
+  then on `SystemId` order, so everyone gets the same route). 800
   nodes and a few hundred edges: microseconds. The route plays as a
   sequence of jumps with a short transition (Art, G8).
 - **Cost:** free along existing links (placeholder). Fuel or time per hop
@@ -381,7 +388,7 @@ unchanged.
 - `MissionConfig` (client side) gains `system: SystemId`; stage 2 of the
   loading screen calls `atlas.sky(system)` on an `AsyncComputeTaskPool`
   task, so the progress bar keeps moving. Budget < 1 s on M2 at 1024² faces.
-  Measured today: 80–270 ms per sky, plus 25–240 ms the first time a galaxy's
+  Measured today: 80–270 ms per sky, plus 5–50 ms the first time a galaxy's
   notable systems are computed and ~12 ms to pack the cubemap.
 - **Observer:** at the system, a fixed offset from its star
   (`BATTLE_STAR_OFFSET_AU`, 3 AU). The system's own star is not in the
@@ -403,7 +410,7 @@ cubemap pixels and its distance `d`:
 |---|---|---|---|
 | point | `r_px < LOD_POINT_PX` (1.5) | one point with the galaxy's total flux (today) | ~0 |
 | glow + few stars | `r_px ≥ LOD_POINT_PX` and `d > LOD_FULL_PC` | the face-on glow shape (today) plus `n` bright points: `n = round(clamp((r_px − LOD_STARS_MIN_PX) / (LOD_STARS_FULL_PX − LOD_STARS_MIN_PX), 0, 1) × LOD_MAX_STARS)` | the glow as today; the points are sampled ∝ the face-on brightness with the galaxy's seed, so no stars are generated |
-| full | the host galaxy, and any galaxy within `LOD_FULL_PC` (e.g. a satellite you are near) | notable systems with halos + glow (+ field stars for the host) | the neighbour's notable systems (25–240 ms, cached) |
+| full | the host galaxy, and any galaxy within `LOD_FULL_PC` (e.g. a satellite you are near) | notable systems with halos + glow (+ field stars for the host) | the neighbour's notable systems (5–50 ms, cached) |
 
 The few bright points of a far galaxy are **stylised**: at Mpc distances no
 real star would show. They are not pickable. Picking a far galaxy's systems
@@ -482,8 +489,8 @@ the `galaxy` scope, and none opens a window.
 
 | Milestone | Default run (target) | Opt-in (`full-check.sh` or `#[ignore]`) |
 |---|---|---|
-| G1 | golden home-galaxy notables + record hash, search / nearest on galaxy 0 (< 0.5 s: one galaxy's notables) | atlas over all 100 galaxies (~10 s) |
-| G2 | records for galaxy 0's 100 systems, rule checks (< 0.2 s) | statistics over all galaxies |
+| G1 (built) | golden record hash + every galaxy's system ids + home id, search / nearest / visible_from over the whole universe; all galaxy tests together ≤ 1 s | — (the all-galaxy checks now run by default) |
+| G2 | records for all 800 systems, rule checks (inside the galaxy 1 s budget) | — |
 | G3 | LOD rule unit tests, a 64² sky build from a system (< 0.3 s) | full-size build timing |
 | G4 | migration, round trip (< 0.1 s) | — |
 | G5 | 128² golden hashes (< 0.5 s) | 512² timing |
@@ -495,7 +502,7 @@ the `galaxy` scope, and none opens a window.
 
 1. **D1 Crates.** Split `oni-galaxy` (data, no Bevy) + new `oni-starmap`
    (Bevy views and tools), or one crate? _Default: split (§ 1.1)._
-2. **D2 What is a system.** Only the ~100 notable stars per galaxy are
+2. **D2 What is a system.** Only the 40 notable stars per galaxy are
    systems you can observe in detail, travel to and fly missions in; the rest
    are scenery. _Default: yes. Raising `NOTABLE_COUNT` later is possible but
    changes designations, so it needs a generator bump (§ 2.4)._
@@ -536,7 +543,7 @@ the `galaxy` scope, and none opens a window.
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Computing every galaxy's notable systems takes ~10 s | a universe-wide search or map would stall | compute per galaxy on demand (25–240 ms) on a worker thread; universe-wide queries cover computed galaxies only; optional disk cache of the lists, checked against `GENERATOR_VERSION` |
+| Computing every galaxy's notable systems took ~10 s (100 × 100) | a universe-wide search or map would stall | resolved in TAKOAI-196: 20 × 40 and faster box queries, all galaxies ≈ 0.35 s; `Atlas::warm_all` on a background task at start-up |
 | A change to the galaxy model moves stars and breaks saved `SystemId`s | links and the current system point at nothing | golden test fails loudly; `GENERATOR_VERSION` bump with a nearest-system migration; keep tuning changes to the look (sky, mood) apart from generation |
 | Cubemap texels go soft at high telescope zoom | blurry close views | cap at `TELESCOPE_MIN_FOV`; the zoom-in image covers the close-up; detail patch in G9 |
 | Memory for many cubemaps | ~50 MB per 1024² `Rgba16Float` cube | keep one cube (current system) plus the one being built; telescope and battle share it |
