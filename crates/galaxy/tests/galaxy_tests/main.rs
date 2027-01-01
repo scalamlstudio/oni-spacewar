@@ -10,6 +10,7 @@ mod distribution;
 mod lod;
 mod system;
 mod universe;
+mod zoom;
 
 use galaxy::Atlas;
 

@@ -14,7 +14,7 @@ is commit `b92126c`, its results are recorded on TAKOAI-18).
 | `.github/workflows/`, `ci/` | CI and checks: `ci/check.sh` (the default run, ≤ 30 s), `ci/full-check.sh` (opt-in), determinism gate, local P2P soak script | see `TESTING.md`, § Verifying determinism, § Netcode |
 | `design/` | design docs, art guidelines and concept art | source of truth for gameplay and art direction |
 | `crates/proto_flight/` | THROWAWAY 3D space-flight battle prototype (TAKOAI-146) | isolated experiment; see § Prototypes |
-| `crates/galaxy/` | procedural universe (20 galaxies × 40 systems, TAKOAI-155/196) + galaxy (TAKOAI-150) + `Atlas` query API and stable `SystemId`s (TAKOAI-196) + generated `System` records (TAKOAI-197) + per-mission skybox build | see § Procedural galaxy |
+| `crates/galaxy/` | procedural universe (20 galaxies × 40 systems, TAKOAI-155/196) + galaxy (TAKOAI-150) + `Atlas` query API and stable `SystemId`s (TAKOAI-196) + generated `System` records (TAKOAI-197) + the player's `StarChart` (TAKOAI-200) + zoom-in images and their cache (TAKOAI-199) + per-mission skybox build | see § Procedural galaxy |
 
 ## Rust workspace
 
@@ -48,7 +48,7 @@ crates/
     src/fissure.rs      3D void fissure (TAKOAI-154/160): ribbon sheets under one scaled tear node, expanding rings, mood params, haze/debris, orbit camera
     shaders/            fissure.wgsl (ragged rim, seam, portal cubemap), fissure_lens.wgsl (screen-space bending)
     fissure.params      example params file for Art (`--fissure-params`, T reloads)
-  galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies + atlas + system records (TAKOAI-150/155/196/197), NO Bevy; see § Procedural galaxy
+  galaxy/             package `oni-galaxy`, lib `galaxy` — procedural universe + galaxies + atlas + system records + star chart + zoom-in images (TAKOAI-150/155/196/197/199/200), NO Bevy; see § Procedural galaxy
     src/universe.rs     universe layer: cosmic web (nodes, filaments), GalaxyId / GalaxyRecord, satellites, face-on looks, outside views
     src/presets.rs      GalaxyType (barred/unbarred spiral, S0, E, Irr, dE, dIrr) → GalaxyParams ranges
     src/mood.rs         per-galaxy sky moods (TAKOAI-152 palettes)
@@ -1829,9 +1829,10 @@ notable systems), `-- sky OUT.png --galaxy G --pos P --bg N` (panorama; P 0–2
 named, 3+ notable systems), `-- sky-at OUT.png X Y Z --galaxy G`, `-- bench`
 (build times per background setting and galaxy type), `-- systems OUT.csv
 [--galaxy G]` (every attribute of every system record, TAKOAI-197; `-` =
-stdout). Tests:
+stdout), `-- system` / `zoom-galaxy` / `zoom-board` (zoom-in images,
+TAKOAI-199, below). Tests:
 every `oni-galaxy` test is in one binary (`tests/galaxy_tests/`: `distribution`,
-`universe`, `atlas`, `system`) so they run side by side and share one computed atlas;
+`universe`, `atlas`, `system`, `zoom`) so they run side by side and share one computed atlas;
 all of them together take ≤ 1 s wall in the dev build (TAKOAI-196, TESTING.md),
 including every galaxy's notable systems, the golden id test and the records
 of all 800 systems (0.72–0.75 s, TAKOAI-197).
@@ -2001,6 +2002,61 @@ screen's sky and the launch. The dev flag `--chart-current G04-000` calls
 `save::set_chart_current` before the app starts: it arrives there in the
 saved chart (a new game is stored if there is no save) and the run flies
 there. `--system` stays a one-run override and is never saved.
+
+### Zoom-in images (TAKOAI-199, star system plan G5)
+
+`zoom.rs` draws the close-up the telescope pops out (plan § 3.3) on the CPU
+into a square RGBA8 `ZoomImage` (default `ZOOM_RES` = 512 px) that any screen uploads as an `Image`. No
+Bevy, `libm` maths, no clock, so the pixels are identical everywhere
+(presentation only, never mission simulation).
+
+- **System orrery** (`render_system` / `render_system_record`): the star disc
+  in its spectral colour with a corona glow, sized on a log scale from its
+  radius; the companion on its (dashed) orbit; planet orbits as thin
+  ellipses squashed by `ORBIT_TILT` (0.5), AU mapped to pixels on a log
+  scale between the innermost and outermost thing shown; planets as
+  limb-darkened discs by class (log size in Earth radii, a ring ellipse when
+  ringed); belts as three dotted ellipses; stations as squares by role
+  (spread by the golden angle: the record has no station phase); the
+  habitable-zone band and the dashed snow line; the designation (and the
+  name at level 3) and the class in a 5×7 bitmap font.
+- **Galaxy close-up** (`render_galaxy`): the existing face-on map
+  (`Galaxy::render_map_with`: bulge, bar, arms, dust, H II haze, clusters)
+  over 0.75 × the galaxy's extent, with its notable systems as dots in their
+  spectral colours. `render_map_with` now gathers the clusters on all cores
+  (same pixels; 650 → 160 ms for the home galaxy at 512²). The player's
+  position and tunnels join it with the chart and wormholes (G4, G8).
+- **Observation levels** (plan § 3.2): a render at level L reads only what
+  L reveals. Systems: 0 a white dot and the designation; 1 the spectral
+  colour, class and a grey companion beside the star; 2 the star's size,
+  the coloured companion, the habitable zone, the snow line and one "?"
+  silhouette per planet, belt and station in a row (counts only: no orbits
+  leak); 3 everything on its orbit and the name. Galaxies: below 2 a blurred
+  smudge (rendered at 1/8 size and upscaled; type label at 1), from 2 the
+  detail image with the notable systems, the name at 3. A test changes the
+  hidden fields and checks the pixels don't move.
+- **Placeholder look**: flat colours and thin lines (constants and
+  `planet_color` / `belt_color` / `station_color` at the top of `zoom.rs`).
+  Art designs the final style in its own issue; `ZOOM_STYLE_VERSION` (1)
+  is bumped with every look change.
+- **Cache** (`ZoomCache`): an in-memory LRU (`ZOOM_CACHE` = 32 images) keyed
+  by `ZoomKey { target: System(id) | Galaxy(g), level, size }`, plus an
+  optional PNG folder (`default_disk_dir()`: `$ONI_CACHE_DIR/zoom`, else the
+  platform cache folder + `oni-spacewar/zoom`). File names carry the key and
+  `ZOOM_STYLE_VERSION`, `SYSTEM_RULES_VERSION` and `GENERATOR_VERSION`, so a
+  stale file is never read; files are written to a temporary name and
+  renamed. Either cache can be deleted at any time.
+- **Cost** (release, M-series laptop): a 512² orrery 1–1.5 ms including the
+  record; a 512² galaxy close-up 160 ms for the home galaxy, 5–200 ms for
+  the others (the cluster pass scales with the galaxy's extent).
+
+Tools: `galaxy_tool system OUT.png --system G00-017 [--level N] [--size S]`,
+`galaxy_tool zoom-galaxy OUT.png --galaxy G [--level N] [--size S]` and
+`galaxy_tool zoom-board OUT.png [--size S]` (the review board: an F/G/K, M,
+O/B/A and giant system at level 3, one system at levels 0–3 and the home
+galaxy). Tests (`tests/galaxy_tests/zoom.rs`): golden hashes of 4 systems at
+level 3 and one at levels 0–2 plus galaxy 3's close-up, all at 128²; level
+hiding; the LRU, the disk round trip and the file names.
 
 ## Prototypes
 

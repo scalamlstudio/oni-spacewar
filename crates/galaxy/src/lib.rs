@@ -26,6 +26,8 @@
 //! ([`system`]): physics, planets, belts, stations, traits and names.
 //! TAKOAI-200 (G4) adds the player's [`StarChart`] ([`chart`]): the
 //! current system, observation levels, visited systems and links.
+//! TAKOAI-199 (G5) adds the zoom-in images ([`zoom`]): a system orrery and a
+//! galaxy close-up per observation level, with an in-memory and disk cache.
 //!
 //! The skybox build ([`Galaxy::build_sky_scene`]) is presentation, not mission
 //! simulation: it runs at mission load, outside any rollback schedule.
@@ -42,6 +44,7 @@ pub mod rng;
 pub mod sky;
 pub mod system;
 pub mod universe;
+pub mod zoom;
 
 pub use atlas::{
     Atlas, Filter, Scope, SkyTarget, SkyView, SystemId, GENERATOR_VERSION, UNIVERSE_SEED,
@@ -61,6 +64,9 @@ pub use system::{
     BeltKind, FactionId, PlanetClass, ResourceId, StationRole, System, SYSTEM_RULES_VERSION,
 };
 pub use universe::{GalaxyId, GalaxyRecord, Universe, UniverseParams};
+pub use zoom::{
+    ZoomCache, ZoomImage, ZoomKey, ZoomTarget, ZOOM_CACHE, ZOOM_RES, ZOOM_STYLE_VERSION,
+};
 
 /// One galaxy: a seed plus the model derived from the tuning constants.
 #[derive(Clone, Debug)]
