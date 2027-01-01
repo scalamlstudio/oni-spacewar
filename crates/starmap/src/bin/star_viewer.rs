@@ -12,10 +12,12 @@
 //! system is selected). Right: every attribute of the selection at the chosen
 //! observation level (0–3), or all of them with reveal-all (hidden ones
 //! muted and tagged with the level that reveals them). Bottom: a scratch
-//! chart (the current system; load and save a JSON file).
+//! `StarChart` (G4; set the current system, load and save a JSON file;
+//! "Chart's" sets the level to the chart's observation of the selection).
 //!
 //! Keys: 1–4 mode, Up/Down system, PageUp/PageDown galaxy, Esc galaxy only,
-//! [ / ] level, A reveal-all, C set current, S save chart, L load chart.
+//! [ / ] level, A reveal-all, V the chart's level for the selection,
+//! C set current, S save chart, L load chart.
 //!
 //! Options: `--galaxy G` (`3` or `G03`), `--system G00-017`,
 //! `--mode universe|galaxy|sky|zoom`, `--level 0-3`, `--reveal-all`,
@@ -39,11 +41,11 @@ use bevy::ui::RelativeCursorPosition;
 use bevy::window::{PrimaryWindow, WindowResolution};
 
 use galaxy::atlas::galaxy_designation;
-use galaxy::{GalaxyId, SystemId, ZoomCache, ZoomKey, ZOOM_RES};
+use galaxy::{GalaxyId, StarChart, SystemId, ZoomCache, ZoomKey, ZOOM_RES};
 use starmap::sky::galactic_to_world;
 use starmap::viewer::{
-    fmt_pc, galaxy_distance, galaxy_lines, system_lines, visible, Canvas, FilterKind, Filters,
-    GalaxyMap, Line, ScratchChart, UniverseMap, DEV_LEVEL, MAX_LEVEL,
+    fmt_pc, galaxy_distance, galaxy_lines, load_chart, save_chart, system_lines, visible, Canvas,
+    FilterKind, Filters, GalaxyMap, Line, UniverseMap, DEV_LEVEL, MAX_LEVEL,
 };
 use starmap::{atlas, MissionSky, SkyAttached, SkyCamera, StarmapPlugin};
 
@@ -172,12 +174,12 @@ fn main() {
     let a = atlas();
     let chart_path = args.chart.clone().unwrap_or_else(default_chart_path);
     let (chart, status) = if chart_path.exists() {
-        match ScratchChart::load(&chart_path, a) {
+        match load_chart(&chart_path, a) {
             Ok(c) => (c, format!("loaded {}", chart_path.display())),
-            Err(e) => (ScratchChart::new(a), format!("chart not loaded: {e}")),
+            Err(e) => (StarChart::at_home(a), format!("chart not loaded: {e}")),
         }
     } else {
-        (ScratchChart::new(a), "new chart at home".into())
+        (StarChart::at_home(a), "new chart at home".into())
     };
     let mut v = Viewer {
         mode: Mode::Galaxy,
@@ -282,7 +284,7 @@ struct Viewer {
     level: u8,
     reveal_all: bool,
     filters: Filters,
-    chart: ScratchChart,
+    chart: StarChart,
     chart_path: PathBuf,
     status: String,
 }
@@ -372,6 +374,8 @@ enum Action {
     Mode(Mode),
     Level(u8),
     RevealAll,
+    /// The level from the chart's observations of the selection.
+    ChartLevel,
     Filter(FilterKind),
     ClearFilters,
     SetCurrent,
@@ -454,24 +458,31 @@ fn act(v: &mut Viewer, action: Action) {
         Action::Mode(m) => v.mode = m,
         Action::Level(l) => v.level = l.min(MAX_LEVEL),
         Action::RevealAll => v.reveal_all ^= true,
+        Action::ChartLevel => {
+            v.level = match v.system {
+                Some(s) => v.chart.level(s),
+                None => v.chart.galaxy_level(v.galaxy),
+            };
+            v.reveal_all = false;
+        }
         Action::Filter(k) => v.filters.cycle(k),
         Action::ClearFilters => v.filters = Filters::default(),
         Action::SetCurrent => {
             if let Some(s) = v.system {
-                v.chart.current = s;
+                v.chart.arrive(s);
                 v.status = format!("current system {}", designation(s));
             } else {
                 v.status = "select a system to make it current".into();
             }
         }
         Action::Save => {
-            v.status = match v.chart.save(&v.chart_path) {
+            v.status = match save_chart(&v.chart, &v.chart_path) {
                 Ok(()) => format!("saved {}", v.chart_path.display()),
                 Err(e) => format!("save failed: {e}"),
             }
         }
         Action::Load => {
-            v.status = match ScratchChart::load(&v.chart_path, a) {
+            v.status = match load_chart(&v.chart_path, a) {
                 Ok(c) => {
                     v.chart = c;
                     format!("loaded {}", v.chart_path.display())
@@ -559,6 +570,7 @@ fn keys(input: Res<ButtonInput<KeyCode>>, mut v: ResMut<Viewer>) {
             KeyCode::BracketLeft => Action::Level(v.level.saturating_sub(1)),
             KeyCode::BracketRight => Action::Level(v.level + 1),
             KeyCode::KeyA => Action::RevealAll,
+            KeyCode::KeyV => Action::ChartLevel,
             KeyCode::KeyC => Action::SetCurrent,
             KeyCode::KeyS => Action::Save,
             KeyCode::KeyL => Action::Load,
@@ -955,6 +967,7 @@ fn rebuild_ui(
                     button(r, Action::Level(l), l.to_string(), l == v.level);
                 }
                 button(r, Action::RevealAll, "Reveal all", v.reveal_all);
+                button(r, Action::ChartLevel, "Chart's", false);
             });
             for (i, l) in shown.iter().enumerate() {
                 let hidden_here = l.level > v.level;
@@ -985,6 +998,24 @@ fn rebuild_ui(
                     });
                 }
             }
+            let (chart_level, visited) = match v.system {
+                Some(s) => (v.chart.level(s), v.chart.is_visited(s)),
+                None => (v.chart.galaxy_level(v.galaxy), false),
+            };
+            p.spawn((
+                text(
+                    format!(
+                        "chart: level {chart_level}{}",
+                        if visited { ", visited" } else { "" }
+                    ),
+                    12.0,
+                    MUTED,
+                ),
+                Node {
+                    margin: UiRect::top(Val::Px(6.0)),
+                    ..default()
+                },
+            ));
             if !v.reveal_all && hidden > 0 {
                 let more = if v.level == MAX_LEVEL {
                     format!("{hidden} generator values (reveal all)")
@@ -999,7 +1030,7 @@ fn rebuild_ui(
             }
             p.spawn((
                 text(
-                    "1-4 mode | Up/Down system | PgUp/PgDn galaxy\nEsc galaxy | [ ] level | A reveal all\nC set current | S save | L load chart",
+                    "1-4 mode | Up/Down system | PgUp/PgDn galaxy\nEsc galaxy | [ ] level | A reveal all\nV chart's level | C set current | S save | L load chart",
                     11.0,
                     MUTED,
                 ),

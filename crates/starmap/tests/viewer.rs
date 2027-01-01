@@ -2,11 +2,12 @@
 //! attributes per observation level, filters, the scratch chart, picking on
 //! the maps. Small maps keep it fast; no window.
 
+use galaxy::StarChart;
 use galaxy::{GalaxyId, SystemId};
 use starmap::atlas;
 use starmap::viewer::{
-    galaxy_lines, system_lines, visible, FilterKind, Filters, GalaxyMap, ScratchChart, UniverseMap,
-    DEV_LEVEL, MAX_LEVEL,
+    galaxy_lines, load_chart, save_chart, system_lines, visible, FilterKind, Filters, GalaxyMap,
+    UniverseMap, DEV_LEVEL, MAX_LEVEL,
 };
 
 fn texts(lines: &[&starmap::viewer::Line]) -> String {
@@ -124,14 +125,14 @@ fn scratch_chart_round_trips_and_refuses_other_universes() {
     let a = atlas();
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let path = dir.join("star_viewer_chart_test.json");
-    let mut c = ScratchChart::new(a);
+    let mut c = StarChart::at_home(a);
     assert_eq!(c.current, a.home());
-    c.current = a.by_designation("G03-007").unwrap();
-    c.save(&path).unwrap();
-    assert_eq!(ScratchChart::load(&path, a).unwrap(), c);
+    c.arrive(a.by_designation("G03-007").unwrap());
+    save_chart(&c, &path).unwrap();
+    assert_eq!(load_chart(&path, a).unwrap(), c);
     c.universe_seed += 1;
-    c.save(&path).unwrap();
-    assert!(ScratchChart::load(&path, a).is_err());
+    save_chart(&c, &path).unwrap();
+    assert!(load_chart(&path, a).is_err());
     let _ = std::fs::remove_file(path);
 }
 

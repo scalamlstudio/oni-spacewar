@@ -24,6 +24,8 @@
 //! the universe and its systems, addressed by a stable [`SystemId`].
 //! TAKOAI-197 (G2) adds the generated [`System`] record of each one
 //! ([`system`]): physics, planets, belts, stations, traits and names.
+//! TAKOAI-200 (G4) adds the player's [`StarChart`] ([`chart`]): the
+//! current system, observation levels, visited systems and links.
 //! TAKOAI-199 (G5) adds the zoom-in images ([`zoom`]): a system orrery and a
 //! galaxy close-up per observation level, with an in-memory and disk cache.
 //!
@@ -32,6 +34,7 @@
 
 pub mod atlas;
 pub mod catalog;
+pub mod chart;
 pub mod map;
 pub mod model;
 pub mod mood;
@@ -47,6 +50,7 @@ pub use atlas::{
     Atlas, Filter, Scope, SkyTarget, SkyView, SystemId, GENERATOR_VERSION, UNIVERSE_SEED,
 };
 pub use catalog::{Cluster, Lore, Star, StarId, Visible, CLUSTER_GRID};
+pub use chart::{starter_links, ChartError, Link, StarChart, MAX_LEVEL, STARTER_LINKS};
 pub use model::{GalaxyParams, Kind, Model, Spectral};
 pub use mood::{Mood, MoodId, MOODS};
 pub use notable::NOTABLE_COUNT;

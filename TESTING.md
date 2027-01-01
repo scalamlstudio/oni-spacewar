@@ -177,10 +177,12 @@ zoom) and **Zoom** (the zoom-in image of the system, or of the galaxy when
 only the galaxy is selected). Right: every attribute of the selection at the
 observation level (0–3) the buttons pick, or all of them with **Reveal all**
 (hidden ones muted and tagged with the level that reveals them). Bottom: the
-scratch chart (set the selected system as current, save, load).
+scratch star chart (set the selected system as current, save, load; its own
+file, never the game's save). **Chart's** sets the level to the chart's
+observation of the selection.
 
 Keys: 1–4 mode, Up/Down system, PageUp/PageDown galaxy, Esc back to the
-galaxy, [ / ] level, A reveal all, C set current, S save, L load.
+galaxy, [ / ] level, A reveal all, V chart's level, C set current, S save, L load.
 
 Flags: `--galaxy G` (`3` or `G03`), `--system G00-017`,
 `--mode universe|galaxy|sky|zoom`, `--level 0-3`, `--reveal-all`,

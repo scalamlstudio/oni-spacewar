@@ -53,7 +53,8 @@ pub enum Scope {
 }
 
 /// Search filter over generated values; `None` = no constraint. Filters on
-/// player state (observation level, visited) arrive with the `StarChart` (G4).
+/// player state (observation level, visited) on the `StarChart` come with
+/// the telescope (G7).
 /// The record filters (faction onward, TAKOAI-197) generate each candidate's
 /// [`System`].
 #[derive(Clone, Debug, Default)]

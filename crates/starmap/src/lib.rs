@@ -26,7 +26,7 @@ use std::time::Instant;
 use bevy::light::Skybox;
 use bevy::prelude::*;
 use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
-pub use galaxy::{Atlas, SystemId};
+pub use galaxy::{Atlas, GalaxyId, StarChart, SystemId, STARTER_LINKS};
 
 pub use sky::{cube_image, sky_params, SKY_BRIGHTNESS, TO_GALAXY};
 pub use sun::{SkyCamera, Sun, SunLight, BATTLE_STAR_OFFSET_AU};
@@ -40,10 +40,16 @@ pub fn atlas() -> &'static Atlas {
     A.get_or_init(Atlas::shared)
 }
 
-/// The home system: every mission's system until travel exists (G8).
+/// The home system: where a new player's star chart starts (G4).
 pub fn home() -> SystemId {
     static H: OnceLock<SystemId> = OnceLock::new();
     *H.get_or_init(|| atlas().home())
+}
+
+/// A new player's star chart: at [`home`] (TAKOAI-200, plan § 2.4).
+pub fn home_chart() -> StarChart {
+    static C: OnceLock<StarChart> = OnceLock::new();
+    C.get_or_init(|| StarChart::at_home(atlas())).clone()
 }
 
 /// A system by designation (`G00-019`, case-insensitive).

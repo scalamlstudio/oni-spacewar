@@ -9,9 +9,9 @@
 //!   values).
 //! * [`Filters`]: the sidebar's search filters (plan § 1.3) as cycling
 //!   options, turned into a [`galaxy::Filter`].
-//! * [`ScratchChart`]: the viewer's own stand-in for the `StarChart` (G4,
-//!   TAKOAI-200, not merged yet): the current system, loaded from and saved
-//!   to a JSON file. Tunnels and routes arrive with G8.
+//! * [`save_chart`] / [`load_chart`]: a scratch [`StarChart`] (G4) in a
+//!   JSON file: set the current system, load, save. Tunnel editing and
+//!   routes arrive with G8.
 //! * [`GalaxyMap`] / [`UniverseMap`]: the centre images with the systems or
 //!   galaxies drawn on top, and picking a dot from a pixel.
 //!
@@ -22,7 +22,7 @@ use std::path::Path;
 use galaxy::map::{spectral_color, UniverseProjection};
 use galaxy::system::{resource, PLACEHOLDER_FACTIONS};
 use galaxy::universe::dist;
-use galaxy::{Atlas, FactionId, Filter, GalaxyId, ResourceId, System, SystemId};
+use galaxy::{Atlas, FactionId, Filter, GalaxyId, ResourceId, StarChart, System, SystemId};
 
 /// Highest player observation level (3 = surveyed).
 pub const MAX_LEVEL: u8 = 3;
@@ -475,43 +475,24 @@ impl Filters {
 
 // ------------------------------------------------------------------ chart
 
-/// The viewer's scratch chart until the `StarChart` (G4) lands: where the
-/// carrier is. Tunnels and routes (G8) get their own fields then.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ScratchChart {
-    pub universe_seed: u64,
-    pub generator: u32,
-    pub current: SystemId,
+/// The viewer's scratch chart file: a [`StarChart`] (G4) in JSON, the same
+/// serialisation the save uses. Tunnel editing and routes wait for G8.
+pub fn save_chart(chart: &StarChart, path: &Path) -> Result<(), String> {
+    let s = serde_json::to_string_pretty(chart).map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(path, s + "\n").map_err(|e| format!("{}: {e}", path.display()))
 }
 
-impl ScratchChart {
-    /// A chart at the home system.
-    pub fn new(atlas: &Atlas) -> ScratchChart {
-        ScratchChart {
-            universe_seed: atlas.universe().seed,
-            generator: galaxy::GENERATOR_VERSION,
-            current: atlas.home(),
-        }
-    }
-
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        let s = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, s + "\n").map_err(|e| format!("{}: {e}", path.display()))
-    }
-
-    /// Load a chart; refuses one for another universe or a system that
-    /// doesn't exist.
-    pub fn load(path: &Path, atlas: &Atlas) -> Result<ScratchChart, String> {
-        let s = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let c: ScratchChart = serde_json::from_str(&s).map_err(|e| e.to_string())?;
-        if c.universe_seed != atlas.universe().seed {
-            return Err(format!("chart is for universe seed {}", c.universe_seed));
-        }
-        if atlas.star(c.current).is_none() {
-            return Err(format!("{:?} is not a system", c.current));
-        }
-        Ok(c)
-    }
+/// Load a chart file; refuses one that doesn't fit this universe
+/// ([`StarChart::validate`]).
+pub fn load_chart(path: &Path, atlas: &Atlas) -> Result<StarChart, String> {
+    let s = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut c: StarChart = serde_json::from_str(&s).map_err(|e| e.to_string())?;
+    c.validate(atlas).map_err(|e| format!("{e:?}"))?;
+    c.normalize();
+    Ok(c)
 }
 
 // ------------------------------------------------------------------ images

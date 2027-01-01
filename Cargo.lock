@@ -5070,7 +5070,6 @@ dependencies = [
  "bevy",
  "half",
  "oni-galaxy",
- "serde",
  "serde_json",
 ]
 

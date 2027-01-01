@@ -136,13 +136,12 @@ fn enter_loading(
     settings: Option<Res<crate::settings::SettingsFile>>,
     system_flag: Option<Res<crate::flow::SystemFlag>>,
 ) {
-    let mission = save
-        .and_then(|s| s.game.as_ref().map(|g| g.mission_kind))
-        .unwrap_or_default();
+    let game = save.as_deref().and_then(|s| s.game.as_ref());
+    let mission = game.map(|g| g.mission_kind).unwrap_or_default();
     *load = MissionLoad::new(crate::render::battle_image_ids(), deck.next_tip());
     let three_d = battle3d.is_some_and(|b| crate::flow::battle_3d_on(&b, settings.as_deref()));
     if let (true, Some(sky)) = (three_d, sky.as_deref_mut()) {
-        let system = crate::mission::mission_system(system_flag.and_then(|f| f.0));
+        let system = crate::mission::mission_system(system_flag.and_then(|f| f.0), game);
         sky.request(system);
         load.sky = Some(system);
     }
