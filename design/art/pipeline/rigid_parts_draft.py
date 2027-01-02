@@ -60,14 +60,62 @@ for name, part in cfg['parts'].items():
     bpy.ops.object.select_all(action='DESELECT')
     for p in pieces: p.select_set(True)
     bpy.context.view_layer.objects.active = pieces[0]
-    bpy.ops.object.join(); ob = pieces[0]; ob.name = name
+    if len(pieces) > 1: bpy.ops.object.join()
+    ob = pieces[0]; ob.name = name
     world = ob.matrix_world.copy(); ob.parent = rig; ob.parent_type = 'BONE'; ob.parent_bone = part['bone']; ob.matrix_world = world
     created.append(ob)
 for ob in list(scene.objects):
     if ob.type == 'MESH' and ob not in created and ob.name != cfg['accessories']['backpack']:
         bpy.data.objects.remove(ob, do_unlink=True)
+# Recessed articulated covers overlap cut faces as each limb rotates.
+def joint_cover(name, center, scale, bone):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=12, location=center)
+    ob = bpy.context.object; ob.name = name
+    ob.scale = scale
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    ob.data.materials.append(bpy.data.materials['secondary'])
+    world = ob.matrix_world.copy(); ob.parent = rig; ob.parent_type = 'BONE'
+    ob.parent_bone = bone; ob.matrix_world = world
+    created.append(ob)
+
+joint_cover('joint_waist', (0,-.23,-.25), (.43,.32,.31), 'root')
+for side, sign in [('L',1), ('R',-1)]:
+    joint_cover('joint_knee_'+side, (sign*.40,-.20,-.93), (.21,.26,.24), 'leg.'+side)
+    joint_cover('joint_ankle_'+side, (sign*.40,-.22,-1.30), (.19,.23,.18), 'shin.'+side)
+    joint_cover('joint_elbow_'+side, (sign*.85,-.24,.02), (.18,.22,.20), 'arm.'+side)
+
+# Replace inherited recoil and down motions with short recoil and slow drift.
+for t in list(rig.animation_data.nla_tracks):
+    if t.name in ('hit','down'): rig.animation_data.nla_tracks.remove(t)
+for name in ('hit','down'):
+    action = bpy.data.actions.new(name+'_rigid_draft')
+    rig.animation_data.action = action
+    frames = (1, 6, 11) if name == 'hit' else (1, 48, 96)
+    for frame in frames:
+        for pose in rig.pose.bones:
+            pose.rotation_mode = 'XYZ'; pose.rotation_euler = (0,0,0)
+        if name == 'hit' and frame == 6:
+            rig.pose.bones['torso'].rotation_euler.x = -.12
+            rig.pose.bones['arm.L'].rotation_euler.x = -.35
+            rig.pose.bones['arm.R'].rotation_euler.x = -.35
+            rig.pose.bones['forearm.L'].rotation_euler.x = -.20
+            rig.pose.bones['forearm.R'].rotation_euler.x = -.20
+        elif name == 'down':
+            rig.pose.bones['root'].rotation_euler.y = (frame-1)/95*.45
+            rig.pose.bones['torso'].rotation_euler.x = -.06
+            rig.pose.bones['arm.L'].rotation_euler.x = .12
+            rig.pose.bones['arm.R'].rotation_euler.x = .08
+            rig.pose.bones['leg.L'].rotation_euler.x = .10
+            rig.pose.bones['leg.R'].rotation_euler.x = -.08
+            rig.pose.bones['shin.L'].rotation_euler.x = .12
+            rig.pose.bones['shin.R'].rotation_euler.x = .08
+        for pose in rig.pose.bones:
+            pose.keyframe_insert(data_path='rotation_euler', frame=frame, group=pose.name)
+    track = rig.animation_data.nla_tracks.new(); track.name = name
+    track.strips.new(name, 1, action); rig.animation_data.action = None
+for pose in rig.pose.bones: pose.rotation_euler = (0,0,0)
 rig.data.pose_position = 'POSE'
-# The source's NLA tracks remain, but child joint clips are not yet authored.
+# Four inherited clips remain; hit/down are provisional rigid-joint motions.
 for track in rig.animation_data.nla_tracks: track.mute = True
 scene.frame_set(1)
 bpy.ops.object.select_all(action='DESELECT')
@@ -77,13 +125,13 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v2-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v2-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v2-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -92,10 +140,10 @@ for track in rig.animation_data.nla_tracks: track.mute = True
 for track in rig.animation_data.nla_tracks:
     if track.name not in ('hit','down'): continue
     track.mute = False
-    scene.frame_set(12); bpy.context.view_layer.update()
+    scene.frame_set(6 if track.name == 'hit' else 48); bpy.context.view_layer.update()
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v2-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True
