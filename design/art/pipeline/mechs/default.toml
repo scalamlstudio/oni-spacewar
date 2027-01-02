@@ -8,3 +8,61 @@ sharp_edge_degrees = 45.0
 glow_colour = [0.2, 0.9, 1.0, 1.0]
 [accessories]
 backpack = "backpack"
+
+# Source-space coordinates (Blender Z up; front -Y). Each interval clips one
+# source object's geometry in world coordinates; repeated entries are joined.
+[landmarks]
+neck = [0.0, 0.0, 0.55]
+shoulder_L = [0.62, 0.0, 0.45]
+elbow_L = [0.85, -0.24, 0.02]
+wrist_L = [0.86, -0.25, -0.46]
+hip_L = [0.34, -0.1, -0.48]
+knee_L = [0.40, -0.12, -0.93]
+ankle_L = [0.40, -0.15, -1.30]
+
+# Cuts deliberately overlap armature caps/armour; this is an initial fit.
+[parts.head]
+bone = "head"
+sources = [{name="mesh_node", x=[-0.57,0.57], z=[0.55,3.0]}, {name="V visor draft"}]
+[parts.torso]
+bone = "torso"
+sources = [{name="mesh_node", x=[-0.57,0.57], z=[-3.0,0.55]}, {name="Neck inner joint"}]
+[parts.waist]
+bone = "root"
+sources = [{name="Full hip skirt"}, {name="Articulated inner waist"}]
+[parts.upper_arm_L]
+bone = "arm.L"
+sources = [{name="mesh_node", x=[0.57,3.0]}, {name="Contoured shoulder shell L"}, {name="Elbow sleeve.L"}]
+[parts.upper_arm_R]
+bone = "arm.R"
+sources = [{name="mesh_node", x=[-3.0,-0.57]}, {name="Contoured shoulder shell R"}, {name="Elbow sleeve.R"}]
+[parts.forearm_L]
+bone = "forearm.L"
+sources = [{name="Left gauntlet", z=[-0.46,3.0]}]
+[parts.forearm_R]
+bone = "forearm.R"
+sources = [{name="Right gauntlet", z=[-0.46,3.0]}]
+[parts.hand_L]
+bone = "hand.L"
+sources = [{name="Left gauntlet", z=[-3.0,-0.46]}]
+[parts.hand_R]
+bone = "hand.R"
+sources = [{name="Right gauntlet", z=[-3.0,-0.46]}]
+[parts.thigh_L]
+bone = "leg.L"
+sources = [{name="Leg L", z=[-0.93,3.0]}, {name="Hip sleeve.L"}]
+[parts.thigh_R]
+bone = "leg.R"
+sources = [{name="Leg R", z=[-0.93,3.0]}, {name="Hip sleeve.R"}]
+[parts.shin_L]
+bone = "shin.L"
+sources = [{name="Leg L", z=[-1.30,-0.93]}]
+[parts.shin_R]
+bone = "shin.R"
+sources = [{name="Leg R", z=[-1.30,-0.93]}]
+[parts.foot_L]
+bone = "foot.L"
+sources = [{name="Leg L", z=[-3.0,-1.30]}]
+[parts.foot_R]
+bone = "foot.R"
+sources = [{name="Leg R", z=[-3.0,-1.30]}]

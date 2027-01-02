@@ -1,0 +1,101 @@
+"""Exploratory rigid-part build. Does not produce the production GLB.
+
+Run with: blender --background --factory-startup --python rigid_parts_draft.py -- settings repo_root
+"""
+import bpy, bmesh, os, sys, tomllib
+from mathutils import Vector
+args = sys.argv[sys.argv.index('--') + 1:]
+settings_path, root = args
+with open(settings_path, 'rb') as f: cfg = tomllib.load(f)
+bpy.ops.wm.open_mainfile(filepath=os.path.join(root, cfg['source']))
+scene = bpy.context.scene
+rig = bpy.data.objects[cfg['rig']]
+rig.data.pose_position = 'REST'
+for track in rig.animation_data.nla_tracks: track.mute = True
+scene.frame_set(1)
+bpy.context.view_layer.update()
+# Keep existing shared root/torso/head/arm/leg names, extending the hierarchy.
+bpy.ops.object.select_all(action='DESELECT')
+rig.select_set(True); bpy.context.view_layer.objects.active = rig
+bpy.ops.object.mode_set(mode='EDIT')
+land = cfg['landmarks']
+for side, sign in [('L', 1), ('R', -1)]:
+    def point(name):
+        p = list(land[name + '_L']); p[0] *= sign; return p
+    for name, head, tail, parent in [
+        ('forearm.'+side, point('elbow'), point('wrist'), 'arm.'+side),
+        ('hand.'+side, point('wrist'), [sign*.86,-.25,-.68], 'forearm.'+side),
+        ('shin.'+side, point('knee'), point('ankle'), 'leg.'+side),
+        ('foot.'+side, point('ankle'), [sign*.4,-.5,-1.4], 'shin.'+side)]:
+        b = rig.data.edit_bones.new(name); b.head = head; b.tail = tail
+        b.parent = rig.data.edit_bones[parent]
+bpy.ops.object.mode_set(mode='OBJECT')
+# Bake each selected source in world coordinates, preserving materials, and clip
+# with source-space planes. Cap newly cut boundary loops before joining pieces.
+def clipped_piece(spec):
+    source = bpy.data.objects[spec['name']]
+    evaluated = source.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    mesh = bpy.data.meshes.new_from_object(evaluated, preserve_all_data_layers=True, depsgraph=bpy.context.evaluated_depsgraph_get())
+    mesh.transform(evaluated.matrix_world)
+    bm = bmesh.new(); bm.from_mesh(mesh)
+    for axis, idx in [('x',0), ('y',1), ('z',2)]:
+        if axis not in spec: continue
+        for value, keep_above in [(spec[axis][0], True), (spec[axis][1], False)]:
+            normal = Vector((0,0,0)); normal[idx] = 1
+            co = Vector((0,0,0)); co[idx] = value
+            result = bmesh.ops.bisect_plane(bm, geom=list(bm.verts)+list(bm.edges)+list(bm.faces),
+                dist=1e-5, plane_co=co, plane_no=normal,
+                clear_inner=keep_above, clear_outer=not keep_above)
+            cut_edges = [e for e in result['geom_cut'] if isinstance(e, bmesh.types.BMEdge) and e.is_boundary]
+            if cut_edges: bmesh.ops.holes_fill(bm, edges=cut_edges, sides=0)
+    bm.to_mesh(mesh); bm.free(); mesh.update()
+    if not mesh.polygons:
+        bpy.data.meshes.remove(mesh); return None
+    ob = bpy.data.objects.new('piece', mesh); bpy.context.collection.objects.link(ob)
+    return ob
+created = []
+for name, part in cfg['parts'].items():
+    pieces = [p for p in (clipped_piece(s) for s in part['sources']) if p]
+    if not pieces: raise RuntimeError('Empty part: '+name)
+    bpy.ops.object.select_all(action='DESELECT')
+    for p in pieces: p.select_set(True)
+    bpy.context.view_layer.objects.active = pieces[0]
+    bpy.ops.object.join(); ob = pieces[0]; ob.name = name
+    world = ob.matrix_world.copy(); ob.parent = rig; ob.parent_type = 'BONE'; ob.parent_bone = part['bone']; ob.matrix_world = world
+    created.append(ob)
+for ob in list(scene.objects):
+    if ob.type == 'MESH' and ob not in created and ob.name != cfg['accessories']['backpack']:
+        bpy.data.objects.remove(ob, do_unlink=True)
+rig.data.pose_position = 'POSE'
+# The source's NLA tracks remain, but child joint clips are not yet authored.
+for track in rig.animation_data.nla_tracks: track.mute = True
+scene.frame_set(1)
+bpy.ops.object.select_all(action='DESELECT')
+rig.select_set(True)
+for ob in created: ob.select_set(True)
+mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
+bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
+bpy.context.view_layer.objects.active = rig
+out = os.path.join(root,'design/art/pipeline')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+rig.data.pose_position = 'REST'
+for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
+    scene.camera.location=loc
+    scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-draft-'+name+'.png')
+    bpy.ops.render.render(write_still=True)
+print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
+# Stress views are a diagnostic only: these are still the source's old clips.
+rig.data.pose_position = 'POSE'
+for track in rig.animation_data.nla_tracks: track.mute = True
+for track in rig.animation_data.nla_tracks:
+    if track.name not in ('hit','down'): continue
+    track.mute = False
+    scene.frame_set(12); bpy.context.view_layer.update()
+    for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
+        scene.camera.location=loc
+        scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-draft-'+track.name+'-'+name+'.png')
+        bpy.ops.render.render(write_still=True)
+    track.mute = True

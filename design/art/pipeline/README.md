@@ -7,3 +7,9 @@ nice -n 10 "$HOME/Library/Application Support/Steam/steamapps/common/Blender/Ble
 ```
 
 The TOML records the source, expected rig, mirror axis, target height, triangle budget, sharp-edge threshold, glow colour, and selected backpack. The latter settings are placeholders for later stages; the audit currently only reads the source, rig and mirror axis. The JSON report lists source mesh objects, materials, vertex groups, bone hierarchy, clips and triangle count. The audit does not prove symmetry or a valid game contract.
+
+## Rigid-part prototype
+
+Run `rigid_parts_draft.py` with the same arguments in place of `mech_pipeline.py`. It reads each part's sources and axis-aligned cut intervals from TOML, caps newly created boundary edges where possible, joins those pieces, and bone-parents them to the extended source rig. Landmarks define the new child bones. The output is explicitly a draft; its existing source clips are not yet adapted to the new joints, its material and scale settings are not yet applied, and its cuts have not been verified watertight. The prototype renders rest views and three hit/down angles. Build the labeled stress board with `swift design/art/pipeline/pose_board_draft.swift "$PWD/design/art/pipeline"`.
+
+The current stress board shows large waist and leg gaps and an illuminated down pose. Fix the rig pivots and joint overlap, author the required clips and glow state, then implement symmetry/contract checks and the production export before requesting review.
