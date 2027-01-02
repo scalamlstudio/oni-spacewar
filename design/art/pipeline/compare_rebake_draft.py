@@ -30,11 +30,13 @@ class Asset:
    if i not in out:out[i]=(calc(self.parents[i]) @ self.matrix(props[i])) if i in self.parents else self.matrix(props[i])
    return out[i]
   return [calc(i) for i in range(len(self.nodes))]
-a,b=(Asset(p) for p in sys.argv[sys.argv.index('--')+1:]); names=['torso','thigh_L','shin_L','upper_arm_R','backpack']; worst=0
+a,b=(Asset(p) for p in sys.argv[sys.argv.index('--')+1:]); names=['torso','thigh_L','shin_L','upper_arm_R','backpack']; worst=0; socketworst=0
 for aa,bb in zip(a.j['animations'],b.j['animations']):
  assert aa['name']==bb['name']; duration=max(a.vals(s['input'])[-1][0] for s in aa['samplers']); maxerr=0
  for t in (0,duration*.125,duration*.5,duration*.875,duration):
   wa,wb=a.world(aa,t),b.world(bb,t)
+  sa=next(i for i,n in enumerate(a.nodes) if n.get('name')=='backpack_mount'); sb=next(i for i,n in enumerate(b.nodes) if n.get('name')=='backpack_mount')
+  socketworst=max(socketworst,max(abs(wa[sa][r][c]-wb[sb][r][c]) for r in range(4) for c in range(4)))
   for name in names:
    ia=next(i for i,n in enumerate(a.nodes) if n.get('name')==name and 'mesh' in n); ib=next(i for i,n in enumerate(b.nodes) if n.get('name')==name and 'mesh' in n)
    pa=a.j['meshes'][a.nodes[ia]['mesh']]['primitives']; pb=b.j['meshes'][b.nodes[ib]['mesh']]['primitives']
@@ -42,5 +44,6 @@ for aa,bb in zip(a.j['animations'],b.j['animations']):
     va=a.vals(p['attributes']['POSITION']);vb=b.vals(q['attributes']['POSITION']); assert len(va)==len(vb)
     for k in (0,len(va)//2,len(va)-1):maxerr=max(maxerr,(wa[ia] @ Vector(va[k])-wb[ib] @ Vector(vb[k])).length)
  print(aa['name'],'max selected vertex error m',maxerr); worst=max(worst,maxerr)
-print('max error',worst,'; selected vertices/times only; socket semantics and morphs not tested')
+print('max error',worst,'; selected vertices/times only; morphs not tested')
+print('socket maximum matrix component difference',socketworst,'; selected times only')
 assert worst<.002, 'rebaked animation does not match within 2 mm'

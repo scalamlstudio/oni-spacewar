@@ -2,7 +2,8 @@
 
 Run under Blender Python with input and output after --. Transformed rest
 meshes become global-space geometry while animated bones receive compensating
-TRS tracks. This changes the meaning of an empty socket's origin; do not ship.
+TRS tracks. Optional --preserve-socket retains the mount basis; no variant
+is production-ready. --strip-skin removes the original unused skin.
 """
 import bpy, json, struct, sys, bisect
 from pathlib import Path
@@ -33,11 +34,21 @@ def globals_for(local):
   return out[i]
  return [glob(i) for i in range(len(nodes))]
 restlocal=[trs(n) for n in nodes]; rest=globals_for(restlocal)
+# Optional socket basis preserves the mount's original rest transform. This
+# makes swaps meaningful but knowingly fails the current identity-only checker.
+mount=next(i for i,n in enumerate(nodes) if n.get('name')=='backpack_mount')
+def beneath_mount(i):
+ while True:
+  if i==mount:return True
+  if i not in parents:return False
+  i=parents[i]
+socket_basis=rest[mount] if '--preserve-socket' in options else Matrix.Identity(4)
+basis=[socket_basis if beneath_mount(i) else Matrix.Identity(4) for i in range(len(nodes))]
 # Meshes in this draft are unique to nodes and are not skinned.
 meshnodes=[(i,n['mesh']) for i,n in enumerate(nodes) if 'mesh' in n]
 assert len(meshnodes)==len({m for _,m in meshnodes}) and all('skin' not in nodes[i] for i,_ in meshnodes)
 for i,mi in meshnodes:
- m=rest[i]; normal=m.to_3x3().inverted().transposed(); linear=m.to_3x3()
+ m=basis[i].inverted() @ rest[i]; normal=m.to_3x3().inverted().transposed(); linear=m.to_3x3()
  for p in j['meshes'][mi]['primitives']:
   attrs=p['attributes']; positions=[tuple(m @ Vector(v)) for v in values(attrs['POSITION'])]; attrs['POSITION']=add(positions,'VEC3',True)
   if 'NORMAL' in attrs: attrs['NORMAL']=add([tuple((normal @ Vector(v)).normalized()) for v in values(attrs['NORMAL'])],'VEC3')
@@ -85,9 +96,12 @@ for anim in j['animations']:
 if '--strip-skin' in options: j.pop('skins',None)
 for n in nodes:
  for k in ('matrix','translation','rotation','scale'): n.pop(k,None)
+if '--preserve-socket' in options:
+ loc,rot,scale=socket_basis.decompose()
+ nodes[mount]['translation']=list(loc);nodes[mount]['rotation']=[rot.x,rot.y,rot.z,rot.w];nodes[mount]['scale']=list(scale)
 while len(binary)%4: binary.append(0)
 j['buffers'][0]['byteLength']=len(binary)
 js=json.dumps(j,separators=(',',':')).encode(); js+=b' '*((-len(js))%4)
 output=struct.pack('<III',0x46546c67,2,12+8+len(js)+8+len(binary))+struct.pack('<II',len(js),0x4e4f534a)+js+struct.pack('<II',len(binary),0x004e4942)+binary
 Path(dst).write_bytes(output)
-print('EXPERIMENT: socket origins are reset; do not use as production accessory mounts')
+print('EXPERIMENT:', 'socket rest basis retained' if '--preserve-socket' in options else 'socket origin reset', '; not production')
