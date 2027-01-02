@@ -205,6 +205,15 @@ the save's current system (a debug key until the carrier places it). As with the
 workspace and running `$CARGO_TARGET_DIR/debug/star_viewer` avoids a Bevy
 feature rebuild.
 
+## Command Console board
+
+    oni-spacewar --console-board OUT.png
+
+The Command Console's Missions panel (TAKOAI-207) at home, the nearest
+system offering a Guardian Hunt and a quiet system, rendered offscreen (no
+window, no sound) and stacked into one 1280×1410 PNG (~10 s in a debug
+build). Use it to check the offers per system without playing the carrier.
+
 ## Knobs
 
 - `SYNC_MINUTES` (ci/check.sh): default-run SyncTest length, default 0.1667.

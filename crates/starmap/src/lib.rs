@@ -39,6 +39,7 @@ pub use galaxy::{
 };
 
 pub use galaxy::wormhole;
+pub use galaxy::{missions, MissionOffer, OfferKind};
 pub use sky::{cube_image, sky_params, SKY_BRIGHTNESS, TO_GALAXY};
 pub use sun::{SkyCamera, Sun, SunLight, BATTLE_STAR_OFFSET_AU};
 pub use telescope::Target;
