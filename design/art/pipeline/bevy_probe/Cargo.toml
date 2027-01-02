@@ -2,6 +2,7 @@
 name = "mech-bevy-probe"
 version = "0.1.0"
 edition = "2021"
+default-run = "mech-bevy-probe"
 [workspace]
 [dependencies]
 bevy = "=0.19.1"
