@@ -1,5 +1,13 @@
-use bevy::{prelude::*, asset::AssetPlugin, window::{ExitCondition, WindowPlugin}, winit::WinitPlugin, time::TimeUpdateStrategy, mesh::morph::MorphWeights};
+use bevy::{animation::AnimationTargetId, prelude::*, asset::AssetPlugin, window::{ExitCondition, WindowPlugin}, winit::WinitPlugin, time::TimeUpdateStrategy, mesh::{morph::MorphWeights, skinning::SkinnedMesh}};
 use std::{time::Duration, thread};
+fn bone_rotation(world: &mut World, name: &str) -> Quat {
+    let mut sq = world.query::<&SkinnedMesh>();
+    let joints: std::collections::HashSet<Entity> = sq.iter(world).flat_map(|s| s.joints.iter().copied()).collect();
+    let mut q = world.query::<(Entity, &Name, &Transform, Option<&AnimationTargetId>, Option<&ChildOf>)>();
+    let matches: Vec<_> = q.iter(world).filter(|(e,n,_,target,parent)| n.as_str()==name && (joints.contains(e) || (joints.is_empty() && target.is_some() && parent.and_then(|p| world.get::<Name>(p.parent())).is_none_or(|p| p.as_str()!=name)))).map(|(_,_,t,_,_)| t.rotation).collect();
+    assert_eq!(matches.len(), 1, "expected one bone named {name}; found {}", matches.len());
+    matches[0]
+}
 fn main() {
     let root = std::env::current_dir().unwrap().to_string_lossy().into_owned();
     let path = std::env::args().nth(1).unwrap_or("design/art/pipeline/mech-rigid-parts-v12-draft.glb".to_owned());
@@ -34,11 +42,9 @@ fn main() {
             player.stop_all(); player.play(indices[i]).repeat();
         }
         app.update();
-        let mut q = app.world_mut().query::<(&Name, &Transform)>();
-        let start = q.iter(app.world()).filter(|(n,_)| n.as_str()==bone).map(|(_,t)| t.rotation).next().expect("bone missing");
+        let start = bone_rotation(app.world_mut(), bone);
         for _ in 0..9 { app.update(); }
-        let mut q = app.world_mut().query::<(&Name, &Transform)>();
-        let rot = q.iter(app.world()).filter(|(n,_)| n.as_str()==bone).map(|(_,t)| t.rotation).next().expect("bone missing");
+        let rot = bone_rotation(app.world_mut(), bone);
         let mut q = app.world_mut().query::<(&Name, &MorphWeights)>();
         let weights: Vec<_> = q.iter(app.world()).map(|(n,w)| (n.to_string(), w.weights().to_vec())).collect();
         let expected = if name=="down" { 1.0 } else { 0.0 };
