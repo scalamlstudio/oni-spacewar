@@ -78,13 +78,26 @@ def joint_cover(name, center, scale, bone, segments=20, rings=12):
     ob.parent_bone = bone; ob.matrix_world = world
     created.append(ob)
 
+def armour_plate(name, front, bone):
+    # Shallow polygonal plates sit across the cut rather than forming knobs.
+    verts=front+[(x,y+.045,z) for x,y,z in front]
+    faces=[(0,1,2,3),(7,6,5,4),(0,4,5,1),(1,5,6,2),(2,6,7,3),(3,7,4,0)]
+    mesh=bpy.data.meshes.new(name+'_mesh'); mesh.from_pydata(verts,[],faces); mesh.update()
+    bm=bmesh.new(); bm.from_mesh(mesh); bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces)); bm.to_mesh(mesh); bm.free(); mesh.update()
+    ob=bpy.data.objects.new(name,mesh); bpy.context.collection.objects.link(ob)
+    ob.data.materials.append(bpy.data.materials['primary'])
+    bevel=ob.modifiers.new('edge bevel','BEVEL'); bevel.width=.015; bevel.segments=2
+    world=ob.matrix_world.copy(); ob.parent=rig; ob.parent_type='BONE'; ob.parent_bone=bone; ob.matrix_world=world
+    created.append(ob)
+
 joint_cover('joint_waist', (0,-.48,-.25), (.43,.40,.31), 'root')
 joint_cover('waist_seam_cap', (0,-.76,-.30), (.28,.08,.075), 'root', 12, 8)
 for side, sign in [('L',1), ('R',-1)]:
     joint_cover('joint_knee_'+side, (sign*.40,-.31,-.93), (.20,.23,.25), 'leg.'+side)
-    joint_cover('knee_seam_cap_'+side, (sign*.40,-.68,-.84), (.19,.055,.10), 'leg.'+side, 12, 8)
+    armour_plate('knee_seam_cap_'+side, [(sign*x,y,z) for x,y,z in [(0.23,-.71,-.81),(.56,-.71,-.81),(.54,-.72,-.99),(.25,-.72,-.99)]], 'leg.'+side)
     joint_cover('joint_ankle_'+side, (sign*.40,-.30,-1.30), (.15,.15,.15), 'shin.'+side)
     joint_cover('joint_elbow_'+side, (sign*.85,-.25,.02), (.14,.12,.16), 'arm.'+side)
+    armour_plate('shoulder_overlay_'+side, [(sign*x,y,z) for x,y,z in [(.67,-.57,.75),(1.16,-.54,.72),(1.20,-.53,.61),(.71,-.58,.62)]], 'arm.'+side)
 
 # A shallow tapered chest plate echoes the central concept panel. It is
 # attached to the torso bone and can be adjusted independently in this draft.
@@ -226,8 +239,8 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v13-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v13-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v14-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v14-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for overlay in glow_overlays:
     for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute=True
@@ -236,7 +249,7 @@ bpy.context.view_layer.update()
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v13-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v14-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -252,6 +265,6 @@ for track in rig.animation_data.nla_tracks:
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v13-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v14-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True
