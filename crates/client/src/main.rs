@@ -19,6 +19,7 @@ mod art;
 mod audio;
 mod carrier;
 mod codex;
+mod console_board;
 mod flow;
 mod fx;
 mod input;
@@ -440,6 +441,12 @@ struct MatchboxSocket(WebRtcSocket);
 struct AppArgs(Args);
 
 fn main() {
+    // `--console-board OUT.png` (TAKOAI-207): the Console's offers at three
+    // systems, offscreen, then quit.
+    if let Some(out) = console_board::arg() {
+        console_board::run(out);
+        return;
+    }
     let args = parse_args();
     if let Some(system) = args.chart_current {
         // Before the flow loads the save, so this run already flies there.

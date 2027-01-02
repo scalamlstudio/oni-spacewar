@@ -214,9 +214,36 @@ pub fn config_from_save(save: &SaveGame, kill_target: Option<u32>) -> MissionCon
         }],
         seed,
         kill_target,
-        density_tier: sim::space::DEFAULT_TIER,
+        density_tier: chosen_offer(save)
+            .map(|o| o.tier)
+            .unwrap_or(sim::space::DEFAULT_TIER),
         system: save.star_chart.current,
     }
+}
+
+/// The sim's mission kind of a system's offer.
+pub fn offer_kind(kind: starmap::OfferKind) -> MissionType {
+    match kind {
+        starmap::OfferKind::Elimination => MissionType::Elimination,
+        starmap::OfferKind::GuardianHunt => MissionType::GuardianHunt,
+    }
+}
+
+/// The missions on offer where the save's carrier is (star system plan
+/// § 4.4, TAKOAI-207): `starmap::missions::offers` at the chart's current system for
+/// the next mission. Empty at a quiet system.
+pub fn offers(save: &SaveGame) -> Vec<starmap::MissionOffer> {
+    starmap::missions::offers(starmap::atlas(), &save.star_chart, save.mission_count)
+}
+
+/// The offer the next launch flies: the one of the saved mission kind,
+/// else the first on offer; `None` at a quiet system.
+pub fn chosen_offer(save: &SaveGame) -> Option<starmap::MissionOffer> {
+    let all = offers(save);
+    all.iter()
+        .find(|o| offer_kind(o.kind) == save.mission_kind)
+        .or(all.first())
+        .cloned()
 }
 
 pub fn sim_loadouts(config: &MissionConfig) -> Vec<Loadout> {
@@ -359,10 +386,64 @@ pub fn sim_outcome(sim: &SimState) -> Option<MissionOutcome> {
 mod tests {
     use super::*;
 
+    /// A save whose carrier is at `designation`.
+    fn save_at(designation: &str) -> SaveGame {
+        let mut save = SaveGame::default();
+        save.star_chart
+            .arrive(starmap::by_designation(designation).unwrap());
+        save
+    }
+
+    /// TAKOAI-207: a mission launched from an offer flies the system's tier
+    /// (its threat); `--tier` still wins; home's patrol is tier 1.
+    #[test]
+    fn a_mission_launched_from_an_offer_uses_the_systems_tier() {
+        let save = save_at("G00-026");
+        let threat = starmap::atlas()
+            .system(save.star_chart.current)
+            .unwrap()
+            .traits
+            .threat;
+        assert_eq!(threat, 3);
+        let offer = chosen_offer(&save).unwrap();
+        assert_eq!(offer.tier, 3);
+        let config = config_from_save(&save, None);
+        assert_eq!(config.density_tier, 3);
+        assert_eq!(launch_space(&config).params.density.tier, 3);
+        let tier = |flag: Option<u8>| {
+            crate::flow::launch_tier(
+                Some(&crate::flow::DensityTier(flag)),
+                Some(offer.tier),
+                None,
+            )
+        };
+        assert_eq!((tier(None), tier(Some(5))), (3, 5));
+        assert_eq!(
+            crate::flow::launch_tier(None, None, None),
+            sim::space::DEFAULT_TIER
+        );
+        assert_eq!(config_from_save(&SaveGame::default(), None).density_tier, 1);
+    }
+
+    /// A quiet system (no threat, no fissures) offers no combat; the
+    /// Console lists nothing to launch there.
+    #[test]
+    fn a_quiet_system_offers_nothing_to_launch() {
+        let save = save_at("G00-036");
+        assert!(offers(&save).is_empty());
+        assert!(crate::carrier::offered_kinds(Some(&save)).is_empty());
+        assert_eq!(
+            crate::carrier::offered_kinds(Some(&SaveGame::default())),
+            [MissionType::Elimination]
+        );
+    }
+
     #[test]
     fn the_3d_battle_is_built_from_the_config_and_reports_its_goal() {
         let save = SaveGame::default();
-        let config = config_from_save(&save, None);
+        let mut config = config_from_save(&save, None);
+        // Home's patrol is tier 1 (one priority target); two targets here.
+        config.density_tier = sim::space::DEFAULT_TIER;
         let mut world = launch_space(&config);
         assert_eq!(world.ships.len(), 1);
         assert_eq!(world.params.seed, config.seed);

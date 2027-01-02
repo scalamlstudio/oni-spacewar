@@ -27,8 +27,10 @@ use crate::atlas::{Atlas, SystemId};
 use crate::chart::{Link, StarChart};
 use crate::universe::dist;
 
-/// Tier 1 reach: same galaxy, pc (plan § 4.2).
-pub const TUNNEL_RANGE_1: f64 = 2_000.0;
+/// Tier 1 reach: same galaxy, pc (plan § 4.2 said 2 kpc; raised to 5 kpc in
+/// TAKOAI-207 because home's nearest non-starter system is 4.2 kpc away, so
+/// at 2 kpc home could open no new tunnel at tier 1).
+pub const TUNNEL_RANGE_1: f64 = 5_000.0;
 /// Tier 2 reach: same galaxy, pc.
 pub const TUNNEL_RANGE_2: f64 = 10_000.0;
 /// Tier 3 reach: also other galaxies whose centre is this close to the

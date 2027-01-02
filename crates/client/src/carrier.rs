@@ -2365,9 +2365,17 @@ fn carrier_input(
                 _ => digit,
             }
             .filter(|&i| i < n);
+            // The kinds on offer at the carrier's system (TAKOAI-207), read
+            // only on a pick or a launch.
+            let offered = || offered_kinds(save.game.as_ref());
             let picked_mission = match clicked {
-                Some(Click::Mission(i)) => MissionKind::ALL.get(i).copied(),
-                _ if keys.just_pressed(KeyCode::KeyM) => Some(mission.next()),
+                Some(Click::Mission(i)) => offered().get(i).copied(),
+                _ if keys.just_pressed(KeyCode::KeyM) => {
+                    let kinds = offered();
+                    let at = kinds.iter().position(|k| k == mission);
+                    at.map_or(kinds.first(), |i| kinds.get((i + 1) % kinds.len()))
+                        .copied()
+                }
                 _ => None,
             };
             if back || leave {
@@ -2380,7 +2388,7 @@ fn carrier_input(
                 *ship = (*ship + n - 1) % n;
             } else if right {
                 *ship = (*ship + 1) % n;
-            } else if confirm || clicked == Some(Click::Launch) {
+            } else if (confirm || clicked == Some(Click::Launch)) && offered().contains(mission) {
                 next = Some(launch_prep(
                     *ship,
                     *mission,
@@ -2819,7 +2827,15 @@ pub fn interact_with(hotspot: Hotspot, game: Option<&mut SaveGame>, overlay: &mu
                 .as_ref()
                 .map(|g| ship_index(&g.selected_battleship))
                 .unwrap_or(0),
-            mission: game.as_ref().map(|g| g.mission_kind).unwrap_or_default(),
+            // The saved mission when this system offers it, else its first.
+            mission: game
+                .as_ref()
+                .map(|g| {
+                    crate::mission::chosen_offer(g)
+                        .map(|o| crate::mission::offer_kind(o.kind))
+                        .unwrap_or(g.mission_kind)
+                })
+                .unwrap_or_default(),
         },
         Hotspot::Berth(index) => Overlay::Loadout {
             index,
@@ -2830,6 +2846,32 @@ pub fn interact_with(hotspot: Hotspot, game: Option<&mut SaveGame>, overlay: &mu
         Hotspot::UpgradeBench => Overlay::workshop(0, String::new()),
         Hotspot::SampleAnalyzer => Overlay::None,
     };
+}
+
+/// The mission kinds on offer at the save's current system, in the
+/// Console's order (none at a quiet system, or without a save).
+pub fn offered_kinds(game: Option<&SaveGame>) -> Vec<MissionKind> {
+    game.map(|g| {
+        crate::mission::offers(g)
+            .iter()
+            .map(|o| crate::mission::offer_kind(o.kind))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The Console's header line for the carrier's system, e.g.
+/// `System G00-019 | threat 0 | fissure activity 0`.
+pub fn console_system_line(game: &SaveGame) -> String {
+    let id = game.star_chart.current;
+    let designation = starmap::designation(id);
+    match starmap::atlas().system(id) {
+        Some(s) => format!(
+            "System {designation} | threat {} | fissure activity {}",
+            s.traits.threat, s.traits.fissure_activity
+        ),
+        None => format!("System {designation}"),
+    }
 }
 
 /// The mission screen's Launch prep: battleship [`SHIPS`]`[ship]` and
@@ -3457,6 +3499,196 @@ fn hide_held(overlay: Res<Overlay>, mut sprites: Query<(&ItemSprite, &mut Visibi
     }
 }
 
+/// What the Command Console's Missions panel shows (TAKOAI-207): the save,
+/// the picks, the offers at the carrier's system and each offer's 3D tier.
+pub struct MissionsPanel<'a> {
+    pub game: &'a SaveGame,
+    pub ship: usize,
+    pub mission: MissionKind,
+    pub offers: Vec<starmap::MissionOffer>,
+    /// The 3D density tier each offer launches at (`None`: the 2D battle).
+    pub tiers_3d: Vec<Option<u8>>,
+    pub kill_target: u32,
+}
+
+impl<'a> MissionsPanel<'a> {
+    pub fn new(
+        game: &'a SaveGame,
+        ship: usize,
+        mission: MissionKind,
+        three_d: bool,
+        tier: Option<&flow::DensityTier>,
+        settings: Option<&crate::settings::SettingsFile>,
+        kill_target: u32,
+    ) -> Self {
+        let offers = crate::mission::offers(game);
+        let tiers_3d = offers
+            .iter()
+            .map(|o| three_d.then(|| flow::launch_tier(tier, Some(o.tier), settings)))
+            .collect();
+        MissionsPanel {
+            game,
+            ship,
+            mission,
+            offers,
+            tiers_3d,
+            kill_target,
+        }
+    }
+}
+
+/// The Command Console's Missions panel: the system line, its offers (or
+/// the quiet text), the battleship pick and its loadout.
+pub fn spawn_missions_panel(commands: &mut Commands, panel: &MissionsPanel, marker: impl Bundle) {
+    let panel_bg = BackgroundColor(Color::srgba(0.03, 0.05, 0.08, 0.94));
+    let border = BorderColor::all(Color::srgb(0.35, 0.52, 0.58));
+    let font = |size: f32, color: Color| {
+        (
+            TextFont {
+                font_size: FontSize::Px(size),
+                ..default()
+            },
+            TextColor(color),
+        )
+    };
+    let MissionsPanel {
+        game,
+        ship,
+        mission,
+        offers,
+        tiers_3d,
+        kill_target,
+    } = panel;
+    let chosen = &SHIPS[*ship];
+    let gun = gun_of(game, *ship);
+    let levels = workshop::levels(game);
+    commands
+        .spawn((
+            marker,
+            panel_bg,
+            border,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(60),
+                right: px(60),
+                top: px(84),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(px(14)),
+                row_gap: px(10),
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Text::new("Command Console - Missions"),
+                font(22.0, Color::WHITE),
+            ));
+            p.spawn((
+                Text::new(console_system_line(game)),
+                font(15.0, Color::srgb(0.6, 0.85, 0.95)),
+            ));
+            if offers.is_empty() {
+                p.spawn((
+                    Text::new(starmap::missions::QUIET_TEXT),
+                    font(16.0, Color::srgb(0.95, 0.85, 0.45)),
+                ));
+            } else {
+                p.spawn((
+                    Text::new("Missions on offer here  [Click / M]"),
+                    font(15.0, Color::srgb(0.7, 0.76, 0.8)),
+                ));
+            }
+            p.spawn(Node {
+                column_gap: px(10),
+                ..default()
+            })
+            .with_children(|row| {
+                for (i, offer) in offers.iter().enumerate() {
+                    let m = &crate::mission::offer_kind(offer.kind);
+                    let tier_3d = tiers_3d[i];
+                    row.spawn((
+                        Button,
+                        Click::Mission(i),
+                        pick_card(*m == *mission),
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            padding: UiRect::axes(px(10), px(6)),
+                            border: UiRect::all(px(1)),
+                            row_gap: px(4),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|c| {
+                        c.spawn((Text::new(m.name()), font(18.0, Color::WHITE)));
+                        c.spawn((
+                            Text::new(mission_brief(*m, *kill_target, tier_3d)),
+                            font(14.0, Color::srgb(0.95, 0.85, 0.45)),
+                        ));
+                        c.spawn((
+                            Text::new(starmap::missions::offer_line(offer)),
+                            font(13.0, Color::srgb(0.75, 0.8, 0.85)),
+                        ));
+                    });
+                }
+            });
+            p.spawn((
+                Text::new("Battleship  [Click / 1-2 / A D]"),
+                font(15.0, Color::srgb(0.7, 0.76, 0.8)),
+            ));
+            p.spawn(Node {
+                column_gap: px(10),
+                ..default()
+            })
+            .with_children(|row| {
+                for (i, info) in SHIPS.iter().enumerate() {
+                    row.spawn((
+                        Button,
+                        Click::Pick(i),
+                        pick_card(i == *ship),
+                        Node {
+                            padding: UiRect::axes(px(12), px(5)),
+                            border: UiRect::all(px(1)),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|b| {
+                        b.spawn((
+                            Text::new(format!("{} {}", i + 1, info.name)),
+                            font(17.0, Color::WHITE),
+                        ));
+                    });
+                }
+            });
+            p.spawn((
+                Text::new(format!(
+                    "{} loadout (change it at the {} Berth):",
+                    chosen.name, chosen.name
+                )),
+                font(15.0, Color::srgb(0.7, 0.76, 0.8)),
+            ));
+            p.spawn((
+                Text::new(ship_card_fitted(
+                    chosen,
+                    levels,
+                    gun,
+                    modules::sim_modules(game, chosen.id),
+                )),
+                font(14.0, Color::srgb(0.82, 0.86, 0.9)),
+            ));
+            p.spawn(Node {
+                column_gap: px(10),
+                ..default()
+            })
+            .with_children(|row| {
+                if !offers.is_empty() {
+                    text_button(row, Click::Launch, "[Click / E] Launch prep");
+                }
+                text_button(row, Click::Leave, "[Click / X] Close");
+            });
+        });
+}
+
 /// Items in the way of a room's doorway pulse ("the blocking items
 /// flash").
 fn flash_blockers(time: Res<Time>, mut flashing: Query<&mut Sprite, With<Flash>>) {
@@ -3642,7 +3874,6 @@ fn sync_overlay(
     ),
 ) {
     let three_d = flow::battle_3d_on(&battle3d, settings.as_deref());
-    let tier_3d = three_d.then(|| flow::density_tier(tier.as_deref(), settings.as_deref()));
     if !overlay.is_changed() {
         return;
     }
@@ -3746,119 +3977,16 @@ fn sync_overlay(
                 });
         }
         Overlay::Missions { ship, mission } => {
-            let chosen = &SHIPS[*ship];
-            let gun = gun_of(&game, *ship);
-            commands
-                .spawn((
-                    ScreenEntity,
-                    OverlayUi,
-                    panel_bg,
-                    border,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(60),
-                        right: px(60),
-                        top: px(84),
-                        flex_direction: FlexDirection::Column,
-                        padding: UiRect::all(px(14)),
-                        row_gap: px(10),
-                        border: UiRect::all(px(1)),
-                        ..default()
-                    },
-                ))
-                .with_children(|p| {
-                    p.spawn((
-                        Text::new("Command Console - Missions"),
-                        font(22.0, Color::WHITE),
-                    ));
-                    p.spawn((
-                        Text::new("Mission  [Click / M]"),
-                        font(15.0, Color::srgb(0.7, 0.76, 0.8)),
-                    ));
-                    p.spawn(Node {
-                        column_gap: px(10),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        for (i, m) in MissionKind::ALL.iter().enumerate() {
-                            row.spawn((
-                                Button,
-                                Click::Mission(i),
-                                pick_card(*m == *mission),
-                                Node {
-                                    flex_direction: FlexDirection::Column,
-                                    padding: UiRect::axes(px(10), px(6)),
-                                    border: UiRect::all(px(1)),
-                                    row_gap: px(4),
-                                    ..default()
-                                },
-                            ))
-                            .with_children(|c| {
-                                c.spawn((Text::new(m.name()), font(18.0, Color::WHITE)));
-                                c.spawn((
-                                    Text::new(mission_brief(
-                                        *m,
-                                        kill_target.for_mission(&game),
-                                        tier_3d,
-                                    )),
-                                    font(14.0, Color::srgb(0.95, 0.85, 0.45)),
-                                ));
-                            });
-                        }
-                    });
-                    p.spawn((
-                        Text::new("Battleship  [Click / 1-2 / A D]"),
-                        font(15.0, Color::srgb(0.7, 0.76, 0.8)),
-                    ));
-                    p.spawn(Node {
-                        column_gap: px(10),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        for (i, info) in SHIPS.iter().enumerate() {
-                            row.spawn((
-                                Button,
-                                Click::Pick(i),
-                                pick_card(i == *ship),
-                                Node {
-                                    padding: UiRect::axes(px(12), px(5)),
-                                    border: UiRect::all(px(1)),
-                                    ..default()
-                                },
-                            ))
-                            .with_children(|b| {
-                                b.spawn((
-                                    Text::new(format!("{} {}", i + 1, info.name)),
-                                    font(17.0, Color::WHITE),
-                                ));
-                            });
-                        }
-                    });
-                    p.spawn((
-                        Text::new(format!(
-                            "{} loadout (change it at the {} Berth):",
-                            chosen.name, chosen.name
-                        )),
-                        font(15.0, Color::srgb(0.7, 0.76, 0.8)),
-                    ));
-                    p.spawn((
-                        Text::new(ship_card_fitted(
-                            chosen,
-                            levels,
-                            gun,
-                            modules::sim_modules(&game, chosen.id),
-                        )),
-                        font(14.0, Color::srgb(0.82, 0.86, 0.9)),
-                    ));
-                    p.spawn(Node {
-                        column_gap: px(10),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        text_button(row, Click::Launch, "[Click / E] Launch prep");
-                        text_button(row, Click::Leave, "[Click / X] Close");
-                    });
-                });
+            let panel = MissionsPanel::new(
+                &game,
+                *ship,
+                *mission,
+                three_d,
+                tier.as_deref(),
+                settings.as_deref(),
+                kill_target.for_mission(&game),
+            );
+            spawn_missions_panel(&mut commands, &panel, (ScreenEntity, OverlayUi));
         }
         Overlay::Loadout {
             index,

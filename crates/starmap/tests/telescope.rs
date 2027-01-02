@@ -313,10 +313,12 @@ fn wormhole_buttons_follow_the_rules_from_the_carrier() {
             .unwrap_err()
             .starts_with("the carrier is at")
     );
-    // home's other systems are > 2 kpc: tier 1 refuses, tier 2 allows
+    // a system beyond tier 1's reach (5 kpc, TAKOAI-207): tier 1 refuses,
+    // tier 2 allows
     let t = a
         .nearest(home, 40, None, starmap::Scope::Galaxy)
         .into_iter()
+        .filter(|(_, d)| *d > starmap::wormhole::TUNNEL_RANGE_1)
         .map(|(s, _)| s)
         .find(|s| !l.touches(*s) && !starmap::starter_links(a).iter().any(|x| x.touches(*s)))
         .unwrap();

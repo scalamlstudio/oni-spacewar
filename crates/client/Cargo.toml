@@ -20,6 +20,7 @@ matchbox_socket.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bincode.workspace = true
+# PNG stitching for `--console-board` (TAKOAI-207); also the tests'.
+image.workspace = true
 
 [dev-dependencies]
-image.workspace = true

@@ -287,3 +287,27 @@ fn travel_arrives_along_the_route() {
     assert_eq!(travel(a, &mut c, home).unwrap().systems, vec![t, x, home]);
     assert_eq!(c.current, home);
 }
+
+/// TAKOAI-207: at 5 kpc, tier 1 reaches three systems from home (the two
+/// starter links and one more), so home can open one new tunnel at tier 1.
+#[test]
+fn tier_1_reaches_a_new_tunnel_from_home() {
+    let a = shared_atlas();
+    let home = a.home();
+    let mut chart = StarChart::at_home(a);
+    let in_reach: Vec<SystemId> = by_distance()
+        .into_iter()
+        .filter(|(_, d)| *d <= TUNNEL_RANGE_1)
+        .map(|(s, _)| s)
+        .collect();
+    assert_eq!(in_reach.len(), 3, "{in_reach:?}");
+    let starters = starter_links(a);
+    let new: Vec<SystemId> = in_reach
+        .iter()
+        .copied()
+        .filter(|s| !starters.contains(&Link::new(home, *s).unwrap()))
+        .collect();
+    assert_eq!(new.len(), 1);
+    chart.observe(new[0], MAX_LEVEL);
+    assert!(can_open(a, &chart, home, new[0], 1, RICH).is_ok());
+}

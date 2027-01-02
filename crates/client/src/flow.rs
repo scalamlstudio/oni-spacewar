@@ -174,6 +174,20 @@ pub fn density_tier(flag: Option<&DensityTier>, settings: Option<&settings::Sett
         .clamp(1, sim::space::TIERS)
 }
 
+/// The density tier a mission launches at (TAKOAI-207): `--tier N`, else
+/// the tier of the system's offer (its threat), else the setting, else
+/// `sim::space::DEFAULT_TIER`.
+pub fn launch_tier(
+    flag: Option<&DensityTier>,
+    offer_tier: Option<u8>,
+    settings: Option<&settings::SettingsFile>,
+) -> u8 {
+    match (flag.and_then(|f| f.0), offer_tier) {
+        (Some(t), _) | (None, Some(t)) => t.clamp(1, sim::space::TIERS),
+        (None, None) => density_tier(None, settings),
+    }
+}
+
 /// Whether missions fly the 3D battle: the flag or the setting.
 pub fn battle_3d_on(flag: &Battle3d, settings: Option<&settings::SettingsFile>) -> bool {
     flag.0 || settings.is_some_and(|s| s.settings.battle.battle_3d)
@@ -753,7 +767,8 @@ fn enter_battle(
     }
     let game = save.game.clone().unwrap_or_default();
     let mut config = mission::config_from_save(&game, kill_target.0);
-    config.density_tier = density_tier(flags.tier.as_deref(), settings.as_deref());
+    let offer_tier = mission::chosen_offer(&game).map(|o| o.tier);
+    config.density_tier = launch_tier(flags.tier.as_deref(), offer_tier, settings.as_deref());
     let mech = ship_mech(flags.mech.as_deref(), settings.as_deref());
     for l in &mut config.ship_loadouts {
         l.mech = mech;

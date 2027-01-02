@@ -2118,7 +2118,9 @@ binary is thin; what it shows comes from `starmap::viewer`, tested headless:
 - **Opening** (`can_open(atlas, chart, a, b, tier, funds) -> Result<Cost,
   Refusal>`, `open` also stores the link). Checked in this order: already
   linked (a starter link counts); `b` below level 2 (or, in another galaxy,
-  its galaxy below level 2); out of the tier's reach (`reach`: 1 = 2 kpc,
+  its galaxy below level 2); out of the tier's reach (`reach`: 1 = 5 kpc
+  (2 kpc in the plan; raised in TAKOAI-207: home then reaches 3 systems at
+  tier 1, its 2 starter links and one new tunnel target, G00-033),
   2 = 10 kpc same galaxy; 3 = the whole galaxy and galaxies within 1 Mpc,
   centre to centre; 4 = anywhere); can't afford. `funds` is an argument
   because the chart holds no money. `cost(d)` = `TUNNEL_COST_BASE` (100 cr)
@@ -2152,6 +2154,38 @@ binary is thin; what it shows comes from `starmap::viewer`, tested headless:
   scripted stills offscreen (tier 2) and stitches them 2×3.
 - **Maths.** `libm::log10` / `ceil` / `round` for the cost and the route
   weights; not mission simulation, but as deterministic.
+
+### Missions per system (TAKOAI-207, star system plan G9)
+
+`galaxy::missions` (pure, no Bevy; re-exported by `starmap`) decides what
+the Command Console offers where the carrier is.
+
+- **`missions_at(&System, &StarChart, mission_count) -> Vec<MissionOffer>`**,
+  seeded by the chart's universe seed, the system id and the mission count
+  (integer `hash`). Placeholder mapping (plan § 4.4): `tier =
+  threat.clamp(1, 5)` (the 3D density tier); `fissures = fissure_activity`;
+  Elimination always, plus a Guardian Hunt at fissure activity 2+;
+  `offered_by = faction` (no effect yet); `salvage` = one of the system's
+  resources, picked with a chance proportional to its richness (the bias
+  the loot tables will read; nothing reads it yet). Threat 0 and no
+  fissures is **quiet**: no offers.
+- **Home exception.** Home (G00-019) is quiet by that rule, so
+  `offers(atlas, chart, count)` (the current system's offers) adds
+  `HOME_PATROL`, a tier-1 Elimination, when the quiet system is home, so a
+  new game can fly (placeholder).
+- **Client.** `mission::offers` / `chosen_offer` (the offer of the saved
+  mission kind, else the first). `config_from_save` takes the offer's tier;
+  at launch `flow::launch_tier`: `--tier N`, else the offer's tier, else the
+  Settings tier, else `DEFAULT_TIER`. `sim` is unchanged, as is
+  `MissionRequest` (the offer is recomputed from the save: current system +
+  mission count). The Console (`carrier::spawn_missions_panel`) shows the
+  system line, one card per offer (goal and `offer_line`), or the quiet
+  text and no Launch prep. Only offered kinds can be picked or launched.
+  Direct launches (`--battle 3d`, autoplay's `--mission`) still fly what
+  they are told.
+- **Still.** `oni-spacewar --console-board OUT.png`
+  (`crates/client/src/console_board.rs`) renders the panel offscreen at
+  home, the nearest Guardian Hunt system and a quiet system, stacked.
 
 ### Zoom-in images (TAKOAI-199, star system plan G5)
 

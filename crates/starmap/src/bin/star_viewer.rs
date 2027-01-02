@@ -1442,8 +1442,8 @@ fn stitch(shots: &[(usize, Vec<u8>)], w: usize, h: usize, rows: usize) -> Vec<u8
 
 // ------------------------------------------------------------------ network board
 
-/// The network board's engine tier: tier 1 reaches no new system from home
-/// (its nearest notable system is a starter link, the next 4.2 kpc away).
+/// The network board's engine tier: tier 1 (5 kpc since TAKOAI-207) reaches
+/// only one new system from home, 4.8 kpc away, too few for the chain.
 const NET_BOARD_TIER: u8 = 2;
 /// Stills on the network board.
 const NET_STILLS: usize = 6;
