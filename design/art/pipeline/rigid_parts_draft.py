@@ -89,12 +89,12 @@ bpy.context.view_layer.objects.active=pack
 bpy.ops.object.join()
 
 # Recessed articulated covers overlap cut faces as each limb rotates.
-def joint_cover(name, center, scale, bone, segments=20, rings=12):
+def joint_cover(name, center, scale, bone, segments=20, rings=12, material='secondary'):
     bpy.ops.mesh.primitive_uv_sphere_add(segments=segments, ring_count=rings, location=center)
     ob = bpy.context.object; ob.name = name
     ob.scale = scale
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    ob.data.materials.append(bpy.data.materials['secondary'])
+    ob.data.materials.append(bpy.data.materials[material])
     world = ob.matrix_world.copy(); ob.parent = rig; ob.parent_type = 'BONE'
     ob.parent_bone = bone; ob.matrix_world = world
     created.append(ob)
@@ -111,12 +111,12 @@ def armour_plate(name, front, bone):
     world=ob.matrix_world.copy(); ob.parent=rig; ob.parent_type='BONE'; ob.parent_bone=bone; ob.matrix_world=world
     created.append(ob)
 
-joint_cover('joint_waist', (0,-.43,-.25), (.43,.43,.31), 'root')
+joint_cover('joint_waist', (0,-.43,-.25), (.46,.46,.34), 'root', material='primary')
 armour_plate('waist_seam_cap', [(-.20,-.86,-.19),(.20,-.86,-.19),(.16,-.86,-.31),(-.16,-.86,-.31)], 'root')
 for side, sign in [('L',1), ('R',-1)]:
     armour_plate('waist_side_cap_'+side, [(sign*x,y,z) for x,y,z in [(.18,-.83,-.18),(.36,-.79,-.18),(.34,-.79,-.29),(.18,-.83,-.29)]], 'root')
 for side, sign in [('L',1), ('R',-1)]:
-    joint_cover('joint_knee_'+side, (sign*.40,-.38,-.93), (.20,.33,.23), 'leg.'+side)
+    joint_cover('joint_knee_'+side, (sign*.40,-.38,-.93), (.22,.35,.26), 'leg.'+side, material='primary')
     armour_plate('knee_seam_cap_'+side, [(sign*x,y,z) for x,y,z in [(0.23,-.72,-.75),(.56,-.72,-.75),(.54,-.72,-.99),(.25,-.72,-.99)]], 'leg.'+side)
     joint_cover('joint_ankle_'+side, (sign*.40,-.30,-1.30), (.15,.15,.15), 'shin.'+side)
     joint_cover('joint_elbow_'+side, (sign*.85,-.25,.02), (.14,.12,.16), 'arm.'+side)
@@ -124,7 +124,7 @@ for side, sign in [('L',1), ('R',-1)]:
 # A shallow tapered chest plate echoes the central concept panel. It is
 # attached to the torso bone and can be adjusted independently in this draft.
 def chest_plate():
-    front=[(-.23,-.97,.40),(.23,-.97,.40),(.15,-.79,.04),(-.15,-.79,.04)]
+    front=[(-.25,-.99,.42),(.25,-.99,.42),(.15,-.83,.06),(-.15,-.83,.06)]
     verts=front+[(x,y+.035,z) for x,y,z in front]
     faces=[(0,1,2,3),(7,6,5,4),(0,4,5,1),(1,5,6,2),(2,6,7,3),(3,7,4,0)]
     mesh=bpy.data.meshes.new('chest_plate_mesh'); mesh.from_pydata(verts,[],faces); mesh.update()
@@ -261,8 +261,8 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v19-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v19-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v20-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v20-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for overlay in glow_overlays:
     for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute=True
@@ -271,7 +271,7 @@ bpy.context.view_layer.update()
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v19-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v20-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -287,6 +287,6 @@ for track in rig.animation_data.nla_tracks:
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v19-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v20-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True

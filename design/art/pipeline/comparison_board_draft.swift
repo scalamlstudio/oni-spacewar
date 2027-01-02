@@ -16,5 +16,5 @@ func title(_ s:String,_ x:CGFloat,_ y:CGFloat) { (s as NSString).draw(at:NSPoint
 func save(_ image:NSImage,_ name:String) { let rep=NSBitmapImageRep(data:image.tiffRepresentation!)!; try! rep.representation(using:.png,properties:[:])!.write(to:p.appendingPathComponent(name)) }
 let views=["front","threequarter","side","back","rearquarter"]
 let board=NSImage(size:NSSize(width:800,height:2240)); board.lockFocus(); NSColor(white:0.88,alpha:1).setFill(); NSRect(x:0,y:0,width:800,height:2240).fill()
-for (i,n) in views.enumerated() { let y=CGFloat(1800-i*440); title("\(n.uppercased()) — CONCEPT",12,y+415); title("DRAFT MODEL",412,y+415); drawFit(img("../battleship-mech-sd-3d/default-reference-\(n)-v3.png"),NSRect(x:20,y:y+15,width:360,height:385)); drawFit(cropped(img("mech-rigid-parts-v19-draft-\(n).png")),NSRect(x:410,y:y+15,width:380,height:385)) }
-board.unlockFocus(); save(board,"mech-rigid-parts-comparison-v19-draft.png")
+for (i,n) in views.enumerated() { let y=CGFloat(1800-i*440); title("\(n.uppercased()) — CONCEPT",12,y+415); title("DRAFT MODEL",412,y+415); drawFit(img("../battleship-mech-sd-3d/default-reference-\(n)-v3.png"),NSRect(x:20,y:y+15,width:360,height:385)); drawFit(cropped(img("mech-rigid-parts-v20-draft-\(n).png")),NSRect(x:410,y:y+15,width:380,height:385)) }
+board.unlockFocus(); save(board,"mech-rigid-parts-comparison-v20-draft.png")
