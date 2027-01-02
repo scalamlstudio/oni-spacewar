@@ -17,5 +17,5 @@ bpy.context.view_layer.update()
 for name,loc in [('front',(0,-8,.15)),('threequarter',(-6,-8,1.2)),('side',(8,0,.15)),('back',(0,8,.15)),('rearquarter',(6,8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v11-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v12-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
