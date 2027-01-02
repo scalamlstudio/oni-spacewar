@@ -97,11 +97,12 @@ crates/
     assets/*.glb        the shipped models: Art's files from design/art/, byte for byte (content-pipeline copies them)
     src/lib.rs          model IDs (`ids`), clip names, asset dir / `models://` path / bytes by ID (`shipped`, `asset_path`, `read`)
     src/catalogue.rs    catalogue.toml parser (toml_edit) + validation; compiled in (`catalogue()`)
-    src/glb.rs          small .glb reader: JSON/BIN chunks, clip index, node transforms, positions, triangles, `stats`
-    src/contract.rs     ART_GUIDELINES § 3D models checks (mech; void trash / role / aura) -> Report (shared by the tests and the gallery)
+    src/glb.rs          small .glb reader: JSON/BIN chunks, clip index, node transforms / scene worlds, positions, typed accessors, triangles, `stats`
+    src/contract.rs     ART_GUIDELINES § 3D models checks (mech: single mesh or rigid parts; void trash / role / aura) -> Report (shared by the tests and the gallery)
     src/placeholder.rs  feature `bevy`: placeholder registry (primitive per ID), MODEL_FACING, PLAYER_TINTS + `tinted`, `models://` asset source
     src/bin/gallery.rs  feature `bevy`: the model gallery (categories sidebar, turntable, clips, info panel, tint, line-up, `--offscreen` still)
     tests/contract.rs   contract (with KNOWN), byte-for-byte vs design/art, catalogue clips vs files, game IDs / files vs catalogue
+    tests/mech_contract.rs  mech contract on both layouts: synthetic rigid-part glTF built in code (pass + failure cases), Art's drafts via ONI_MECH_GLB
   client/             package `oni-client`, bin `oni-spacewar` — everything else
     src/main.rs         CLI (synctest / p2p modes), app + GGRS session setup, ICE (STUN/TURN) config
     src/art.rs          ContentImages: shipped images and fonts by stable content ID (manifest -> processed file), cached; linear sampler + CPU mip chain
@@ -291,7 +292,20 @@ Enemy shot: placeholders, no model yet).
   `content/tests/mech_contract.rs` and `void_contract.rs`). Mech: largest
   extent 2 × hit radius (3 m) ±20%, pivot at the bounds centre within 20% of
   the hit radius, +Z front by the visor and thrusters, the four materials,
-  the six ship clips, ≤ 30 k triangles, skinned. Void: every vertex through
+  the six ship clips, ≤ 30 k triangles, skinned. A **rigid-part mech**
+  (TAKOAI-210; picked when the file has a `backpack_mount` or a mesh named
+  after a part) instead needs the shared rig's bones (`root`, `torso`,
+  `head`, `arm.L/R`, `leg.L/R`; more allowed), one mesh node per part in
+  `MECH_PARTS`, each on its own bone (the nearest bone ancestor, or skinned
+  to one joint at ≥ 99%), every mesh on a bone, one `backpack_mount` empty
+  under a torso / spine / chest bone with a `backpack` mesh under it; size
+  and pivot from every vertex through its node chain in the rest pose
+  (single-bone skins: joint world × inverse bind), +Z front by the backpack
+  behind the torso (and a `Visor`, if any, on +Z), the four materials used
+  by the primitives, clips and triangles as above.
+  `tests/mech_contract.rs` checks a synthetic rigid-part glTF built in code
+  and, for Art, any file in `ONI_MECH_GLB`
+  (`cargo test -p oni-models mech_contract -- --nocapture`). Void: every vertex through
   its node chain; bounding radius about the pivot = hit radius ±20%, bounds
   centre within 20%, `head` (else `glow`) on +Z, trash ≤ 1.5 k triangles /
   1 material / rigid, roles and the aura ≤ 8 k, material names from the

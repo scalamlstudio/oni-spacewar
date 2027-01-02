@@ -88,6 +88,87 @@ impl Glb {
         }
     }
 
+    /// Every node of the default scene as `(index, parent, world matrix)`,
+    /// parents before children.
+    pub fn scene_nodes(&self) -> Vec<(usize, Option<usize>, [f32; 16])> {
+        let nodes = self.json["nodes"].as_array().cloned().unwrap_or_default();
+        let scene = self.json["scene"].as_u64().unwrap_or(0) as usize;
+        let mut out = Vec::new();
+        let mut stack: Vec<(usize, Option<usize>, [f32; 16])> = self.json["scenes"][scene]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .map(|n| (n as usize, None, IDENTITY))
+            .rev()
+            .collect();
+        while let Some((i, parent, pw)) = stack.pop() {
+            let world = mul(&pw, &local(&nodes[i]));
+            out.push((i, parent, world));
+            for c in nodes[i]
+                .get("children")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .rev()
+            {
+                stack.push((c as usize, Some(i), world));
+            }
+        }
+        out
+    }
+
+    /// Accessor `i` as floats, one `Vec` per element (normalized integer
+    /// components mapped to 0..1, plain integers as their value). No sparse
+    /// accessors.
+    pub fn floats(&self, i: usize) -> Vec<Vec<f32>> {
+        let a = &self.json["accessors"][i];
+        let n = match a["type"].as_str().unwrap_or("SCALAR") {
+            "SCALAR" => 1,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" | "MAT2" => 4,
+            "MAT3" => 9,
+            "MAT4" => 16,
+            t => panic!("accessor type {t}"),
+        };
+        let ct = a["componentType"].as_u64().unwrap_or(5126);
+        let size = match ct {
+            5120 | 5121 => 1,
+            5122 | 5123 => 2,
+            _ => 4,
+        };
+        let norm = a["normalized"].as_bool().unwrap_or(false);
+        let count = a["count"].as_u64().unwrap() as usize;
+        let Some(v) = a.get("bufferView").and_then(Value::as_u64) else {
+            return vec![vec![0.0; n]; count];
+        };
+        let view = &self.json["bufferViews"][v as usize];
+        let start = view["byteOffset"].as_u64().unwrap_or(0) as usize
+            + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let stride = view["byteStride"].as_u64().unwrap_or((n * size) as u64) as usize;
+        (0..count)
+            .map(|k| {
+                (0..n)
+                    .map(|j| {
+                        let o = start + k * stride + j * size;
+                        let b = &self.bin[o..o + size];
+                        match (ct, norm) {
+                            (5121, true) => b[0] as f32 / 255.0,
+                            (5121, false) => b[0] as f32,
+                            (5123, true) => u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0,
+                            (5123, false) => u16::from_le_bytes([b[0], b[1]]) as f32,
+                            (5125, _) => u32::from_le_bytes(b.try_into().unwrap()) as f32,
+                            (5126, _) => f32::from_le_bytes(b.try_into().unwrap()),
+                            (ct, _) => panic!("component type {ct}"),
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     /// Triangles drawn by primitive `p` (a triangle list).
     pub fn triangles(&self, p: &Value) -> usize {
         let count = match p.get("indices").and_then(Value::as_u64) {
