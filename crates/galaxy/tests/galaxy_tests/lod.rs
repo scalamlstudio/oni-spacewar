@@ -149,5 +149,5 @@ fn small_sky_from_a_system() {
     let obs = a.star(a.home()).unwrap().pos;
     let d = &a.universe().distant_from(GalaxyId::HOME, obs)[0];
     assert!((galaxy_radius_px(d, 1024) - 16.0 * galaxy_radius_px(d, 64)).abs() < 1e-9);
-    assert!(ms < 300.0, "two 64² skies took {ms:.0} ms");
+    crate::timing_budget("two 64² skies", ms, 300.0);
 }
