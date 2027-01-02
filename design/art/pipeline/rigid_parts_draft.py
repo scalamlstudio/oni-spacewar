@@ -80,9 +80,9 @@ def joint_cover(name, center, scale, bone):
 
 joint_cover('joint_waist', (0,-.42,-.25), (.43,.46,.31), 'root')
 for side, sign in [('L',1), ('R',-1)]:
-    joint_cover('joint_knee_'+side, (sign*.40,-.45,-.93), (.21,.32,.24), 'leg.'+side)
-    joint_cover('joint_ankle_'+side, (sign*.40,-.45,-1.30), (.19,.30,.18), 'shin.'+side)
-    joint_cover('joint_elbow_'+side, (sign*.85,-.30,.02), (.18,.16,.20), 'arm.'+side)
+    joint_cover('joint_knee_'+side, (sign*.40,-.30,-.93), (.17,.16,.19), 'leg.'+side)
+    joint_cover('joint_ankle_'+side, (sign*.40,-.30,-1.30), (.15,.15,.15), 'shin.'+side)
+    joint_cover('joint_elbow_'+side, (sign*.85,-.25,.02), (.14,.12,.16), 'arm.'+side)
 
 # Split lit surfaces into overlay nodes above a dark lens, and animate a morph
 # to collapse each overlay during the down clip. This uses standard glTF morph
@@ -112,11 +112,7 @@ for original in (bpy.data.objects['head'], bpy.data.objects[cfg['accessories']['
     off=overlay.shape_key_add(name='powered_off')
     center=sum((v.co for v in overlay.data.vertices), Vector())/len(overlay.data.vertices)
     for v in off.data: v.co=center
-    for frame in (1,96): off.value=1; off.keyframe_insert(data_path='value',frame=frame)
-    key=overlay.data.shape_keys
-    action=key.animation_data.action; key.animation_data.action=None
-    track=key.animation_data.nla_tracks.new(); track.name='down'; track.strips.new('down',1,action)
-    track.mute=True; off.value=0
+    off.value=0
     glow_overlays.append(overlay); created.append(overlay)
 
 # Replace inherited recoil and down motions with short recoil and slow drift.
@@ -148,6 +144,22 @@ for name in ('hit','down'):
             pose.keyframe_insert(data_path='rotation_euler', frame=frame, group=pose.name)
     track = rig.animation_data.nla_tracks.new(); track.name = name
     track.strips.new(name, 1, action); rig.animation_data.action = None
+# Every clip explicitly resets the glow morph, so transitions out of down
+# cannot leave a stale powered-off weight in an animation player.
+for overlay in glow_overlays:
+    key=overlay.data.shape_keys
+    key.animation_data_create()
+    off=key.key_blocks['powered_off']
+    for rig_track in rig.animation_data.nla_tracks:
+        key.animation_data.action = bpy.data.actions.new(overlay.name+'_'+rig_track.name)
+        end=max(2, int(round(max(strip.frame_end for strip in rig_track.strips))))
+        for frame in (1,end):
+            off.value=1 if rig_track.name=='down' else 0
+            off.keyframe_insert(data_path='value',frame=frame)
+        action=key.animation_data.action; key.animation_data.action=None
+        track=key.animation_data.nla_tracks.new(); track.name=rig_track.name
+        track.strips.new(rig_track.name,1,action); track.mute=True
+    off.value=0
 for pose in rig.pose.bones: pose.rotation_euler = (0,0,0)
 rig.data.pose_position = 'POSE'
 # Four inherited clips remain; hit/down are provisional rigid-joint motions.
@@ -160,17 +172,17 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v3-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v3-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v4-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v4-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for overlay in glow_overlays:
-    overlay.data.shape_keys.animation_data.nla_tracks[0].mute=True
+    for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute=True
     overlay.data.shape_keys.key_blocks['powered_off'].value=0
 bpy.context.view_layer.update()
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v3-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v4-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -180,12 +192,12 @@ for track in rig.animation_data.nla_tracks:
     if track.name not in ('hit','down'): continue
     track.mute = False
     for overlay in glow_overlays:
-        overlay.data.shape_keys.animation_data.nla_tracks[0].mute = track.name != 'down'
+        for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute = shape_track.name != track.name
         if track.name != 'down': overlay.data.shape_keys.key_blocks['powered_off'].value=0
     scene.frame_set(6 if track.name == 'hit' else 48); bpy.context.view_layer.update()
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v3-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v4-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True
