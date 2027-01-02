@@ -9,10 +9,10 @@ for (i,name) in names.enumerated() {
  let y=(5-i)*680
  for (col,view) in ["front","back"].enumerated() {
   let x=col*640
-  let image=NSImage(contentsOf:p.appendingPathComponent("clip-v4-draft-\(name)-\(view).png"))!
+  let image=NSImage(contentsOf:p.appendingPathComponent("clip-v6-draft-\(name)-\(view).png"))!
   image.draw(in:NSRect(x:x,y:y,width:640,height:640))
   ("DRAFT · \(name.uppercased()) · \(view.uppercased())" as NSString).draw(at:NSPoint(x:x+20,y:y+645),withAttributes:attrs)
  }
 }
 board.unlockFocus(); let rep=NSBitmapImageRep(data:board.tiffRepresentation!)!
-try rep.representation(using:.png,properties:[:])!.write(to:p.appendingPathComponent("mech-rigid-parts-clips-v4-draft.png"))
+try rep.representation(using:.png,properties:[:])!.write(to:p.appendingPathComponent("mech-rigid-parts-clips-v6-draft.png"))

@@ -50,19 +50,19 @@ bone = "hand.R"
 sources = [{name="Right gauntlet", z=[-3.0,-0.46]}]
 [parts.thigh_L]
 bone = "leg.L"
-sources = [{name="Leg L", z=[-0.98,3.0]}, {name="Hip sleeve.L"}]
+sources = [{name="Leg L", z=[-0.93,3.0]}, {name="Hip sleeve.L"}]
 [parts.thigh_R]
 bone = "leg.R"
-sources = [{name="Leg R", z=[-0.98,3.0]}, {name="Hip sleeve.R"}]
+sources = [{name="Leg R", z=[-0.93,3.0]}, {name="Hip sleeve.R"}]
 [parts.shin_L]
 bone = "shin.L"
-sources = [{name="Leg L", z=[-1.34,-0.88]}]
+sources = [{name="Leg L", z=[-1.30,-0.93]}]
 [parts.shin_R]
 bone = "shin.R"
-sources = [{name="Leg R", z=[-1.34,-0.88]}]
+sources = [{name="Leg R", z=[-1.30,-0.93]}]
 [parts.foot_L]
 bone = "foot.L"
-sources = [{name="Leg L", z=[-3.0,-1.27]}]
+sources = [{name="Leg L", z=[-3.0,-1.30]}]
 [parts.foot_R]
 bone = "foot.R"
-sources = [{name="Leg R", z=[-3.0,-1.27]}]
+sources = [{name="Leg R", z=[-3.0,-1.30]}]

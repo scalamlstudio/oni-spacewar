@@ -95,7 +95,7 @@ for original in (bpy.data.objects['head'], bpy.data.objects[cfg['accessories']['
     glow_indices={i for i,m in enumerate(original.data.materials) if m and m.name=='glow'}
     if not glow_indices: raise RuntimeError('No glow slot on '+original.name)
     overlay=original.copy(); overlay.data=original.data.copy(); bpy.context.collection.objects.link(overlay)
-    overlay.name='glow_overlay_'+original.name
+    overlay.name='Visor' if original.name=='head' else 'glow_overlay_backpack'
     bm=bmesh.new(); bm.from_mesh(overlay.data)
     bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.material_index not in glow_indices], context='FACES')
     loose=[v for v in bm.verts if not v.link_faces]
@@ -115,35 +115,51 @@ for original in (bpy.data.objects['head'], bpy.data.objects[cfg['accessories']['
     off.value=0
     glow_overlays.append(overlay); created.append(overlay)
 
-# Replace inherited recoil and down motions with short recoil and slow drift.
+# Shared clips authored on the rigid hierarchy. Rotations are small enough
+# that armour remains engaged; all parts move from their actual joint pivots.
 for t in list(rig.animation_data.nla_tracks):
-    if t.name in ('hit','down'): rig.animation_data.nla_tracks.remove(t)
-for name in ('hit','down'):
-    action = bpy.data.actions.new(name+'_rigid_draft')
-    rig.animation_data.action = action
-    frames = (1, 6, 11) if name == 'hit' else (1, 48, 96)
+    rig.animation_data.nla_tracks.remove(t)
+for name in ('idle','fly','dash','fire','hit','down'):
+    action=bpy.data.actions.new(name+'_rigid_draft')
+    rig.animation_data.action=action
+    frames=(1,6,11) if name=='hit' else (1,48,96) if name=='down' else (1,12,24)
     for frame in frames:
         for pose in rig.pose.bones:
-            pose.rotation_mode = 'XYZ'; pose.rotation_euler = (0,0,0)
-        if name == 'hit' and frame == 6:
-            rig.pose.bones['torso'].rotation_euler.x = -.12
-            rig.pose.bones['arm.L'].rotation_euler.x = -.35
-            rig.pose.bones['arm.R'].rotation_euler.x = -.35
-            rig.pose.bones['forearm.L'].rotation_euler.x = -.20
-            rig.pose.bones['forearm.R'].rotation_euler.x = -.20
-        elif name == 'down':
-            rig.pose.bones['root'].rotation_euler.y = (frame-1)/95*.45
-            rig.pose.bones['torso'].rotation_euler.x = -.06
-            rig.pose.bones['arm.L'].rotation_euler.x = .12
-            rig.pose.bones['arm.R'].rotation_euler.x = .08
-            rig.pose.bones['leg.L'].rotation_euler.x = .10
-            rig.pose.bones['leg.R'].rotation_euler.x = -.08
-            rig.pose.bones['shin.L'].rotation_euler.x = .12
-            rig.pose.bones['shin.R'].rotation_euler.x = .08
+            pose.rotation_mode='XYZ'; pose.rotation_euler=(0,0,0)
+        mid=frame==frames[1]
+        if name=='idle':
+            rig.pose.bones['torso'].rotation_euler.x=.015 if mid else -.015
+            rig.pose.bones['arm.L'].rotation_euler.x=.02 if mid else -.02
+            rig.pose.bones['arm.R'].rotation_euler.x=.02 if mid else -.02
+        if name in ('fly','dash','hit'):
+            rig.pose.bones['torso'].rotation_euler.x=.08 if name!='dash' else .18
+            for side in ('L','R'):
+                rig.pose.bones['arm.'+side].rotation_euler.x=-.10 if name!='dash' else -.25
+                rig.pose.bones['forearm.'+side].rotation_euler.x=-.06
+                rig.pose.bones['leg.'+side].rotation_euler.x=.08 if name!='dash' else .16
+                rig.pose.bones['shin.'+side].rotation_euler.x=.05
+        if name=='fire' and mid:
+            rig.pose.bones['arm.R'].rotation_euler.x=-.32
+            rig.pose.bones['forearm.R'].rotation_euler.x=-.16
+            rig.pose.bones['torso'].rotation_euler.x=-.04
+        if name=='hit' and mid:
+            rig.pose.bones['torso'].rotation_euler.x=-.12
+            for side in ('L','R'):
+                rig.pose.bones['arm.'+side].rotation_euler.x=-.35
+                rig.pose.bones['forearm.'+side].rotation_euler.x=-.20
+        if name=='down':
+            rig.pose.bones['root'].rotation_euler.y=(frame-1)/95*.45
+            rig.pose.bones['torso'].rotation_euler.x=-.06
+            rig.pose.bones['arm.L'].rotation_euler.x=.12
+            rig.pose.bones['arm.R'].rotation_euler.x=.08
+            rig.pose.bones['leg.L'].rotation_euler.x=.10
+            rig.pose.bones['leg.R'].rotation_euler.x=-.08
+            rig.pose.bones['shin.L'].rotation_euler.x=.12
+            rig.pose.bones['shin.R'].rotation_euler.x=.08
         for pose in rig.pose.bones:
-            pose.keyframe_insert(data_path='rotation_euler', frame=frame, group=pose.name)
-    track = rig.animation_data.nla_tracks.new(); track.name = name
-    track.strips.new(name, 1, action); rig.animation_data.action = None
+            pose.keyframe_insert(data_path='rotation_euler',frame=frame,group=pose.name)
+    track=rig.animation_data.nla_tracks.new(); track.name=name
+    track.strips.new(name,1,action); rig.animation_data.action=None
 # Every clip explicitly resets the glow morph, so transitions out of down
 # cannot leave a stale powered-off weight in an animation player.
 for overlay in glow_overlays:
@@ -162,7 +178,7 @@ for overlay in glow_overlays:
     off.value=0
 for pose in rig.pose.bones: pose.rotation_euler = (0,0,0)
 rig.data.pose_position = 'POSE'
-# Four inherited clips remain; hit/down are provisional rigid-joint motions.
+# All six clips are provisional rigid-joint motions.
 for track in rig.animation_data.nla_tracks: track.mute = True
 scene.frame_set(1)
 bpy.ops.object.select_all(action='DESELECT')
@@ -172,8 +188,8 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v5-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v5-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v6-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v6-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for overlay in glow_overlays:
     for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute=True
@@ -182,7 +198,7 @@ bpy.context.view_layer.update()
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v5-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v6-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -198,6 +214,6 @@ for track in rig.animation_data.nla_tracks:
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v5-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v6-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True

@@ -36,7 +36,7 @@ for name, clip in clips.items():
         values = struct.unpack_from('<'+'f'*acc['count'],binary,offset)
         outputs[nodes[target['node']]['name']] = values
     expected = 1.0 if name == 'down' else 0.0
-    for target in ('glow_overlay_head','glow_overlay_backpack'):
+    for target in ('Visor','glow_overlay_backpack'):
         assert target in outputs and all(abs(v-expected)<1e-6 for v in outputs[target]), (name,target)
     print(name, 'both glow morphs', expected)
 triangles = sum(model['accessors'][p['indices']]['count']//3 for mesh in model['meshes'] for p in mesh['primitives'] if 'indices' in p)

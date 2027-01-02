@@ -3,7 +3,7 @@ import bpy, os, sys
 blend,out=sys.argv[sys.argv.index('--')+1:]
 bpy.ops.wm.open_mainfile(filepath=blend)
 scene=bpy.context.scene; rig=bpy.data.objects['MechRig']; rig.data.pose_position='POSE'
-overlays=[o for o in scene.objects if o.name.startswith('glow_overlay_')]
+overlays=[o for o in scene.objects if o.name in ('Visor','glow_overlay_backpack')]
 for rig_track in rig.animation_data.nla_tracks:
     for track in rig.animation_data.nla_tracks: track.mute=track != rig_track
     for ob in overlays:
@@ -13,5 +13,5 @@ for rig_track in rig.animation_data.nla_tracks:
     for view,loc in [('front',(0,-8,.15)),('back',(0,8,.15))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'clip-v4-draft-'+rig_track.name+'-'+view+'.png')
+        scene.render.filepath=os.path.join(out,'clip-v6-draft-'+rig_track.name+'-'+view+'.png')
         bpy.ops.render.render(write_still=True)
