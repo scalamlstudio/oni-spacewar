@@ -1,0 +1,7 @@
+[package]
+name = "mech-bevy-probe"
+version = "0.1.0"
+edition = "2021"
+[workspace]
+[dependencies]
+bevy = "=0.19.1"
