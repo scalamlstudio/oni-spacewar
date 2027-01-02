@@ -7,3 +7,4 @@ edition = "2021"
 
 [dependencies]
 oni-models = { path = "../../../../crates/models", default-features = false }
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names"] }
