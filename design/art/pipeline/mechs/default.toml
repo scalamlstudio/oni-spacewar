@@ -1,0 +1,10 @@
+# Initial source-audit configuration; segmentation landmarks require fitting.
+source = "design/art/battleship-mech-sd-3d/meshy/mech_default_meshy_draft_v96.blend"
+rig = "MechRig"
+mirror_axis = "X"
+target_height_m = 3.0
+triangle_target = 20000
+sharp_edge_degrees = 45.0
+glow_colour = [0.2, 0.9, 1.0, 1.0]
+[accessories]
+backpack = "backpack"

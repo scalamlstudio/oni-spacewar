@@ -1,0 +1,375 @@
+{
+  "source": "design/art/battleship-mech-sd-3d/meshy/mech_default_meshy_draft_v96.blend",
+  "mirror_axis": "X",
+  "bones": [
+    {
+      "name": "root",
+      "parent": null,
+      "head": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "tail": [
+        0.0,
+        0.0,
+        0.25
+      ]
+    },
+    {
+      "name": "torso",
+      "parent": "root",
+      "head": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "tail": [
+        0.0,
+        0.0,
+        0.550000011920929
+      ]
+    },
+    {
+      "name": "head",
+      "parent": "torso",
+      "head": [
+        0.0,
+        0.0,
+        0.550000011920929
+      ],
+      "tail": [
+        0.0,
+        0.0,
+        1.25
+      ]
+    },
+    {
+      "name": "arm.L",
+      "parent": "torso",
+      "head": [
+        0.6200000047683716,
+        0.0,
+        0.44999998807907104
+      ],
+      "tail": [
+        0.8299999833106995,
+        0.0,
+        -0.25
+      ]
+    },
+    {
+      "name": "arm.R",
+      "parent": "torso",
+      "head": [
+        -0.6200000047683716,
+        0.0,
+        0.44999998807907104
+      ],
+      "tail": [
+        -0.8299999833106995,
+        0.0,
+        -0.25
+      ]
+    },
+    {
+      "name": "leg.L",
+      "parent": "root",
+      "head": [
+        0.3400000035762787,
+        0.0,
+        -0.3199999928474426
+      ],
+      "tail": [
+        0.3700000047683716,
+        0.0,
+        -1.25
+      ]
+    },
+    {
+      "name": "leg.R",
+      "parent": "root",
+      "head": [
+        -0.3400000035762787,
+        0.0,
+        -0.3199999928474426
+      ],
+      "tail": [
+        -0.3700000047683716,
+        0.0,
+        -1.25
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "name": "mesh_node",
+      "triangles": 4706,
+      "parent": "MechRig",
+      "groups": [
+        "Lower leg smoothing",
+        "root",
+        "torso",
+        "head",
+        "arm.L",
+        "arm.R",
+        "leg.L",
+        "leg.R"
+      ],
+      "materials": [
+        "primary",
+        null,
+        "secondary",
+        "accent"
+      ]
+    },
+    {
+      "name": "backpack",
+      "triangles": 476,
+      "parent": "backpack_mount",
+      "groups": [
+        "root",
+        "torso",
+        "head",
+        "arm.L",
+        "arm.R",
+        "leg.L",
+        "leg.R"
+      ],
+      "materials": [
+        "primary",
+        "accent",
+        "glow"
+      ]
+    },
+    {
+      "name": "V visor draft",
+      "triangles": 16,
+      "parent": "MechRig",
+      "groups": [
+        "root",
+        "torso",
+        "head",
+        "arm.L",
+        "arm.R",
+        "leg.L",
+        "leg.R"
+      ],
+      "materials": [
+        "glow"
+      ]
+    },
+    {
+      "name": "Full hip skirt",
+      "triangles": 2980,
+      "parent": "MechRig",
+      "groups": [
+        "Lower leg smoothing",
+        "root",
+        "torso",
+        "head",
+        "arm.L",
+        "arm.R",
+        "leg.L",
+        "leg.R"
+      ],
+      "materials": [
+        "primary",
+        null,
+        "secondary",
+        "accent"
+      ]
+    },
+    {
+      "name": "Left gauntlet",
+      "triangles": 1066,
+      "parent": "MechRig",
+      "groups": [
+        "Lower leg smoothing",
+        "root",
+        "torso",
+        "head",
+        "arm.L",
+        "arm.R",
+        "leg.L",
+        "leg.R"
+      ],
+      "materials": [
+        "primary",
+        null,
+        "secondary",
+        "accent",
+        "primary",
+        "secondary"
+      ]
+    },
+    {
+      "name": "Right gauntlet",
+      "triangles": 1066,
+      "parent": "MechRig",
+      "groups": [
+        "Lower leg smoothing",
+        "root",
+        "torso",
+        "head",
+        "arm.L",
+        "arm.R",
+        "leg.L",
+        "leg.R"
+      ],
+      "materials": [
+        "primary",
+        null,
+        "secondary",
+        "accent",
+        "primary",
+        "secondary"
+      ]
+    },
+    {
+      "name": "Articulated inner waist",
+      "triangles": 528,
+      "parent": "MechRig",
+      "groups": [
+        "root",
+        "torso",
+        "head",
+        "arm.L",
+        "arm.R",
+        "leg.L",
+        "leg.R"
+      ],
+      "materials": [
+        "secondary"
+      ]
+    },
+    {
+      "name": "Elbow sleeve.L",
+      "triangles": 116,
+      "parent": "MechRig",
+      "groups": [
+        "arm.L"
+      ],
+      "materials": [
+        "secondary"
+      ]
+    },
+    {
+      "name": "Hip sleeve.L",
+      "triangles": 92,
+      "parent": "MechRig",
+      "groups": [
+        "leg.L"
+      ],
+      "materials": [
+        "secondary"
+      ]
+    },
+    {
+      "name": "Elbow sleeve.R",
+      "triangles": 116,
+      "parent": "MechRig",
+      "groups": [
+        "arm.R"
+      ],
+      "materials": [
+        "secondary"
+      ]
+    },
+    {
+      "name": "Hip sleeve.R",
+      "triangles": 92,
+      "parent": "MechRig",
+      "groups": [
+        "leg.R"
+      ],
+      "materials": [
+        "secondary"
+      ]
+    },
+    {
+      "name": "Leg L",
+      "triangles": 1008,
+      "parent": "MechRig",
+      "groups": [
+        "Lower leg smoothing",
+        "root",
+        "torso",
+        "head",
+        "arm.L",
+        "arm.R",
+        "leg.L",
+        "leg.R"
+      ],
+      "materials": [
+        "primary",
+        null,
+        "secondary",
+        "accent"
+      ]
+    },
+    {
+      "name": "Leg R",
+      "triangles": 1008,
+      "parent": "MechRig",
+      "groups": [
+        "Lower leg smoothing",
+        "root",
+        "torso",
+        "head",
+        "arm.L",
+        "arm.R",
+        "leg.L",
+        "leg.R"
+      ],
+      "materials": [
+        "primary",
+        null,
+        "secondary",
+        "accent"
+      ]
+    },
+    {
+      "name": "Neck inner joint",
+      "triangles": 224,
+      "parent": "MechRig",
+      "groups": [
+        "torso"
+      ],
+      "materials": [
+        "secondary"
+      ]
+    },
+    {
+      "name": "Contoured shoulder shell L",
+      "triangles": 284,
+      "parent": "MechRig",
+      "groups": [
+        "arm.L"
+      ],
+      "materials": [
+        "primary"
+      ]
+    },
+    {
+      "name": "Contoured shoulder shell R",
+      "triangles": 284,
+      "parent": "MechRig",
+      "groups": [
+        "arm.R"
+      ],
+      "materials": [
+        "primary"
+      ]
+    }
+  ],
+  "total_triangles": 14062,
+  "clips": [
+    "idle",
+    "fly",
+    "dash",
+    "fire",
+    "hit",
+    "down"
+  ]
+}
