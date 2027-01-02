@@ -172,8 +172,8 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v4-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v4-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v5-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v5-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for overlay in glow_overlays:
     for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute=True
@@ -182,7 +182,7 @@ bpy.context.view_layer.update()
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v4-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v5-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -198,6 +198,6 @@ for track in rig.animation_data.nla_tracks:
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v4-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v5-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True

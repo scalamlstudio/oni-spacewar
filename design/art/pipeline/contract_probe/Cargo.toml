@@ -1,0 +1,9 @@
+[package]
+name = "mech-contract-probe"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+oni-models = { path = "../../../../crates/models", default-features = false }
