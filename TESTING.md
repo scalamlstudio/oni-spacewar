@@ -6,15 +6,15 @@ or `target/` on machines without it).
 
 | command | when | time (M2, warm) |
 |---|---|---|
-| `ci/check.sh` | before every merge; CI runs it on every PR | ~17 s (≤ 30 s budget; M4) |
+| `ci/check.sh` | before every merge; CI runs it on every PR | ~9–10 s (≤ 30 s budget, ≤ 20 s target; TAKOAI-208) |
 | `ci/full-check.sh` | only when Wei or an issue asks for it | ~2–3 min incl. a release build |
 
 Both build first and only then start the clock; building (and clippy, which is
 a compile pass) is not part of the budget. `ci/check.sh` prints a timing table
 at the end. On macOS the first launch of a freshly linked binary is slower
 (the OS scans it): after a change that relinks every test binary (a
-`Cargo.toml` or `sim` change), the first run measured ~44 s and repeat runs
-~12 s. A change to one crate relinks only that crate's binaries. Adding the
+`Cargo.toml` or `sim` change), the first run measured ~44–57 s and repeat runs
+~9–10 s; after a client-only change, ~21 s, then ~9–10 s (TAKOAI-208). A change to one crate relinks only that crate's binaries. Adding the
 terminal app under System Settings → Privacy & Security → Developer Tools
 turns that scan off for processes it starts.
 
@@ -30,11 +30,31 @@ Each CI workflow calls its own scopes: `determinism.yml` → `sim client models 
 | step | covers | time |
 |---|---|---|
 | build + `cargo clippy --workspace --all-targets -D warnings` | compiles everything, lints | not counted (< 1 s warm) |
-| `cargo fmt --all --check` | formatting | 0.3 s |
-| `cargo test --workspace --all-targets` | every non-ignored unit and integration test (no doctests: there are none) | ~7.5 s |
-| `ci/determinism-gate.sh`, 3D only | 3D SyncTest, 4 players, 500 enemies, 10 sim-seconds (600 frames) on the debug binary, 0 mismatches; the 3D `--inject-desync` negative control must be caught; then the same SyncTest at density tiers 1 and 5 (`--tier N --no-goal`, M4) | ~7 s |
+| `cargo fmt --all --check` | formatting | 0.5 s |
+| `cargo test --workspace --all-targets` | every non-ignored unit and integration test (no doctests: there are none) | ~4.5–5 s |
+| `ci/determinism-gate.sh`, 3D only | two 3D SyncTests, 4 players, 10 sim-seconds (600 frames) each on the debug binary, 0 mismatches: density tier 5 with the roster fleet and no goal (`--tier 5 --no-goal --fleet`: the late mix, pulses, every role and affix from frame 0; ~2 s), and tier 1 with its goal (the priority target dies, Success at frame ~175 under rollback; ~1 s); the 3D `--inject-desync` negative control (tier 5 + fleet flags) must be caught (~1 s) | ~3.8 s |
 
-The slowest tests left are the client loading/art tests (~2 s together).
+The slowest tests left are the client loading tests (`loading::tests`, ~0.9
+and ~0.75 s) and `render::tests::every_battle_visual_has_sprite_art`
+(~0.7 s); they run side by side, so the client unit-test binary takes ~1.7 s.
+
+**Timings before and after TAKOAI-208** (warm, whole workspace, M-series
+laptop, `nice -n 10`; G9 had measured 33.0 s on a busier run):
+
+| step | before | after |
+|---|---|---|
+| fmt | 0.5 s | 0.5–0.6 s |
+| cargo test | 6.4 s | 4.5–5.0 s |
+| 3D SyncTest + negative control | 9.2 s | 3.8–3.9 s |
+| total | 16.2 s | 9.0–9.6 s |
+
+What moved: the 500-enemy SyncTest (4.5 s; `--enemies 500` is tier 4's mix
+and the roster fleet at a fixed count) and the separate tier-5 run merged
+into one tier-5 + fleet run, the tier-1 run now keeps its goal, and the 2D
+carrier's image check (`art::tests::every_carrier_image_ships`, 2.2 s: it
+enumerates every reachable hull-wall mask) is `#[ignore]`d with the other
+2D-carrier tests. The 500-enemy SyncTest still runs at 2 sim-minutes in
+`ci/full-check.sh`.
 
 **Galaxy budget (TAKOAI-196): every `oni-galaxy` test together ≤ 1 s wall**
 (dev build, warm; measured 0.70–0.77 s on the M-series laptop). That covers
@@ -62,10 +82,10 @@ Runs `ci/check.sh`, then:
 
 | check | why it left the default run | time |
 |---|---|---|
-| 2D-carrier tests (`#[ignore]`d: all of `carrier.rs` and `layout.rs` tests, the 4 hull/floor recolour tests in `settings.rs`, `content/tests/carrier_tiles.rs`, `content/tests/character_frames.rs`) — run with `-- --ignored` | the 2D carrier is being replaced by a 3D one (TAKOAI-162); `layout::tests::random_layouts_…` alone took 12.6 s | ~13 s |
+| 2D-carrier tests (`#[ignore]`d: all of `carrier.rs` and `layout.rs` tests, `art::tests::every_carrier_image_ships`, the 4 hull/floor recolour tests in `settings.rs`, `content/tests/carrier_tiles.rs`, `content/tests/character_frames.rs`) — run with `-- --ignored` | the 2D carrier is being replaced by a 3D one (TAKOAI-162); `layout::tests::random_layouts_…` alone took 12.6 s | ~13 s |
 | doctests | the workspace has none; rustdoc took ~5 s to find that out | ~5 s |
 | release build + `space_bench --gate` (tier 5 and a fixed 500 × 4 players, p99 ≤ 1 ms) | needs a release build (~25 s); a performance budget, not a correctness check, and the sim's step p99 is ~85 µs, far under the gate | ~0.5 s + build |
-| full `ci/determinism-gate.sh`: 2D and 3D SyncTest, 4 players, 2 sim-minutes, both negative controls (release binary) | the 2D battle is frozen until M10 and has passed every run; the 3D one keeps a 10 s SyncTest and its negative control in the default run | ~14 s |
+| full `ci/determinism-gate.sh`: 2D and 3D SyncTest, 4 players, 2 sim-minutes, 500 enemies in 3D, tiers 1 and 5 with `--no-goal`, both negative controls (release binary) | the 2D battle is frozen until M10 and has passed every run; the 3D one keeps two 10 s SyncTests and its negative control in the default run | ~14 s |
 | galaxy tests in release with `--nocapture` (histograms) | the same tests run in the default run; this is for reading the statistics | ~2 s |
 | 3D P2P soak (M4): `ci/p2p-soak.sh`, 4 peers, 5 min, 50 ms ± 5 + 2% loss, `--battle 3d --tier 5 --no-goal`, 0 desyncs | real time; needs `matchbox_server` (PATH or `~/.cargo/bin`). `SOAK=0` skips it, `SOAK_MINUTES` shortens it | ~5 min |
 
@@ -217,7 +237,10 @@ build). Use it to check the offers per system without playing the carrier.
 ## Knobs
 
 - `SYNC_MINUTES` (ci/check.sh): default-run SyncTest length, default 0.1667.
-- `BATTLES`, `MINUTES`, `NEG_MINUTES`, `ENEMIES_3D`, `TIERS_3D`, `BIN`, `LOGS`
+- `SYNC_MAIN_3D`, `SYNC_TIERS_3D` (ci/check.sh): the default run's main 3D
+  SyncTest flags (`--tier 5 --no-goal --fleet`) and its tier runs (`1`).
+- `BATTLES`, `MINUTES`, `NEG_MINUTES`, `ENEMIES_3D`, `MAIN_3D`, `TIERS_3D`,
+  `TIER_FLAGS_3D`, `BIN`, `LOGS`
   (ci/determinism-gate.sh): see the script header.
 
 ## Known hazard: the shared build cache

@@ -53,9 +53,10 @@ jobs:
         run: |
           cargo test --locked -p oni-sim -p oni-client -p oni-starmap --all-targets --no-run
           cargo build --locked -p oni-sim -p oni-client
-      # ci/check.sh (TESTING.md): sim + client tests, then a 10 sim-second 3D
-      # SyncTest (4 players, 500 enemies) and its negative control. ~10 s on
-      # an M2; the full 2-minute 2D + 3D gate and the benchmark are in
+      # ci/check.sh (TESTING.md): sim + client tests, then two 10 sim-second
+      # 3D SyncTests (4 players: tier 5 + roster fleet, tier 1 to Success)
+      # and the negative control. The full 2-minute 2D + 3D gate (500
+      # enemies in 3D) and the benchmark are in
       # ci/full-check.sh, run on request.
       - name: Check
         timeout-minutes: 3

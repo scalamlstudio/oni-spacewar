@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # The default check (TAKOAI-161, TESTING.md): everything an agent runs before
-# merging, and what CI runs. Budget: <= 30 s of test time on a warm build.
+# merging, and what CI runs. Budget: <= 30 s of test time on a warm build
+# (target <= 20 s since TAKOAI-208; ~10 s measured).
 # Run from the repo root.
 #
 #   ci/check.sh                  whole workspace: fmt, clippy, tests, SyncTest
 #   ci/check.sh sim client       only these scopes (what each CI job runs)
 #
 # Scopes: lint (fmt; clippy runs in the build phase), sim, client (client
-# tests + a short 3D SyncTest and its negative control), content, galaxy,
+# tests + two short 3D SyncTests and the negative control), content, galaxy,
 # models (the oni-models crate: catalogue, contract, byte-for-byte checks),
 # starmap (the oni-starmap crate: battle sky and sun, TAKOAI-198), proto_flight.
 #
@@ -35,8 +36,18 @@ GATE_TIMEOUT=${GATE_TIMEOUT:-300}
 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/Users/chenwei/.cache/oni-spacewar-target}
 [[ -d $(dirname "$CARGO_TARGET_DIR") ]] || export CARGO_TARGET_DIR=target
-# SyncTest length for the default run: 10 sim-seconds, 4 players, 500 enemies.
+# SyncTest length for the default run: 10 sim-seconds (600 frames), 4 players.
 SYNC_MINUTES=${SYNC_MINUTES:-0.1667}
+# The default run's two 3D SyncTests (TAKOAI-208; they replace a 500-enemy
+# run plus one run per tier, 4.5 + 1.1 + 2.1 s):
+#   - tier 5 + the roster fleet, no goal: the late mix (every role, elites
+#     with 2 affixes, pulses) and one of each role and affix from frame 0;
+#     the negative control runs with the same flags;
+#   - tier 1 with its goal: the priority target dies and the mission reaches
+#     Success under rollback (frame ~175), then keeps running to frame 600.
+# The fixed 500-enemy load stays in ci/full-check.sh's 2-minute gate.
+SYNC_MAIN_3D=${SYNC_MAIN_3D:---tier 5 --no-goal --fleet}
+SYNC_TIERS_3D=${SYNC_TIERS_3D-1}
 
 scopes=("$@")
 all=0
@@ -104,11 +115,13 @@ fi
 if has client; then
   step "3D SyncTest + negative control" "$GATE_TIMEOUT" env \
     BIN="$(client_bin)" LOGS="$CARGO_TARGET_DIR/determinism" \
-    BATTLES=3d MINUTES="$SYNC_MINUTES" NEG_MINUTES=0.1 ci/determinism-gate.sh
+    BATTLES=3d MINUTES="$SYNC_MINUTES" NEG_MINUTES=0.1 \
+    MAIN_3D="$SYNC_MAIN_3D" TIERS_3D="$SYNC_TIERS_3D" TIER_FLAGS_3D="" \
+    ci/determinism-gate.sh
 fi
 total=$(awk "BEGIN { print $(now) - $t_start }")
 
 echo
 echo "== ci/check.sh timings (${scopes[*]})"
 printf '%s\n' "${report[@]}"
-printf '%-34s %5.1f s (budget 30 s)\n' "total" "$total"
+printf '%-34s %5.1f s (budget 30 s, target 20 s)\n' "total" "$total"
