@@ -126,6 +126,15 @@ def fitted_knee_plate(side, sign):
                 if ok: hits.append((obj.matrix_world@loc).y)
             if not hits: raise RuntimeError('Missing knee surface at '+str((side,x,z)))
             verts.append((sign*x,min(hits)-.008,z))
+    # Soften abrupt depth jumps caused by switching between sampled parts.
+    # The clamp keeps the plate in front of the sampled surface.
+    for _ in range(2):
+        before=list(verts); adjusted=[]
+        for idx,(x,y,z) in enumerate(before):
+            row,col=divmod(idx,5)
+            near=[before[r*5+c][1] for r in range(max(0,row-1),min(4,row+2)) for c in range(max(0,col-1),min(5,col+2))]
+            adjusted.append((x,min(y, .55*y+.45*sum(near)/len(near)),z))
+        verts=adjusted
     faces=[]
     for row in range(3):
         for col in range(4):
@@ -288,8 +297,8 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v22-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v22-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v23-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v23-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for overlay in glow_overlays:
     for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute=True
@@ -298,7 +307,7 @@ bpy.context.view_layer.update()
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v22-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v23-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -314,6 +323,6 @@ for track in rig.animation_data.nla_tracks:
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v22-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v23-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True
