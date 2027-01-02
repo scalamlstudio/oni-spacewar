@@ -1,0 +1,89 @@
+{
+  "source": "mech-rest-space-v17-experiment.glb",
+  "bounds_blender_xyz": {
+    "min": [
+      -1.991829514503479,
+      -0.9196146130561829,
+      -1.7535006999969482
+    ],
+    "max": [
+      1.991829514503479,
+      1.4559135437011719,
+      2.099138021469116
+    ],
+    "extent": [
+      3.983659029006958,
+      2.3755281567573547,
+      3.8526387214660645
+    ],
+    "centre": [
+      0.0,
+      0.2681494653224945,
+      0.17281866073608398
+    ]
+  },
+  "max_radius_m": 2.4785733167398485,
+  "mirror_pairs": {
+    "foot": {
+      "left_vertices": 393,
+      "right_vertices": 393,
+      "max_distance_m": 1.244581540049694e-06,
+      "mean_distance_m": 8.793032221077247e-07
+    },
+    "joint_ankle": {
+      "left_vertices": 920,
+      "right_vertices": 920,
+      "max_distance_m": 3.223614157832344e-07,
+      "mean_distance_m": 2.082063302133935e-07
+    },
+    "shin": {
+      "left_vertices": 749,
+      "right_vertices": 749,
+      "max_distance_m": 4.814712610823335e-07,
+      "mean_distance_m": 2.789011811589683e-07
+    },
+    "joint_knee": {
+      "left_vertices": 920,
+      "right_vertices": 920,
+      "max_distance_m": 1.9768624781590916e-07,
+      "mean_distance_m": 8.479485094757484e-08
+    },
+    "knee_seam_cap": {
+      "left_vertices": 24,
+      "right_vertices": 24,
+      "max_distance_m": 8.429369557916289e-08,
+      "mean_distance_m": 7.194917017727676e-08
+    },
+    "thigh": {
+      "left_vertices": 948,
+      "right_vertices": 948,
+      "max_distance_m": 1.3328003944934608e-07,
+      "mean_distance_m": 5.590279463719625e-08
+    },
+    "hand": {
+      "left_vertices": 933,
+      "right_vertices": 933,
+      "max_distance_m": 2.123415470123291e-07,
+      "mean_distance_m": 1.672645963504928e-07
+    },
+    "forearm": {
+      "left_vertices": 1037,
+      "right_vertices": 1037,
+      "max_distance_m": 1.7441361421788315e-07,
+      "mean_distance_m": 1.1654010709552036e-07
+    },
+    "joint_elbow": {
+      "left_vertices": 920,
+      "right_vertices": 920,
+      "max_distance_m": 1.9992005206859176e-07,
+      "mean_distance_m": 1.1477547671312965e-07
+    },
+    "upper_arm": {
+      "left_vertices": 1079,
+      "right_vertices": 1079,
+      "max_distance_m": 3.7814908182554063e-07,
+      "mean_distance_m": 1.1391553429066116e-07
+    }
+  },
+  "note": "Rest-pose nearest-vertex check; does not establish topology, surface watertightness or animation quality."
+}
