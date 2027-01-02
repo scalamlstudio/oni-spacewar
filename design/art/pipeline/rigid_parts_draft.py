@@ -67,6 +67,27 @@ for name, part in cfg['parts'].items():
 for ob in list(scene.objects):
     if ob.type == 'MESH' and ob not in created and ob.name != cfg['accessories']['backpack']:
         bpy.data.objects.remove(ob, do_unlink=True)
+# Add low-poly nozzle rims and a shallow top inset to the existing accessory.
+# Join them into the backpack mesh so the backpack_mount swap stays intact.
+from mathutils import Matrix
+from math import pi
+pack=bpy.data.objects[cfg['accessories']['backpack']]
+pack_world=pack.matrix_world.copy(); details=[]
+for x in (-.19,.19):
+    bpy.ops.mesh.primitive_torus_add(major_segments=16, minor_segments=6, major_radius=.095, minor_radius=.015)
+    detail=bpy.context.object; detail.name='nozzle_rim_draft'
+    detail.matrix_world=pack_world @ Matrix.Translation((x,.176,-.11)) @ Matrix.Rotation(pi/2,4,'X')
+    detail.data.materials.append(bpy.data.materials['secondary']); details.append(detail)
+bpy.ops.mesh.primitive_cube_add(size=1)
+slot=bpy.context.object; slot.name='backpack_top_inset_draft'
+slot.matrix_world=pack_world @ Matrix.Translation((0,.10,.16)) @ Matrix.Diagonal((.36,.025,.075,1))
+slot.data.materials.append(bpy.data.materials['secondary']); details.append(slot)
+bpy.ops.object.select_all(action='DESELECT')
+pack.select_set(True)
+for ob in details: ob.select_set(True)
+bpy.context.view_layer.objects.active=pack
+bpy.ops.object.join()
+
 # Recessed articulated covers overlap cut faces as each limb rotates.
 def joint_cover(name, center, scale, bone, segments=20, rings=12):
     bpy.ops.mesh.primitive_uv_sphere_add(segments=segments, ring_count=rings, location=center)
@@ -97,7 +118,6 @@ for side, sign in [('L',1), ('R',-1)]:
     armour_plate('knee_seam_cap_'+side, [(sign*x,y,z) for x,y,z in [(0.23,-.71,-.81),(.56,-.71,-.81),(.54,-.72,-.99),(.25,-.72,-.99)]], 'leg.'+side)
     joint_cover('joint_ankle_'+side, (sign*.40,-.30,-1.30), (.15,.15,.15), 'shin.'+side)
     joint_cover('joint_elbow_'+side, (sign*.85,-.25,.02), (.14,.12,.16), 'arm.'+side)
-    armour_plate('shoulder_overlay_'+side, [(sign*x,y,z) for x,y,z in [(.67,-.57,.75),(1.16,-.54,.72),(1.20,-.53,.61),(.71,-.58,.62)]], 'arm.'+side)
 
 # A shallow tapered chest plate echoes the central concept panel. It is
 # attached to the torso bone and can be adjusted independently in this draft.
@@ -239,8 +259,8 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v14-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v14-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v15-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v15-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for overlay in glow_overlays:
     for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute=True
@@ -249,7 +269,7 @@ bpy.context.view_layer.update()
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v14-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v15-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -265,6 +285,6 @@ for track in rig.animation_data.nla_tracks:
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v14-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v15-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True
