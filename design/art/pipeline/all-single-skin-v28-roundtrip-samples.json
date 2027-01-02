@@ -1,0 +1,542 @@
+{
+  "('dash', 1.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.022898906841874123,
+    "mean_nearest_m": 0.014863996206378167,
+    "source_vertices": 448
+  },
+  "('dash', 1.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 4.482748749978782e-07,
+    "mean_nearest_m": 2.6586171992175514e-07,
+    "source_vertices": 254
+  },
+  "('dash', 1.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.3735994975359063e-07,
+    "mean_nearest_m": 2.0877136562973325e-07,
+    "source_vertices": 308
+  },
+  "('dash', 1.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.884864389012364e-07,
+    "mean_nearest_m": 4.353621027190823e-08,
+    "source_vertices": 1430
+  },
+  "('dash', 1.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.3789815511699999e-06,
+    "mean_nearest_m": 7.282479927368282e-07,
+    "source_vertices": 485
+  },
+  "('dash', 12.5) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.022898906841874123,
+    "mean_nearest_m": 0.014863996206378167,
+    "source_vertices": 448
+  },
+  "('dash', 12.5) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 4.482748749978782e-07,
+    "mean_nearest_m": 2.6586171992175514e-07,
+    "source_vertices": 254
+  },
+  "('dash', 12.5) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.3735994975359063e-07,
+    "mean_nearest_m": 2.0877136562973325e-07,
+    "source_vertices": 308
+  },
+  "('dash', 12.5) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.884864389012364e-07,
+    "mean_nearest_m": 4.353621027190823e-08,
+    "source_vertices": 1430
+  },
+  "('dash', 12.5) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.3789815511699999e-06,
+    "mean_nearest_m": 7.282479927368282e-07,
+    "source_vertices": 485
+  },
+  "('dash', 24.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.022898906841874123,
+    "mean_nearest_m": 0.014863996206378167,
+    "source_vertices": 448
+  },
+  "('dash', 24.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 4.482748749978782e-07,
+    "mean_nearest_m": 2.6586171992175514e-07,
+    "source_vertices": 254
+  },
+  "('dash', 24.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.3735994975359063e-07,
+    "mean_nearest_m": 2.0877136562973325e-07,
+    "source_vertices": 308
+  },
+  "('dash', 24.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.884864389012364e-07,
+    "mean_nearest_m": 4.353621027190823e-08,
+    "source_vertices": 1430
+  },
+  "('dash', 24.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.3789815511699999e-06,
+    "mean_nearest_m": 7.282479927368282e-07,
+    "source_vertices": 485
+  },
+  "('down', 1.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.02289893664419651,
+    "mean_nearest_m": 0.014864000115356575,
+    "source_vertices": 448
+  },
+  "('down', 1.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 4.500051886680012e-07,
+    "mean_nearest_m": 2.531274660081307e-07,
+    "source_vertices": 254
+  },
+  "('down', 1.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.9198835111164954e-07,
+    "mean_nearest_m": 2.716358885709365e-07,
+    "source_vertices": 308
+  },
+  "('down', 1.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.9599417555582477e-07,
+    "mean_nearest_m": 6.976410436578239e-08,
+    "source_vertices": 1430
+  },
+  "('down', 1.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.3052398344370886e-06,
+    "mean_nearest_m": 6.774221889639491e-07,
+    "source_vertices": 485
+  },
+  "('down', 48.5) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.022898942232131958,
+    "mean_nearest_m": 0.014863999574470634,
+    "source_vertices": 448
+  },
+  "('down', 48.5) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 3.3848931479951716e-07,
+    "mean_nearest_m": 1.6820663363757505e-07,
+    "source_vertices": 254
+  },
+  "('down', 48.5) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 4.655271652609372e-07,
+    "mean_nearest_m": 2.8974870690286335e-07,
+    "source_vertices": 308
+  },
+  "('down', 48.5) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 4.362249796940887e-07,
+    "mean_nearest_m": 1.832847274135682e-07,
+    "source_vertices": 1430
+  },
+  "('down', 48.5) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.4416440308195888e-06,
+    "mean_nearest_m": 8.215896148356291e-07,
+    "source_vertices": 485
+  },
+  "('down', 96.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.02289894036948681,
+    "mean_nearest_m": 0.014864000706498313,
+    "source_vertices": 448
+  },
+  "('down', 96.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 6.172750772748259e-07,
+    "mean_nearest_m": 3.5575324720569276e-07,
+    "source_vertices": 254
+  },
+  "('down', 96.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 4.308471659442148e-07,
+    "mean_nearest_m": 2.963430072172895e-07,
+    "source_vertices": 308
+  },
+  "('down', 96.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 2.6530761942922254e-07,
+    "mean_nearest_m": 1.0393727155468694e-07,
+    "source_vertices": 1430
+  },
+  "('down', 96.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.1214547157578636e-06,
+    "mean_nearest_m": 6.192939199734424e-07,
+    "source_vertices": 485
+  },
+  "('fire', 1.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.022898972034454346,
+    "mean_nearest_m": 0.014864004805049213,
+    "source_vertices": 448
+  },
+  "('fire', 1.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 2.995096224367444e-07,
+    "mean_nearest_m": 1.2253907927821682e-07,
+    "source_vertices": 254
+  },
+  "('fire', 1.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 2.795705711378105e-07,
+    "mean_nearest_m": 1.46040498857644e-07,
+    "source_vertices": 308
+  },
+  "('fire', 1.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.2377833513710357e-07,
+    "mean_nearest_m": 2.1008777252216383e-08,
+    "source_vertices": 1430
+  },
+  "('fire', 1.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.2013699688395718e-06,
+    "mean_nearest_m": 6.541920266454284e-07,
+    "source_vertices": 485
+  },
+  "('fire', 12.5) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.022952990606427193,
+    "mean_nearest_m": 0.014867561560472769,
+    "source_vertices": 448
+  },
+  "('fire', 12.5) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 2.995096224367444e-07,
+    "mean_nearest_m": 1.2253907927821682e-07,
+    "source_vertices": 254
+  },
+  "('fire', 12.5) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 2.795705711378105e-07,
+    "mean_nearest_m": 1.46040498857644e-07,
+    "source_vertices": 308
+  },
+  "('fire', 12.5) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 0.00019000358588527888,
+    "mean_nearest_m": 8.867598455116355e-05,
+    "source_vertices": 1430
+  },
+  "('fire', 12.5) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 0.0011718415189534426,
+    "mean_nearest_m": 0.00061328068639963,
+    "source_vertices": 485
+  },
+  "('fire', 24.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.022898972034454346,
+    "mean_nearest_m": 0.014864004805049213,
+    "source_vertices": 448
+  },
+  "('fire', 24.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 2.995096224367444e-07,
+    "mean_nearest_m": 1.2253907927821682e-07,
+    "source_vertices": 254
+  },
+  "('fire', 24.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 2.795705711378105e-07,
+    "mean_nearest_m": 1.46040498857644e-07,
+    "source_vertices": 308
+  },
+  "('fire', 24.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.2377833513710357e-07,
+    "mean_nearest_m": 2.1008777252216383e-08,
+    "source_vertices": 1430
+  },
+  "('fire', 24.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.2013699688395718e-06,
+    "mean_nearest_m": 6.541920266454284e-07,
+    "source_vertices": 485
+  },
+  "('fly', 1.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.02289883978664875,
+    "mean_nearest_m": 0.014863983263602592,
+    "source_vertices": 448
+  },
+  "('fly', 1.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 3.998401041371835e-07,
+    "mean_nearest_m": 2.231307470586888e-07,
+    "source_vertices": 254
+  },
+  "('fly', 1.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.3320009151793784e-07,
+    "mean_nearest_m": 2.0814592024273756e-07,
+    "source_vertices": 308
+  },
+  "('fly', 1.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.794337407545754e-07,
+    "mean_nearest_m": 4.531111037066208e-08,
+    "source_vertices": 1430
+  },
+  "('fly', 1.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.2963154176759417e-06,
+    "mean_nearest_m": 7.483658315759874e-07,
+    "source_vertices": 485
+  },
+  "('fly', 12.5) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.02289883978664875,
+    "mean_nearest_m": 0.014863983263602592,
+    "source_vertices": 448
+  },
+  "('fly', 12.5) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 3.998401041371835e-07,
+    "mean_nearest_m": 2.231307470586888e-07,
+    "source_vertices": 254
+  },
+  "('fly', 12.5) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.3320009151793784e-07,
+    "mean_nearest_m": 2.0814592024273756e-07,
+    "source_vertices": 308
+  },
+  "('fly', 12.5) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.794337407545754e-07,
+    "mean_nearest_m": 4.531111037066208e-08,
+    "source_vertices": 1430
+  },
+  "('fly', 12.5) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.2963154176759417e-06,
+    "mean_nearest_m": 7.483658315759874e-07,
+    "source_vertices": 485
+  },
+  "('fly', 24.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.02289883978664875,
+    "mean_nearest_m": 0.014863983263602592,
+    "source_vertices": 448
+  },
+  "('fly', 24.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 3.998401041371835e-07,
+    "mean_nearest_m": 2.231307470586888e-07,
+    "source_vertices": 254
+  },
+  "('fly', 24.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.3320009151793784e-07,
+    "mean_nearest_m": 2.0814592024273756e-07,
+    "source_vertices": 308
+  },
+  "('fly', 24.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.794337407545754e-07,
+    "mean_nearest_m": 4.531111037066208e-08,
+    "source_vertices": 1430
+  },
+  "('fly', 24.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.2963154176759417e-06,
+    "mean_nearest_m": 7.483658315759874e-07,
+    "source_vertices": 485
+  },
+  "('hit', 1.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.02289883978664875,
+    "mean_nearest_m": 0.014863983263602592,
+    "source_vertices": 448
+  },
+  "('hit', 1.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 3.998401041371835e-07,
+    "mean_nearest_m": 2.231307470586888e-07,
+    "source_vertices": 254
+  },
+  "('hit', 1.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.3320009151793784e-07,
+    "mean_nearest_m": 2.0814592024273756e-07,
+    "source_vertices": 308
+  },
+  "('hit', 1.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.794337407545754e-07,
+    "mean_nearest_m": 4.531111037066208e-08,
+    "source_vertices": 1430
+  },
+  "('hit', 1.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.2963154176759417e-06,
+    "mean_nearest_m": 7.483658315759874e-07,
+    "source_vertices": 485
+  },
+  "('hit', 11.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.02289883978664875,
+    "mean_nearest_m": 0.014863983263602592,
+    "source_vertices": 448
+  },
+  "('hit', 11.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 3.998401041371835e-07,
+    "mean_nearest_m": 2.231307470586888e-07,
+    "source_vertices": 254
+  },
+  "('hit', 11.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.3320009151793784e-07,
+    "mean_nearest_m": 2.0814592024273756e-07,
+    "source_vertices": 308
+  },
+  "('hit', 11.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.794337407545754e-07,
+    "mean_nearest_m": 4.531111037066208e-08,
+    "source_vertices": 1430
+  },
+  "('hit', 11.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.2963154176759417e-06,
+    "mean_nearest_m": 7.483658315759874e-07,
+    "source_vertices": 485
+  },
+  "('hit', 6.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.022899024188518524,
+    "mean_nearest_m": 0.014864012582769587,
+    "source_vertices": 448
+  },
+  "('hit', 6.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 3.998401041371835e-07,
+    "mean_nearest_m": 2.231307470586888e-07,
+    "source_vertices": 254
+  },
+  "('hit', 6.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 3.3320009151793784e-07,
+    "mean_nearest_m": 2.0814592024273756e-07,
+    "source_vertices": 308
+  },
+  "('hit', 6.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.8907454091277032e-07,
+    "mean_nearest_m": 3.4374716746016517e-08,
+    "source_vertices": 1430
+  },
+  "('hit', 6.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.2629998309421353e-06,
+    "mean_nearest_m": 6.734864735744808e-07,
+    "source_vertices": 485
+  },
+  "('idle', 1.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.02289898693561554,
+    "mean_nearest_m": 0.014864007526973028,
+    "source_vertices": 448
+  },
+  "('idle', 1.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 2.995096224367444e-07,
+    "mean_nearest_m": 1.2253907927821682e-07,
+    "source_vertices": 254
+  },
+  "('idle', 1.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 2.795705711378105e-07,
+    "mean_nearest_m": 1.46040498857644e-07,
+    "source_vertices": 308
+  },
+  "('idle', 1.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.6858739115832577e-07,
+    "mean_nearest_m": 8.224459846524798e-08,
+    "source_vertices": 1430
+  },
+  "('idle', 1.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.3025523912801873e-06,
+    "mean_nearest_m": 7.034996971102302e-07,
+    "source_vertices": 485
+  },
+  "('idle', 12.5) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.022887617349624634,
+    "mean_nearest_m": 0.014861490512254032,
+    "source_vertices": 448
+  },
+  "('idle', 12.5) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 2.995096224367444e-07,
+    "mean_nearest_m": 1.2253907927821682e-07,
+    "source_vertices": 254
+  },
+  "('idle', 12.5) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 2.795705711378105e-07,
+    "mean_nearest_m": 1.46040498857644e-07,
+    "source_vertices": 308
+  },
+  "('idle', 12.5) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 0.00014240409655030817,
+    "mean_nearest_m": 6.649532885036208e-05,
+    "source_vertices": 1430
+  },
+  "('idle', 12.5) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 0.000268676521955058,
+    "mean_nearest_m": 0.00011349117563816749,
+    "source_vertices": 485
+  },
+  "('idle', 24.0) backpack": {
+    "imported_vertices": 1464,
+    "max_nearest_m": 0.02289898693561554,
+    "mean_nearest_m": 0.014864007526973028,
+    "source_vertices": 448
+  },
+  "('idle', 24.0) shin_L": {
+    "imported_vertices": 749,
+    "max_nearest_m": 2.995096224367444e-07,
+    "mean_nearest_m": 1.2253907927821682e-07,
+    "source_vertices": 254
+  },
+  "('idle', 24.0) thigh_L": {
+    "imported_vertices": 948,
+    "max_nearest_m": 2.795705711378105e-07,
+    "mean_nearest_m": 1.46040498857644e-07,
+    "source_vertices": 308
+  },
+  "('idle', 24.0) torso": {
+    "imported_vertices": 4051,
+    "max_nearest_m": 1.6858739115832577e-07,
+    "mean_nearest_m": 8.224459846524798e-08,
+    "source_vertices": 1430
+  },
+  "('idle', 24.0) upper_arm_R": {
+    "imported_vertices": 1079,
+    "max_nearest_m": 1.3025523912801873e-06,
+    "mean_nearest_m": 7.034996971102302e-07,
+    "source_vertices": 485
+  }
+}

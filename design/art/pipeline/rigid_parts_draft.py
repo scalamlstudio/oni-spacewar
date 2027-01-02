@@ -115,6 +115,7 @@ joint_cover('joint_waist', (0,-.43,-.25), (.46,.46,.37), 'root', material='prima
 armour_plate('waist_seam_cap', [(-.20,-.91,-.14),(.20,-.91,-.14),(.16,-.89,-.34),(-.16,-.89,-.34)], 'root')
 for side, sign in [('L',1), ('R',-1)]:
     armour_plate('waist_side_cap_'+side, [(sign*x,y,z) for x,y,z in [(.18,-.85,-.15),(.36,-.81,-.15),(.34,-.81,-.32),(.18,-.85,-.32)]], 'root')
+    armour_plate('waist_bridge_'+side, [(sign*x,y,z) for x,y,z in [(.31,-.79,-.24),(.43,-.73,-.24),(.42,-.73,-.43),(.30,-.79,-.43)]], 'root')
 for side, sign in [('L',1), ('R',-1)]:
     joint_cover('joint_knee_'+side, (sign*.40,-.38,-.93), (.24,.35,.29), 'leg.'+side, material='primary')
     armour_plate('thigh_front_'+side, [(sign*x,y,z) for x,y,z in [(.30,-.45,-.60),(.48,-.36,-.60),(.52,-.69,-.84),(.28,-.68,-.84)]], 'leg.'+side)
@@ -262,8 +263,8 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v28-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v28-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v29-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v29-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for overlay in glow_overlays:
     for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute=True
@@ -272,7 +273,7 @@ bpy.context.view_layer.update()
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v28-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v29-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -288,6 +289,6 @@ for track in rig.animation_data.nla_tracks:
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v28-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v29-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True
