@@ -10,7 +10,7 @@ NSRect(x: 0, y: 0, width: width, height: height).fill()
 let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 24, weight: .medium), .foregroundColor: NSColor.white]
 for (i, name) in names.enumerated() {
     let x = (i % 3) * 640, y = (1 - i / 3) * 680
-    let image = NSImage(contentsOf: base.appendingPathComponent("mech-rigid-parts-v8-draft-\(name).png"))!
+    let image = NSImage(contentsOf: base.appendingPathComponent("mech-rigid-parts-v9-draft-\(name).png"))!
     image.draw(in: NSRect(x: x, y: y, width: 640, height: 640))
     ("DRAFT · \(name.uppercased()) · PROVISIONAL CLIP" as NSString).draw(at: NSPoint(x: x + 20, y: y + 645), withAttributes: attrs)
 }
@@ -18,4 +18,4 @@ canvas.unlockFocus()
 let tiff = canvas.tiffRepresentation!
 let bitmap = NSBitmapImageRep(data: tiff)!
 let data = bitmap.representation(using: .png, properties: [:])!
-try data.write(to: base.appendingPathComponent("mech-rigid-parts-pose-board-v8-draft.png"))
+try data.write(to: base.appendingPathComponent("mech-rigid-parts-pose-board-v9-draft.png"))
