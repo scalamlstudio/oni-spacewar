@@ -12,6 +12,8 @@ rig=bpy.data.objects['MechRig']; torso=bpy.data.objects['torso']
 rig.data.pose_position='REST'; bpy.context.view_layer.update()
 world=torso.matrix_world.copy()
 torso.parent=rig; torso.parent_type='OBJECT'; torso.parent_bone=''; torso.matrix_world=world
+# Remove source weights before creating the one intended joint influence.
+torso.vertex_groups.clear()
 vg=torso.vertex_groups.new(name='torso'); vg.add(list(range(len(torso.data.vertices))),1.0,'REPLACE')
 mod=torso.modifiers.new('experimental single-bone skin','ARMATURE'); mod.object=rig
 bpy.context.view_layer.update();rig.data.pose_position='POSE'

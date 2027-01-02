@@ -111,49 +111,13 @@ def armour_plate(name, front, bone):
     world=ob.matrix_world.copy(); ob.parent=rig; ob.parent_type='BONE'; ob.parent_bone=bone; ob.matrix_world=world
     created.append(ob)
 
-def fitted_knee_plate(side, sign):
-    # Project a small grid onto the actual thigh/shin/joint surface in rest
-    # space. This avoids using the extrema of an entire leg as its local depth.
-    bpy.context.view_layer.update()
-    objects=[bpy.data.objects[n+'_'+side] for n in ('thigh','shin','joint_knee')]
-    verts=[]
-    for z in (-.79,-.86,-.93,-1.00):
-        for x in (.28,.34,.40,.46,.52):
-            origin=Vector((sign*x,-3,z)); hits=[]
-            for obj in objects:
-                inv=obj.matrix_world.inverted()
-                ok,loc,normal,index=obj.ray_cast(inv@origin, inv.to_3x3()@Vector((0,1,0)))
-                if ok: hits.append((obj.matrix_world@loc).y)
-            if not hits: raise RuntimeError('Missing knee surface at '+str((side,x,z)))
-            verts.append((sign*x,min(hits)-.008,z))
-    # Soften abrupt depth jumps caused by switching between sampled parts.
-    # The clamp keeps the plate in front of the sampled surface.
-    for _ in range(2):
-        before=list(verts); adjusted=[]
-        for idx,(x,y,z) in enumerate(before):
-            row,col=divmod(idx,5)
-            near=[before[r*5+c][1] for r in range(max(0,row-1),min(4,row+2)) for c in range(max(0,col-1),min(5,col+2))]
-            adjusted.append((x,min(y, .55*y+.45*sum(near)/len(near)),z))
-        verts=adjusted
-    faces=[]
-    for row in range(3):
-        for col in range(4):
-            i=row*5+col; faces.append((i,i+1,i+6,i+5))
-    mesh=bpy.data.meshes.new('fitted_knee_'+side+'_mesh'); mesh.from_pydata(verts,[],faces);mesh.update()
-    bm=bmesh.new();bm.from_mesh(mesh);bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces));bm.to_mesh(mesh);bm.free();mesh.update()
-    ob=bpy.data.objects.new('fitted_knee_'+side,mesh);bpy.context.collection.objects.link(ob)
-    ob.data.materials.append(bpy.data.materials['primary'])
-    solid=ob.modifiers.new('thin armor','SOLIDIFY');solid.thickness=.012
-    world=ob.matrix_world.copy();ob.parent=rig;ob.parent_type='BONE';ob.parent_bone='leg.'+side;ob.matrix_world=world
-    created.append(ob)
-
 joint_cover('joint_waist', (0,-.43,-.25), (.46,.46,.34), 'root', material='primary')
 armour_plate('waist_seam_cap', [(-.20,-.93,-.19),(.20,-.93,-.19),(.16,-.90,-.31),(-.16,-.90,-.31)], 'root')
 for side, sign in [('L',1), ('R',-1)]:
-    armour_plate('waist_side_cap_'+side, [(sign*x,y,z) for x,y,z in [(.18,-.83,-.18),(.36,-.79,-.18),(.34,-.79,-.29),(.18,-.83,-.29)]], 'root')
+    armour_plate('waist_side_cap_'+side, [(sign*x,y,z) for x,y,z in [(.18,-.85,-.15),(.36,-.81,-.15),(.34,-.81,-.32),(.18,-.85,-.32)]], 'root')
 for side, sign in [('L',1), ('R',-1)]:
     joint_cover('joint_knee_'+side, (sign*.40,-.38,-.93), (.22,.35,.26), 'leg.'+side, material='primary')
-    fitted_knee_plate(side, sign)
+    armour_plate('knee_panel_'+side, [(sign*x,y,z) for x,y,z in [(.28,-.735,-.81),(.52,-.735,-.81),(.50,-.735,-.99),(.30,-.735,-.99)]], 'leg.'+side)
     joint_cover('joint_ankle_'+side, (sign*.40,-.30,-1.30), (.15,.15,.15), 'shin.'+side)
     joint_cover('joint_elbow_'+side, (sign*.85,-.25,.02), (.14,.12,.16), 'arm.'+side)
 
@@ -297,8 +261,8 @@ mount = bpy.data.objects['backpack_mount']; mount.select_set(True)
 bpy.data.objects[cfg['accessories']['backpack']].select_set(True)
 bpy.context.view_layer.objects.active = rig
 out = os.path.join(root,'design/art/pipeline')
-bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v23-draft.blend'))
-bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v23-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out,'mech-rigid-parts-v24-draft.blend'))
+bpy.ops.export_scene.gltf(filepath=os.path.join(out,'mech-rigid-parts-v24-draft.glb'), export_format='GLB', use_selection=True, export_animations=True, export_animation_mode='NLA_TRACKS')
 rig.data.pose_position = 'REST'
 for overlay in glow_overlays:
     for shape_track in overlay.data.shape_keys.animation_data.nla_tracks: shape_track.mute=True
@@ -307,7 +271,7 @@ bpy.context.view_layer.update()
 for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
     scene.camera.location=loc
     scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v23-draft-'+name+'.png')
+    scene.render.filepath=os.path.join(out,'mech-rigid-parts-v24-draft-'+name+'.png')
     bpy.ops.render.render(write_still=True)
 print('PARTS', [(p.name,len(p.data.polygons),p.parent_bone) for p in created])
 # Stress views are a diagnostic only: these are still the source's old clips.
@@ -323,6 +287,6 @@ for track in rig.animation_data.nla_tracks:
     for name, loc in [('front',(0,-8,.15)),('back',(0,8,.15)),('threequarter',(-6,-8,1.2))]:
         scene.camera.location=loc
         scene.camera.rotation_euler=(-scene.camera.location).to_track_quat('-Z','Y').to_euler()
-        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v23-draft-'+track.name+'-'+name+'.png')
+        scene.render.filepath=os.path.join(out,'mech-rigid-parts-v24-draft-'+track.name+'-'+name+'.png')
         bpy.ops.render.render(write_still=True)
     track.mute = True
