@@ -9,6 +9,22 @@ use bevy::prelude::*;
 use starmap::sun::{sun_for, SUN_ELEVATION_DEG};
 use starmap::{atlas, build_sky, home, MissionSky, SkyCamera, StarmapPlugin, SunLight, SystemId};
 
+/// A wall-clock budget (TAKOAI-209): fails only with `ONI_TIMING_ASSERTS=1`
+/// (set by `ci/check.sh` on the laptop); elsewhere an overrun is a warning.
+fn timing_budget(what: &str, ms: f64, limit_ms: f64) {
+    if ms < limit_ms {
+        return;
+    }
+    let msg = format!("{what} took {ms:.0} ms (budget {limit_ms:.0} ms)");
+    if std::env::var("ONI_TIMING_ASSERTS").as_deref() == Ok("1") {
+        panic!("{msg}");
+    }
+    // straight to stderr: the test harness captures `println!` of a passing
+    // test, and the warning should show in the CI log
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "::warning::timing budget: {msg}");
+}
+
 #[test]
 fn small_sky_packs_six_f16_faces() {
     let b = build_sky(home(), 64).expect("home sky");
@@ -110,6 +126,6 @@ fn full_size_build_timing() {
         let b = build_sky(id, starmap::SKY_FACE_RES).unwrap();
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         println!("{} | total {ms:.0} ms", b.info);
-        assert!(ms < 1000.0, "{d}: {ms:.0} ms");
+        timing_budget(d, ms, 1000.0);
     }
 }

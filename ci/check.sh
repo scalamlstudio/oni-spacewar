@@ -36,6 +36,17 @@ GATE_TIMEOUT=${GATE_TIMEOUT:-300}
 
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/Users/chenwei/.cache/oni-spacewar-target}
 [[ -d $(dirname "$CARGO_TARGET_DIR") ]] || export CARGO_TARGET_DIR=target
+# Wall-clock budgets (TAKOAI-209) fail only on the laptop: GitHub's shared
+# runners are slower and noisier, so in CI (CI=true) an overrun is a warning.
+# The tests read ONI_TIMING_ASSERTS; set it to 0 to turn them off locally.
+if [[ -z ${CI:-} ]]; then
+  export ONI_TIMING_ASSERTS=${ONI_TIMING_ASSERTS:-1}
+else
+  export ONI_TIMING_ASSERTS=${ONI_TIMING_ASSERTS:-0}
+fi
+# The galaxy budget (TESTING.md, TAKOAI-196): the whole oni-galaxy test
+# binary in <= GALAXY_BUDGET_S wall, dev build, warm.
+GALAXY_BUDGET_S=${GALAXY_BUDGET_S:-1.0}
 # SyncTest length for the default run: 10 sim-seconds (600 frames), 4 players.
 SYNC_MINUTES=${SYNC_MINUTES:-0.1667}
 # The default run's two 3D SyncTests (TAKOAI-208; they replace a 500-enemy
@@ -103,6 +114,13 @@ if [[ ${#pkgs[@]} -gt 0 ]]; then
   with_timeout "$BUILD_TIMEOUT" cargo test --locked "${pkgs[@]}" --all-targets --no-run
   has client && with_timeout "$BUILD_TIMEOUT" cargo build --locked "${pkgs[@]}"
 fi
+# The oni-galaxy test binary, asked of the same cargo call as the build above
+# (the same package list, so nothing is rebuilt).
+galaxy_bin=
+if has galaxy; then
+  galaxy_bin=$(with_timeout "$BUILD_TIMEOUT" cargo test --locked "${pkgs[@]}" --all-targets --no-run \
+    --message-format=json 2>/dev/null | sed -n 's/.*"executable":"\([^"]*galaxy_tests[^"]*\)".*/\1/p' | tail -1)
+fi
 
 t_start=$(now)
 if has lint; then
@@ -111,6 +129,24 @@ fi
 if [[ ${#pkgs[@]} -gt 0 ]]; then
   # No doctests: the workspace has none, and rustdoc costs ~5 s to say so.
   step "cargo test" "$TEST_TIMEOUT" cargo test --locked "${pkgs[@]}" --all-targets
+fi
+if [[ -n $galaxy_bin ]]; then
+  # The galaxy binary again on its own, now warm (cargo test above was its
+  # first launch), timed against the 1 s budget.
+  glog=$CARGO_TARGET_DIR/galaxy-budget.log
+  step "galaxy budget (<= ${GALAXY_BUDGET_S} s)" "$TEST_TIMEOUT" "$galaxy_bin" -q > "$glog"
+  cat "$glog"
+  # the harness's own "finished in X s": the tests' wall time, without the
+  # process start and this script's timing overhead
+  g_s=$(sed -n 's/.*finished in \([0-9.]*\)s.*/\1/p' "$glog" | tail -1)
+  if [[ -z $g_s ]] || awk "BEGIN { exit !($g_s > $GALAXY_BUDGET_S) }"; then
+    msg="oni-galaxy tests took ${g_s} s (budget ${GALAXY_BUDGET_S} s)"
+    if [[ $ONI_TIMING_ASSERTS == 1 ]]; then
+      echo "::error::timing budget: $msg"
+      exit 1
+    fi
+    echo "::warning::timing budget: $msg"
+  fi
 fi
 if has client; then
   step "3D SyncTest + negative control" "$GATE_TIMEOUT" env \

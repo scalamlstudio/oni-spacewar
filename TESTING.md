@@ -68,6 +68,26 @@ far inside their tolerances). A new galaxy test must keep the whole binary
 under 1 s; check with
 `/usr/bin/time -p $CARGO_TARGET_DIR/debug/deps/galaxy_tests-<hash> -q`.
 
+`ci/check.sh` measures this budget itself (TAKOAI-209): after `cargo test`
+it runs the galaxy binary once more, warm, and checks the harness's
+`finished in X s` against `GALAXY_BUDGET_S` (default 1.0).
+
+**Timing budgets are local-only (TAKOAI-209).** Wall-clock limits fail only
+when `ONI_TIMING_ASSERTS=1`, which `ci/check.sh` sets on the laptop; with
+`CI` set (GitHub Actions) it sets `0`, and an overrun prints a
+`::warning::timing budget: ...` line instead of failing, because the shared
+runners are slower and noisier than the M-series laptop. A plain
+`cargo test` does not enforce them either. Set `ONI_TIMING_ASSERTS=0` to skip
+them locally. The gated budgets: the galaxy binary's 1 s above,
+`lod::small_sky_from_a_system` (two 64² skies < 300 ms, through
+`timing_budget` in `crates/galaxy/tests/galaxy_tests/main.rs`) and the
+opt-in `full_size_build_timing` in `crates/starmap/tests/starmap.rs`
+(< 1 s per 1024² sky). A new wall-clock budget goes through the same
+helper, never a bare `assert!(elapsed < X)`. Hang guards (a loop that gives
+up after 10–20 s, e.g. the starmap request → attach test and the client's
+loading test) stay plain asserts: they catch a test that never finishes,
+not a slow one.
+
 **Dev-profile optimisation.** `Cargo.toml` builds `oni-sim`, `oni-galaxy`
 and `libm` with `opt-level = 3` in the dev profile (debug assertions and
 overflow checks stay on). That makes the debug test build and the debug
