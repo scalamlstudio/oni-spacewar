@@ -243,11 +243,20 @@ mod tests {
         assert_eq!(&all[40..44], &[255, 255, 255, 32]);
     }
 
-    /// Every image ID the client asks for ships in the manifest.
-    #[test]
-    fn every_referenced_image_ships() {
+    /// Asserts each image ID resolves through the manifest to a shipped file.
+    fn assert_ships(ids: impl IntoIterator<Item = String>) {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
         let manifest = ContentManifest::load(format!("{root}/manifest.json")).unwrap();
+        for id in ids {
+            let path = manifest.processed_path(root, &id).unwrap();
+            assert!(path.exists(), "{id}: {}", path.display());
+        }
+    }
+
+    /// Every image ID the client asks for ships in the manifest (the 2D
+    /// carrier's are checked by `every_carrier_image_ships`).
+    #[test]
+    fn every_referenced_image_ships() {
         let mut wanted: Vec<String> = vec![
             ids::ICON_CREDITS.into(),
             ids::ICON_VOID_CRYSTAL.into(),
@@ -260,15 +269,20 @@ mod tests {
                 .iter()
                 .map(|s| s.to_string()),
         );
-        wanted.extend(crate::carrier::image_ids());
         wanted.extend(
             crate::workshop::UPGRADES
                 .iter()
                 .map(|u| u.icon_id().to_string()),
         );
-        for id in wanted {
-            let path = manifest.processed_path(root, &id).unwrap();
-            assert!(path.exists(), "{id}: {}", path.display());
-        }
+        assert_ships(wanted);
+    }
+
+    /// The 2D carrier's image IDs ship. `carrier::image_ids` enumerates
+    /// every reachable hull-wall mask (`layout::reachable_hull_keys`), ~2 s
+    /// in a debug build (TAKOAI-208).
+    #[test]
+    #[ignore = "2D carrier, out of the default run until the 3D rework (TAKOAI-162); ci/full-check.sh runs it"]
+    fn every_carrier_image_ships() {
+        assert_ships(crate::carrier::image_ids());
     }
 }

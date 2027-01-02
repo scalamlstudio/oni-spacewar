@@ -279,9 +279,13 @@ until design sets them.
   is UI, not mission simulation, so it may use the clock. Costs (time passing
   on the carrier, power, a research link) wait for design.
 - **Range caps:** the level you can reach drops with distance: level 3 only
-  within `OBSERVE_FULL_PC` in the same galaxy, level 2 across the galaxy and
-  for neighbour galaxies within `OBSERVE_NEIGHBOUR_PC`, level 1 for
-  everything else. A later telescope upgrade can raise the caps.
+  within `OBSERVE_FULL_PC` (10 kpc) in the same galaxy, level 2 across the
+  galaxy and for neighbour galaxies within `OBSERVE_NEIGHBOUR_PC` (1 Mpc),
+  level 1 for everything else. A later telescope upgrade can raise the caps.
+  _Tuned in TAKOAI-205 (G8):_ the plan's 3 kpc let home survey only 1 of the
+  home galaxy's 39 other systems at level 3 (found in G7); at 10 kpc, **28 of
+  the 39** can be surveyed from home, so the telescope has something to do
+  at the start.
 - **Visiting** a system sets it to level 3. Opening a tunnel to it needs
   level 2 (§ 4.2).
 
@@ -333,13 +337,19 @@ A tunnel from the current system `A` to a target `B` needs:
 
    | tier | reach |
    |---|---|
-   | 1 | same galaxy, ≤ `TUNNEL_RANGE_1` (2 kpc) |
+   | 1 | same galaxy, ≤ `TUNNEL_RANGE_1` (5 kpc; was 2 kpc) |
    | 2 | same galaxy, ≤ `TUNNEL_RANGE_2` (10 kpc) |
    | 3 | also galaxies within `TUNNEL_RANGE_3` (1 Mpc): satellites and group neighbours |
    | 4 | anywhere |
 
    Until the engine exists as a module or upgrade, every player is tier 1
-   with a dev flag to raise it;
+   with a dev flag to raise it.
+   _Tuned in TAKOAI-207 (G9):_ `TUNNEL_RANGE_1` went from 2 kpc to 5 kpc.
+   Home's two starter links are its nearest systems, and the nearest
+   system after them is 4.2 kpc away, so at 2 kpc a tier-1 player at home
+   could open no new tunnel at all. At 5 kpc three systems are in reach
+   (the two starters and **one new tunnel target**), checked by the galaxy
+   test `tier_1_reaches_a_new_tunnel_from_home`;
 3. a cost: `TUNNEL_COST_BASE × (1 + log10(1 + d / 100 pc))` credits plus a
    resource (`core.resource.void_crystal`, placeholder), more for tunnels
    between galaxies.
@@ -429,9 +439,9 @@ for the telescope and the galaxy zoom-in.
 | `BATTLE_STAR_OFFSET_AU` | 3 AU | observer offset from the system's star in battle |
 | `TELESCOPE_MIN_FOV` / `PICK_RADIUS_PX` | 2° / 12 px | telescope zoom limit, pick tolerance |
 | `OBSERVE_SECONDS` | 3 s | one observation |
-| `OBSERVE_FULL_PC` / `OBSERVE_NEIGHBOUR_PC` | 3 kpc / 1 Mpc | observation range caps |
+| `OBSERVE_FULL_PC` / `OBSERVE_NEIGHBOUR_PC` | 10 kpc / 1 Mpc | observation range caps (level 3 / level 2); `OBSERVE_FULL_PC` was 3 kpc, raised in TAKOAI-205 so 28 of home's 39 galaxy-mates can be surveyed at level 3 (§ 3.2) |
 | `STARTER_LINKS` | 2 | generated links from the home system |
-| `TUNNEL_RANGE_1` / `_2` / `_3` | 2 kpc / 10 kpc / 1 Mpc | tunnel reach by engine tier |
+| `TUNNEL_RANGE_1` / `_2` / `_3` | 5 kpc / 10 kpc / 1 Mpc | tunnel reach by engine tier; `_1` was 2 kpc, raised in TAKOAI-207 so tier 1 reaches 1 new tunnel target from home (§ 4.2) |
 | `TUNNEL_COST_BASE` | 100 credits | tunnel cost scale |
 | `ZOOM_RES` / `ZOOM_CACHE` | 512 px / 32 images | zoom-in size, in-memory cache |
 

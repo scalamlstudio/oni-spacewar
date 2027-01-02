@@ -20,7 +20,13 @@
 #   MINUTES=2         SyncTest length in sim-minutes (fractions allowed)
 #   NEG_MINUTES=1     negative-control length (it fails at frame ~132)
 #   ENEMIES_3D=500    3D SyncTest enemy count
+#   MAIN_3D="--enemies $ENEMIES_3D"
+#                     the 3D SyncTest's and negative control's battle flags
+#                     (ci/check.sh: "--tier 5 --no-goal --fleet", TAKOAI-208)
 #   TIERS_3D="1 5"    3D density tiers to SyncTest as well (empty = none)
+#   TIER_FLAGS_3D="--no-goal"
+#                     extra flags for each TIERS_3D run (ci/check.sh: "",
+#                     so its tier-1 run plays the goal to Success)
 #   RUN_TIMEOUT=60    hard wall-clock limit per run in seconds (TAKOAI-177;
 #                     a 2-min 3D run takes ~10 s in release). A run that
 #                     hits it fails with "timed out". The client also fails
@@ -36,7 +42,9 @@ BATTLES=${BATTLES:-2d 3d}
 MINUTES=${MINUTES:-2}
 NEG_MINUTES=${NEG_MINUTES:-1}
 ENEMIES_3D=${ENEMIES_3D:-500}
+MAIN_3D=${MAIN_3D:---enemies $ENEMIES_3D}
 TIERS_3D=${TIERS_3D-1 5}
+TIER_FLAGS_3D=${TIER_FLAGS_3D---no-goal}
 FRAMES=$(awk "BEGIN { print int($MINUTES * 3600) }")
 LOGS=${LOGS:-target/determinism}
 mkdir -p "$LOGS"
@@ -49,7 +57,7 @@ frames_reached() { sed -n 's/^sim frames reached *: *\([0-9]*\).*/\1/p' "$1" | t
 run_sync() {
   local label=$1
   shift
-  echo "== SyncTest${label}: ${MINUTES} sim-min, 4 players =="
+  echo "== SyncTest${label}: ${MINUTES} sim-min, 4 players ($*) =="
   with_timeout "$RUN_TIMEOUT" "$BIN" synctest --headless --minutes "$MINUTES" --players 4 "$@" | tee "$LOGS/synctest${label// /_}.log"
   local code=${PIPESTATUS[0]}
   local m f
@@ -86,9 +94,11 @@ for battle in $BATTLES; do
   case $battle in
     2d) run_gate "" ;;
     3d)
-      run_gate " 3d" --battle 3d --enemies "$ENEMIES_3D"
+      # shellcheck disable=SC2086 # flag lists
+      run_gate " 3d" --battle 3d $MAIN_3D
       for tier in $TIERS_3D; do
-        run_sync " 3d tier $tier" --battle 3d --tier "$tier" --no-goal
+        # shellcheck disable=SC2086
+        run_sync " 3d tier $tier" --battle 3d --tier "$tier" $TIER_FLAGS_3D
       done
       ;;
     *) echo "::error::unknown battle '$battle' in BATTLES" ; fail=1 ;;

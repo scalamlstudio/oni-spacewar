@@ -1503,9 +1503,12 @@ default knobs: 2D and 3D battles, 4 players, 2 sim-minutes, 500 enemies in 3D)
 runs in `ci/full-check.sh` on request. The default run (`ci/check.sh`, which
 `.github/workflows/determinism.yml` calls on every PR touching `crates/sim`,
 `crates/client` or the Cargo manifests/lock) runs it 3D-only for 10
-sim-seconds, plus the 3D negative control and a SyncTest at density tiers 1
-and 5 (`TIERS_3D`, `--no-goal`), on the debug binary; the 2D battle
-is frozen until M10. See `TESTING.md`.
+sim-seconds on the debug binary, as two SyncTests (TAKOAI-208): density
+tier 5 with the roster fleet and no goal (`MAIN_3D="--tier 5 --no-goal
+--fleet"`; the negative control uses the same flags), and tier 1 with its
+goal, which reaches Success at frame ~175 (`TIERS_3D=1`, `TIER_FLAGS_3D=""`).
+The fixed 500-enemy load runs only in the full form. The 2D battle is frozen
+until M10. See `TESTING.md`.
 
 Stalls (TAKOAI-177). bevy_ggrs only `warn!`s a GGRS error that is not a
 checksum mismatch; the session then stops advancing and a headless SyncTest
