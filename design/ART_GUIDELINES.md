@@ -132,7 +132,41 @@ contract goes back to Art (§ Who fixes art).
 | pivot | the centre of the hit sphere (not the feet), so position = sim position |
 | materials | the names `primary`, `secondary`, `accent`, `glow` (glow is emissive, for bloom); grayscale mechs: the client tints `primary` per player |
 | animation clip names | ship: `idle`, `fly`, `dash`, `fire`, `hit`, `down`; elites / roles: `idle`, `move`, `windup`, `attack`, `death`; trash: none required (rigid) |
-| budgets | trash ≤ 1.5 k triangles, unskinned, 1 material; roles and elites ≤ 8 k; Guardian ≤ 40 k; ship ≤ 30 k skinned |
+| budgets | trash ≤ 1.5 k triangles, unskinned, 1 material; roles and elites ≤ 8 k; Guardian ≤ 40 k; ship ≤ 30 k, skinned (single mesh) or rigid parts (below) |
+
+### Rigid-part mechs (TAKOAI-193, TAKOAI-210)
+
+A mech may be built from separate rigid parts instead of one skinned
+mesh; the checker supports both and picks the rigid-part rules when the
+file has a `backpack_mount` node or a mesh node named after a part. A
+rigid-part mech must be laid out like this:
+
+| item | rule |
+|---|---|
+| skeleton | the shared rig's bones by name: `root`, `torso`, `head`, `arm.L`, `arm.R`, `leg.L`, `leg.R`; more bones are fine (`forearm.L`, `hand.L`, `shin.L`, `foot.L`, ...). A bone is a skin joint, or a mesh-less node with one of those names |
+| parts | exactly one mesh node named `head`, `torso`, `waist`, `upper_arm_L`, `upper_arm_R`, `forearm_L`, `forearm_R`, `hand_L`, `hand_R`, `thigh_L`, `thigh_R`, `shin_L`, `shin_R`, `foot_L`, `foot_R` |
+| one part per bone | each part is on its own bone, and no two parts share one: either a rigid child (at any depth) of the bone node, with its own transforms, or skinned to that single bone at 100% weight. Its bone is the nearest bone above it |
+| other meshes | extra meshes (joint covers, overlays, the `Visor`) are fine, but every mesh must be on a bone (under a bone node, or skinned to one bone) |
+| backpack | one empty named `backpack_mount` under the `torso` (or a spine / chest) bone, with the `backpack` mesh under it; the socket keeps its own transform so backpacks swap |
+| size, pivot | measured on the whole mech in its rest pose (world-space bounds of every part through its node chain): largest extent 3 m ±20%, bounds centre within 0.3 m of the origin on each axis (20% of the 1.5 m hit radius) |
+| front | +Z: the backpack's centre behind the torso's; a `Visor` mesh, if present, on +Z |
+| materials | `primary`, `secondary`, `accent`, `glow`, used by the parts (extra materials are fine) |
+| clips, budget | the six ship clips; ≤ 30 k triangles in total |
+
+Check a file before handing it over (from the repository root, with the
+shared build cache):
+
+```sh
+export CARGO_TARGET_DIR=/Users/chenwei/.cache/oni-spacewar-target
+ONI_MECH_GLB=design/art/pipeline/mech-rigid-parts-v29-draft.glb \
+  cargo test -p oni-models mech_contract -- --nocapture
+```
+
+`ONI_MECH_GLB` takes one path or several separated by `:`. The output lists
+each file's layout, size, centre, front, triangles, materials, which bone
+each part is on, and every failure; the test fails if a listed file fails.
+Without `ONI_MECH_GLB` it checks the shipped mechs and the synthetic
+fixture only.
 
 Hit radius per model (the sim's normal, non-elite radius; the model's
 bounding sphere about the pivot must be within ±20% of it, checked by
