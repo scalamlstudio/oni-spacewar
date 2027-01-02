@@ -22,7 +22,9 @@ for key,one in reference.items():
  two=experiment[key];tree=KDTree(len(one))
  for i,p in enumerate(one):tree.insert(p,i)
  tree.balance();ds=[tree.find(p)[2] for p in two]
- results[str(key)]={'reference_vertices':len(one),'test_vertices':len(two),'max_nearest_m':max(ds),'mean_nearest_m':sum(ds)/len(ds)}
+ delta=[b-a for a,b in zip(one,two)]
+ mean=sum(delta,delta[0]*0)/len(delta)
+ results[str(key)]={'reference_vertices':len(one),'test_vertices':len(two),'max_nearest_m':max(ds),'mean_nearest_m':sum(ds)/len(ds),'indexed_mean_delta_m':list(mean),'indexed_max_residual_m':max((v-mean).length for v in delta)}
 
 if len(paths)>2:
  with open(paths[2],'w') as out: json.dump(results,out,indent=2,sort_keys=True)

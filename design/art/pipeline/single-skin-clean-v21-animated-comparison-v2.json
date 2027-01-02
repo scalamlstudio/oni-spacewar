@@ -1,0 +1,218 @@
+{
+  "('dash', 1.0)": {
+    "indexed_max_residual_m": 5.96733576748028e-07,
+    "indexed_mean_delta_m": [
+      -1.040947239516754e-08,
+      0.004099685698747635,
+      -0.02252947725355625
+    ],
+    "max_nearest_m": 0.022899165749549866,
+    "mean_nearest_m": 0.020235125359317454,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('dash', 12.5)": {
+    "indexed_max_residual_m": 5.96733576748028e-07,
+    "indexed_mean_delta_m": [
+      -1.040947239516754e-08,
+      0.004099685698747635,
+      -0.02252947725355625
+    ],
+    "max_nearest_m": 0.022899165749549866,
+    "mean_nearest_m": 0.020235125359317454,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('dash', 24.0)": {
+    "indexed_max_residual_m": 5.96733576748028e-07,
+    "indexed_mean_delta_m": [
+      -1.040947239516754e-08,
+      0.004099685698747635,
+      -0.02252947725355625
+    ],
+    "max_nearest_m": 0.022899165749549866,
+    "mean_nearest_m": 0.020235125359317454,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('down', 1.0)": {
+    "indexed_max_residual_m": 3.1104821187230586e-07,
+    "indexed_mean_delta_m": [
+      -9.381464494140346e-09,
+      -0.0013731328072026372,
+      -0.0228576697409153
+    ],
+    "max_nearest_m": 0.02289917692542076,
+    "mean_nearest_m": 0.020235104328232913,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('down', 48.5)": {
+    "indexed_max_residual_m": 3.793540151282488e-07,
+    "indexed_mean_delta_m": [
+      0.0003079214075114578,
+      -0.0013381240423768759,
+      -0.0228576697409153
+    ],
+    "max_nearest_m": 0.02289918251335621,
+    "mean_nearest_m": 0.02023510408120598,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('down', 96.0)": {
+    "indexed_max_residual_m": 3.2517873222344566e-07,
+    "indexed_mean_delta_m": [
+      0.0005972390063107014,
+      -0.0012364329304546118,
+      -0.0228576697409153
+    ],
+    "max_nearest_m": 0.02289917692542076,
+    "mean_nearest_m": 0.020235104462781553,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('fire', 1.0)": {
+    "indexed_max_residual_m": 8.689182051626439e-07,
+    "indexed_mean_delta_m": [
+      -9.84240244861212e-09,
+      -6.972867616639178e-09,
+      -0.022898314520716667
+    ],
+    "max_nearest_m": 0.02289918065071106,
+    "mean_nearest_m": 0.020235133585636188,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('fire', 12.5)": {
+    "indexed_max_residual_m": 6.046221227063667e-07,
+    "indexed_mean_delta_m": [
+      -9.518709376266088e-09,
+      -0.0009067199425771832,
+      -0.022880610078573227
+    ],
+    "max_nearest_m": 0.022899167612195015,
+    "mean_nearest_m": 0.02023510176502674,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('fire', 24.0)": {
+    "indexed_max_residual_m": 8.689182051626439e-07,
+    "indexed_mean_delta_m": [
+      -9.84240244861212e-09,
+      -6.972867616639178e-09,
+      -0.022898314520716667
+    ],
+    "max_nearest_m": 0.02289918065071106,
+    "mean_nearest_m": 0.020235133585636188,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('fly', 1.0)": {
+    "indexed_max_residual_m": 9.81199284647503e-07,
+    "indexed_mean_delta_m": [
+      -1.000743399259818e-08,
+      0.0018300076480954885,
+      -0.022826559841632843
+    ],
+    "max_nearest_m": 0.022899165749549866,
+    "mean_nearest_m": 0.020235118611366978,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('fly', 12.5)": {
+    "indexed_max_residual_m": 9.81199284647503e-07,
+    "indexed_mean_delta_m": [
+      -1.000743399259818e-08,
+      0.0018300076480954885,
+      -0.022826559841632843
+    ],
+    "max_nearest_m": 0.022899165749549866,
+    "mean_nearest_m": 0.020235118611366978,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('fly', 24.0)": {
+    "indexed_max_residual_m": 9.81199284647503e-07,
+    "indexed_mean_delta_m": [
+      -1.000743399259818e-08,
+      0.0018300076480954885,
+      -0.022826559841632843
+    ],
+    "max_nearest_m": 0.022899165749549866,
+    "mean_nearest_m": 0.020235118611366978,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('hit', 1.0)": {
+    "indexed_max_residual_m": 9.81199284647503e-07,
+    "indexed_mean_delta_m": [
+      -1.000743399259818e-08,
+      0.0018300076480954885,
+      -0.022826559841632843
+    ],
+    "max_nearest_m": 0.022899165749549866,
+    "mean_nearest_m": 0.020235118611366978,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('hit', 11.0)": {
+    "indexed_max_residual_m": 9.81199284647503e-07,
+    "indexed_mean_delta_m": [
+      -1.000743399259818e-08,
+      0.0018300076480954885,
+      -0.022826559841632843
+    ],
+    "max_nearest_m": 0.022899165749549866,
+    "mean_nearest_m": 0.020235118611366978,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('hit', 6.0)": {
+    "indexed_max_residual_m": 9.164230010788961e-07,
+    "indexed_mean_delta_m": [
+      -8.984900823350017e-09,
+      -0.0027413007337599993,
+      -0.02273506484925747
+    ],
+    "max_nearest_m": 0.022899212315678596,
+    "mean_nearest_m": 0.020235124251029794,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('idle', 1.0)": {
+    "indexed_max_residual_m": 6.776694479222992e-07,
+    "indexed_mean_delta_m": [
+      -9.654721466745286e-09,
+      -0.0003434738318901509,
+      -0.022895926609635353
+    ],
+    "max_nearest_m": 0.022899167612195015,
+    "mean_nearest_m": 0.02023510231994648,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('idle', 12.5)": {
+    "indexed_max_residual_m": 7.526730866531456e-07,
+    "indexed_mean_delta_m": [
+      -9.872323403214978e-09,
+      0.0003367183089721948,
+      -0.02289595641195774
+    ],
+    "max_nearest_m": 0.02289918251335621,
+    "mean_nearest_m": 0.02023511649738428,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  },
+  "('idle', 24.0)": {
+    "indexed_max_residual_m": 6.776694479222992e-07,
+    "indexed_mean_delta_m": [
+      -9.654721466745286e-09,
+      -0.0003434738318901509,
+      -0.022895926609635353
+    ],
+    "max_nearest_m": 0.022899167612195015,
+    "mean_nearest_m": 0.02023510231994648,
+    "reference_vertices": 4051,
+    "test_vertices": 4051
+  }
+}

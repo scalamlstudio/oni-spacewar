@@ -1,0 +1,24 @@
+{
+  "mech-rigid-static-with-unused-skin-v21-experiment.glb": {
+    "vertices": 4051,
+    "mean_offset_m": [
+      5.924350343633478e-09,
+      -6.596352613996714e-05,
+      0.01597154140472412
+    ],
+    "max_nearest_m": 0.022899150764312846,
+    "mean_nearest_m": 0.020068903664726502,
+    "max_offset_residual_m": 0.03842840208890671
+  },
+  "mech-single-skin-clean-v21-experiment.glb": {
+    "vertices": 4051,
+    "mean_offset_m": [
+      -5.88542548030091e-11,
+      -2.6130799746226785e-09,
+      -2.43785347464609e-09
+    ],
+    "max_nearest_m": 1.2377834115800373e-07,
+    "mean_nearest_m": 2.1008777280299244e-08,
+    "max_offset_residual_m": 1.2097152057482823e-07
+  }
+}
